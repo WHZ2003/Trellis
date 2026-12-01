@@ -19,6 +19,8 @@ export function parseCodexLine(line: string): AgentEvent[] {
         const sid = str(o.thread_id);
         return sid ? [{ kind: 'session_started', sessionId: sid }] : raw;
       }
+      case 'item.updated':
+        return [];
       case 'item.started':
       case 'item.completed': {
         const item = o.item;
@@ -36,13 +38,22 @@ export function parseCodexLine(line: string): AgentEvent[] {
               output: str(item.aggregated_output) ?? '' }];
           case 'file_change': {
             if (started || !Array.isArray(item.changes)) return [];
-            const out: AgentEvent[] = [];
+            const changes: { path: string; op: 'create_or_overwrite' | 'edit' | 'delete' }[] = [];
             for (const c of item.changes) {
               if (!isObj(c)) continue;
               const path = str(c.path);
               const op = OPS[str(c.kind) ?? ''];
-              if (path !== undefined && op !== undefined) out.push({ kind: 'file_change', path, op });
+              if (path !== undefined && op !== undefined) changes.push({ path, op });
             }
+            // Comparable with Claude's Write/Edit tool_call: one apply_patch call per completed file_change item.
+            const out: AgentEvent[] = [
+              { kind: 'tool_call', id, name: 'apply_patch', input: { paths: changes.map((c) => c.path) } },
+            ];
+            if (item.status === 'failed') {
+              out.push({ kind: 'tool_result', toolCallId: id, isError: true, output: '' });
+              return out;
+            }
+            for (const c of changes) out.push({ kind: 'file_change', path: c.path, op: c.op });
             return out;
           }
           case 'mcp_tool_call':

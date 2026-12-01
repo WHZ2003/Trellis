@@ -13,6 +13,8 @@ export type AgentEvent =
   | { kind: 'tool_call'; id: string; name: string; input: unknown; parentToolUseId?: string }
   | { kind: 'tool_result'; toolCallId: string; isError: boolean; output: string; parentToolUseId?: string }
   | { kind: 'file_change'; path: string; op: 'create_or_overwrite' | 'edit' | 'delete' }
+  /** inputTokens = TOTAL prompt tokens processed (Claude: input + cache read + cache creation; Codex: input as reported).
+   *  cachedInputTokens = cache READS only (a subset of inputTokens). */
   | { kind: 'usage'; inputTokens: number; outputTokens: number; cachedInputTokens: number; costUsd: number | null }
   | { kind: 'notice'; level: 'warning' | 'error'; message: string }
   | { kind: 'turn_completed'; ok: boolean; resultText?: string; error?: string }
@@ -37,5 +39,7 @@ export interface NodeRecord { id: string; taskId: string; parentId: string | nul
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
   sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null }
 export interface StoredEvent { seq: number; at: string; event: AgentEvent }
+/** Token fields use the same vendor-neutral semantics as the usage event: inputTokens is total prompt tokens,
+ *  cachedInputTokens the cache-read subset. */
 export interface NodeMetrics { durationMs: number; turns: number; inputTokens: number; outputTokens: number;
   cachedInputTokens: number; costUsd: number | null; toolCalls: number; fileChanges: number }

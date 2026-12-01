@@ -14,7 +14,27 @@ test('top-level error is a notice, not the end of the turn', () => {
 });
 test('file_change kinds map to ops', () => {
   const line = JSON.stringify({ type: 'item.completed', item: { id: 'i1', type: 'file_change', changes: [{ path: 'a', kind: 'add' }, { path: 'b', kind: 'update' }, { path: 'c', kind: 'delete' }] } });
-  expect(parseCodexLine(line).map((e: any) => e.op)).toEqual(['create_or_overwrite','edit','delete']);
+  expect(parseCodexLine(line).filter((e) => e.kind === 'file_change').map((e: any) => e.op)).toEqual(['create_or_overwrite','edit','delete']);
+});
+test('completed file_change also emits one apply_patch tool_call before the file_change events', () => {
+  const ev = p({ type: 'item.completed', item: { id: 'f1', type: 'file_change', status: 'completed', changes: [{ path: 'a', kind: 'add' }, { path: 'b', kind: 'update' }] } });
+  expect(ev).toEqual([
+    { kind: 'tool_call', id: 'f1', name: 'apply_patch', input: { paths: ['a', 'b'] } },
+    { kind: 'file_change', path: 'a', op: 'create_or_overwrite' },
+    { kind: 'file_change', path: 'b', op: 'edit' },
+  ]);
+});
+test('failed file_change emits tool_call + error tool_result but no file_change', () => {
+  const ev = p({ type: 'item.completed', item: { id: 'f2', type: 'file_change', status: 'failed', changes: [{ path: 'a', kind: 'add' }] } });
+  expect(ev).toEqual([
+    { kind: 'tool_call', id: 'f2', name: 'apply_patch', input: { paths: ['a'] } },
+    { kind: 'tool_result', toolCallId: 'f2', isError: true, output: '' },
+  ]);
+});
+test('item.updated is ignored for any item type', () => {
+  for (const t of ['agent_message', 'command_execution', 'file_change', 'todo_list', 'mystery']) {
+    expect(p({ type: 'item.updated', item: { id: 'u', type: t } })).toEqual([]);
+  }
 });
 test('never throws on junk', () => {
   expect(parseCodexLine('not json')).toEqual([{ kind: 'raw_unparsed', line: 'not json' }]);
@@ -70,6 +90,7 @@ test('fixture: session, file change, shell call+result, message, successful turn
   expect(events[0]).toMatchObject({ kind: 'session_started', sessionId: expect.stringMatching(/\S+/) });
   expect(events).toContainEqual(expect.objectContaining({ kind: 'file_change', op: 'create_or_overwrite', path: expect.stringMatching(/hello\.txt$/) }));
   expect(events.filter((e) => e.kind === 'file_change')).toHaveLength(1);
+  expect(events.filter((e) => e.kind === 'tool_call' && e.name === 'apply_patch')).toHaveLength(1);
   const call = events.find((e) => e.kind === 'tool_call' && e.name === 'shell') as any;
   expect(events).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolCallId: call.id, isError: false, output: 'hi\r\n' }));
   expect(events).toContainEqual(expect.objectContaining({ kind: 'assistant_text', text: 'DONE' }));

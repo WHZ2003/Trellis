@@ -72,7 +72,8 @@ export function parseClaudeLine(line: string): AgentEvent[] {
         if (result !== undefined) done.resultText = result;
         if (!ok) done.error = result || subtype || 'unknown_error';
         return [
-          { kind: 'usage', inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens),
+          // Anthropic's input_tokens excludes cache traffic; normalise to total prompt tokens (see AgentEvent usage).
+          { kind: 'usage', inputTokens: num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens), outputTokens: num(u.output_tokens),
             cachedInputTokens: num(u.cache_read_input_tokens),
             costUsd: typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null },
           done,
