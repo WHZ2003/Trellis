@@ -2,6 +2,7 @@ import { spawn } from 'cross-spawn';
 import treeKill from 'tree-kill';
 import { StringDecoder } from 'node:string_decoder';
 import { existsSync } from 'node:fs';
+import { buildChildEnv } from './childEnv.js';
 import type { AgentEvent, CommandSpec, TurnOutcome } from '../core/types.js';
 
 const STDERR_TAIL_BYTES = 8 * 1024;
@@ -15,15 +16,6 @@ export interface RunTurnOptions {
   timeoutMs: number;
   signal?: AbortSignal;
   onEvent: (e: AgentEvent) => void;
-}
-
-function mergeEnv(extra: Record<string, string | undefined>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const [k, v] of Object.entries(extra)) {
-    if (v === undefined) delete env[k];
-    else env[k] = v;
-  }
-  return env;
 }
 
 export function runTurn(
@@ -115,7 +107,7 @@ export function runTurn(
     try {
       child = spawn(spec.file, spec.args, {
         cwd: opts.cwd,
-        env: mergeEnv(spec.env),
+        env: buildChildEnv(process.env, spec.env),
         windowsHide: true,
         shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],

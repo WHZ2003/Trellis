@@ -43,6 +43,9 @@ async function main() {
       }
     }
   }
+  if (env.FAKE_PRINT_ENV) {
+    await write(JSON.stringify({ type: 'text', text: env[env.FAKE_PRINT_ENV] ?? '<unset>' }) + eol);
+  }
   if (env.FAKE_ECHO_STDIN_LEN === '1') {
     const n = await readStdin();
     await write(JSON.stringify({ type: 'stdin_len', n }) + eol);

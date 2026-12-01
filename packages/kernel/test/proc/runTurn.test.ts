@@ -115,4 +115,20 @@ describe('runTurn', () => {
     const out = await p;
     expect(out).toMatchObject({ ok: false, error: `working directory not found: ${cwd}` });
   });
+
+  test('host-session env markers do not reach the child, but spec.env can set them', async () => {
+    const prev = process.env.CLAUDECODE;
+    process.env.CLAUDECODE = '1';
+    try {
+      const a = run(fakeSpec({ FAKE_PRINT_ENV: 'CLAUDECODE' }));
+      await a.p;
+      expect(a.events).toContainEqual({ kind: 'assistant_text', text: '<unset>' });
+      const b = run(fakeSpec({ FAKE_PRINT_ENV: 'CLAUDECODE', CLAUDECODE: 'deliberate' }));
+      await b.p;
+      expect(b.events).toContainEqual({ kind: 'assistant_text', text: 'deliberate' });
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDECODE;
+      else process.env.CLAUDECODE = prev;
+    }
+  });
 });
