@@ -18,6 +18,14 @@ async function main() {
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore', windowsHide: true });
     fs.writeFileSync(env.FAKE_SPAWN_CHILD, String(child.pid));
   }
+  if (env.FAKE_LEAK_CHILD) {
+    // A descendant that inherits stdout/stderr and outlives this process (holds the pipes open).
+    const leak = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], {
+      stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true,
+    });
+    leak.unref();
+    fs.writeFileSync(env.FAKE_LEAK_CHILD, String(leak.pid));
+  }
   if (env.FAKE_STDERR) process.stderr.write(env.FAKE_STDERR);
 
   const eol = env.FAKE_CRLF === '1' ? '\r\n' : '\n';

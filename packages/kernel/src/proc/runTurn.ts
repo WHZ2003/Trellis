@@ -1,11 +1,14 @@
 import { spawn } from 'cross-spawn';
 import treeKill from 'tree-kill';
 import { StringDecoder } from 'node:string_decoder';
+import { existsSync } from 'node:fs';
 import type { AgentEvent, CommandSpec, TurnOutcome } from '../core/types.js';
 
 const STDERR_TAIL_BYTES = 8 * 1024;
 /** If the pipes never close after we killed the tree, give up waiting after this long. */
 const KILL_GRACE_MS = 5000;
+/** After the process exits, how long to wait for remaining stdout before finishing anyway. */
+const EXIT_DRAIN_MS = 2000;
 
 export interface RunTurnOptions {
   cwd: string;
@@ -30,6 +33,7 @@ export function runTurn(
 ): Promise<TurnOutcome> {
   return new Promise<TurnOutcome>((resolve) => {
     let settled = false;
+    let exited = false;
     let timedOut = false;
     let canceled = false;
     let timer: NodeJS.Timeout | undefined;
@@ -40,7 +44,7 @@ export function runTurn(
     let stderrTail = Buffer.alloc(0);
 
     const onAbort = () => {
-      if (settled || canceled || timedOut) return;
+      if (settled || exited || canceled || timedOut) return;
       canceled = true;
       kill();
     };
@@ -55,10 +59,13 @@ export function runTurn(
       if (settled) return;
       settled = true;
       cleanup();
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
       resolve(outcome);
     };
 
     const emit = (e: AgentEvent) => {
+      if (settled) return;
       if (e.kind === 'session_started') sessionId = e.sessionId;
       else if (e.kind === 'assistant_text') lastAssistantText = e.text;
       else if (e.kind === 'turn_completed') lastCompleted = e;
@@ -104,7 +111,7 @@ export function runTurn(
       return;
     }
 
-    let child: ReturnType<typeof spawn>;
+    let child: ReturnType<typeof spawn> | undefined;
     try {
       child = spawn(spec.file, spec.args, {
         cwd: opts.cwd,
@@ -114,19 +121,21 @@ export function runTurn(
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
-      finish(spawnFailure(spec, err));
+      finish(spawnFailure(spec, opts.cwd, err));
       return;
     }
 
     const kill = () => {
-      if (child.pid !== undefined) treeKill(child.pid, 'SIGKILL', () => undefined);
+      // Never signal a pid once the child has exited: it may have been reused by an unrelated process.
+      const alive = child.exitCode === null && child.signalCode === null;
+      if (alive && child.pid !== undefined) treeKill(child.pid, 'SIGKILL', () => undefined);
       if (!graceTimer) {
-        graceTimer = setTimeout(() => finish(buildOutcome(child.exitCode)), KILL_GRACE_MS);
+        graceTimer = setTimeout(() => flushAndFinish(child.exitCode), KILL_GRACE_MS);
       }
     };
 
     timer = setTimeout(() => {
-      if (settled || canceled) return;
+      if (settled || exited || canceled) return;
       timedOut = true;
       kill();
     }, opts.timeoutMs);
@@ -146,6 +155,17 @@ export function runTurn(
     });
     child.stdout?.on('error', () => undefined);
 
+    const flushAndFinish = (code: number | null) => {
+      if (settled) return;
+      buffer += decoder.end();
+      if (buffer.length > 0) {
+        const rest = buffer;
+        buffer = '';
+        handleLine(rest);
+      }
+      finish(buildOutcome(code));
+    };
+
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrTail = Buffer.concat([stderrTail, chunk]);
       if (stderrTail.length > STDERR_TAIL_BYTES) stderrTail = stderrTail.subarray(stderrTail.length - STDERR_TAIL_BYTES);
@@ -157,23 +177,30 @@ export function runTurn(
     child.stdin?.end(spec.stdin);
 
     child.on('error', (err) => {
-      finish(spawnFailure(spec, err));
+      finish(spawnFailure(spec, opts.cwd, err));
     });
 
-    child.on('close', (code) => {
-      buffer += decoder.end();
-      if (buffer.length > 0) {
-        const rest = buffer;
-        buffer = '';
-        handleLine(rest);
-      }
-      finish(buildOutcome(code));
+    // 'exit' fires when the process itself is gone; 'close' additionally waits for all stdio pipes, which a
+    // surviving descendant that inherited them can hold open indefinitely. So after 'exit' we only allow a
+    // short drain window for remaining stdout, then finish with the real exit code.
+    child.on('exit', (code) => {
+      exited = true;
+      if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      graceTimer = setTimeout(() => flushAndFinish(code), EXIT_DRAIN_MS);
     });
+
+    child.on('close', (code) => flushAndFinish(code));
   });
 }
 
-function spawnFailure(spec: CommandSpec, err: unknown): TurnOutcome {
+function spawnFailure(spec: CommandSpec, cwd: string, err: unknown): TurnOutcome {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  const error = code === 'ENOENT' ? `CLI not found: ${spec.file}` : `failed to start ${spec.file}: ${(err as Error)?.message ?? String(err)}`;
+  let error: string;
+  if (code === 'ENOENT') {
+    error = existsSync(cwd) ? `CLI not found: ${spec.file}` : `working directory not found: ${cwd}`;
+  } else {
+    error = `failed to start ${spec.file}: ${(err as Error)?.message ?? String(err)}`;
+  }
   return { ok: false, error, exitCode: null, timedOut: false, canceled: false };
 }

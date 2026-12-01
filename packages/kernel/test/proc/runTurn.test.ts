@@ -99,4 +99,29 @@ describe('runTurn', () => {
     const { p } = run(fakeSpec({ FAKE_LINES: lines }), { cwd });
     expect((await p).ok).toBe(true);
   });
+
+  test('finishes with the real exit code when a descendant keeps stdout open after the CLI exits', async () => {
+    const pidfile = path.join(tmp, 'leak.pid');
+    const lines = writeLines('e.jsonl', [{ type: 'text', text: 'hi' }, { type: 'done', ok: true, session: 's9' }]);
+    const started = Date.now();
+    const { events, p } = run(fakeSpec({ FAKE_LINES: lines, FAKE_LEAK_CHILD: pidfile }), { timeoutMs: 15_000 });
+    try {
+      const out = await p;
+      expect(Date.now() - started).toBeLessThan(8000);
+      expect(out).toMatchObject({ ok: true, timedOut: false, canceled: false, exitCode: 0, sessionId: 's9', finalText: 'hi' });
+      const n = events.length;
+      await new Promise((r) => setTimeout(r, 200));
+      expect(events.length).toBe(n); // nothing emitted after settling
+    } finally {
+      const pid = Number(fs.readFileSync(pidfile, 'utf8'));
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  }, 20_000);
+
+  test('missing working directory is not reported as CLI not found', async () => {
+    const cwd = path.join(tmp, 'no-such-dir');
+    const { p } = run(fakeSpec({}), { cwd });
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, error: `working directory not found: ${cwd}` });
+  });
 });
