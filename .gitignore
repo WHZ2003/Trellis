@@ -1,5 +1,8 @@
-# Brainstorming mockups (local only)
+# Brainstorming mockups and execution scratch (local only)
 .superpowers/
+
+# Git worktrees
+.worktrees/
 
 # Dependencies and build output
 node_modules/
