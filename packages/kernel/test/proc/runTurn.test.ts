@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTurn } from '../../src/proc/runTurn.js';
 import { parseFakeLine } from '../helpers/fakeCliParse.js';
+import { isAlive, waitFor, writeLines as writeLinesIn } from '../helpers/proc.js';
 import type { AgentEvent, CommandSpec } from '../../src/core/types.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -13,11 +14,7 @@ let tmp: string;
 beforeAll(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ga-runturn-')); });
 afterAll(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-function writeLines(name: string, objs: unknown[]): string {
-  const p = path.join(tmp, name);
-  fs.writeFileSync(p, objs.map((o) => (typeof o === 'string' ? o : JSON.stringify(o))).join('\n') + '\n');
-  return p;
-}
+const writeLines = (name: string, objs: unknown[]): string => writeLinesIn(tmp, name, objs);
 function fakeSpec(env: Record<string, string | undefined>, stdin = ''): CommandSpec {
   return { file: process.execPath, args: [fakeCli], env, stdin };
 }
@@ -27,12 +24,6 @@ function run(spec: CommandSpec, extra: { timeoutMs?: number; signal?: AbortSigna
     cwd: extra.cwd ?? tmp, timeoutMs: extra.timeoutMs ?? 20_000, signal: extra.signal, onEvent: (e) => events.push(e),
   });
   return { events, p };
-}
-const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-async function waitFor(fn: () => boolean, ms: number) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (fn()) return; await new Promise((r) => setTimeout(r, 50)); }
-  throw new Error('waitFor timed out');
 }
 
 describe('runTurn', () => {
