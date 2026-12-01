@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Autonomy, RunMode } from '../core/types.js';
 
@@ -11,9 +12,11 @@ export interface RunArgs { task: string; repo: string; mode: RunMode; model?: st
 export const USAGE = `Usage:
   graph-agent run --task <file> --repo <dir> --mode single-claude|single-codex
                   [--model M] [--autonomy edits|full] [--config-dir D]
-                  [--timeout-min N] [--data-dir D] [--out <file>]
+                  [--timeout-min N] [--data-dir D] [--out <file>] [--no-human]
   graph-agent doctor`;
 
+/** setTimeout's maximum delay is 2^31-1 ms. */
+const MAX_TIMEOUT_MIN = 35791;
 const MODES: readonly RunMode[] = ['single-claude', 'single-codex'];
 
 export function parseRunArgs(argv: string[]): RunArgs {
@@ -24,9 +27,9 @@ export function parseRunArgs(argv: string[]): RunArgs {
       options: {
         task: { type: 'string' }, repo: { type: 'string' }, mode: { type: 'string' }, model: { type: 'string' },
         autonomy: { type: 'string' }, 'config-dir': { type: 'string' }, 'timeout-min': { type: 'string' },
-        'data-dir': { type: 'string' }, out: { type: 'string' },
+        'data-dir': { type: 'string' }, out: { type: 'string' }, 'no-human': { type: 'boolean' },
       },
-    }).values as Record<string, string | undefined>;
+    }).values as Record<string, string | undefined>; // 'no-human' is a boolean no-op: single modes never wait for a human
   } catch (e) {
     throw new UsageError(e instanceof Error ? e.message : String(e));
   }
@@ -44,6 +47,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
   if (t !== undefined) {
     timeoutMin = Number(t);
     if (t.trim() === '' || !Number.isFinite(timeoutMin) || timeoutMin <= 0) throw new UsageError('timeout-min must be a positive number');
+    if (timeoutMin > MAX_TIMEOUT_MIN) throw new UsageError(`timeout-min must be at most ${MAX_TIMEOUT_MIN}`);
   }
   const args: RunArgs = { task, repo, mode: mode as RunMode, autonomy, timeoutMin };
   const model = values['model']; if (model !== undefined) args.model = model;
@@ -51,4 +55,13 @@ export function parseRunArgs(argv: string[]): RunArgs {
   const dataDir = values['data-dir']; if (dataDir !== undefined) args.dataDir = dataDir;
   const out = values['out']; if (out !== undefined) args.out = out;
   return args;
+}
+
+/** Resolves every path argument against cwd so no relative path leaks into a child process or the DB. */
+export function resolveRunPaths(args: RunArgs, cwd: string): RunArgs {
+  const r: RunArgs = { ...args, task: path.resolve(cwd, args.task), repo: path.resolve(cwd, args.repo) };
+  if (args.configDir !== undefined) r.configDir = path.resolve(cwd, args.configDir);
+  if (args.dataDir !== undefined) r.dataDir = path.resolve(cwd, args.dataDir);
+  if (args.out !== undefined) r.out = path.resolve(cwd, args.out);
+  return r;
 }

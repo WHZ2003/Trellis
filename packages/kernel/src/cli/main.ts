@@ -2,12 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'cross-spawn';
-import { parseRunArgs, UsageError, USAGE } from './args.js';
+import { parseRunArgs, resolveRunPaths, UsageError, USAGE } from './args.js';
 import { projectDataDir } from './dataDir.js';
 import { autonomyWarning, exitCodeFor, toMetricsJson } from './output.js';
 import { getAdapter } from '../adapters/registry.js';
-import { openDb } from '../store/db.js';
-import { runSingleNode } from '../run/singleNode.js';
 import type { AgentEvent, Vendor } from '../core/types.js';
 
 function summarize(e: AgentEvent): string {
@@ -25,7 +23,7 @@ function summarize(e: AgentEvent): string {
 }
 
 async function cmdRun(argv: string[]): Promise<number> {
-  const args = parseRunArgs(argv);
+  const args = resolveRunPaths(parseRunArgs(argv), process.cwd());
   const vendor: Vendor = args.mode === 'single-claude' ? 'claude' : 'codex';
   let text: string;
   try { text = fs.readFileSync(args.task, 'utf8'); }
@@ -35,11 +33,15 @@ async function cmdRun(argv: string[]): Promise<number> {
   const warn = autonomyWarning(args.autonomy, process.platform);
   if (warn !== undefined) process.stderr.write(warn + '\n');
 
+  // Lazy: `doctor` must work even if the better-sqlite3 native module does not load.
+  const { openDb } = await import('../store/db.js');
+  const { runSingleNode } = await import('../run/singleNode.js');
   const dataDir = args.dataDir ?? projectDataDir(args.repo);
   const db = openDb(path.join(dataDir, 'graph-agent.db'));
   const ac = new AbortController();
-  const onSigint = (): void => ac.abort();
-  process.on('SIGINT', onSigint);
+  const onSignal = (): void => ac.abort();
+  const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const s of signals) process.on(s, onSignal);
   try {
     const result = await runSingleNode({
       db, adapter: getAdapter(vendor), repoPath: args.repo, taskTitle: title, taskText: text, mode: args.mode,
@@ -50,12 +52,12 @@ async function cmdRun(argv: string[]): Promise<number> {
     });
     const json = JSON.stringify(toMetricsJson(result, args.mode), null, 2) + '\n';
     if (args.out !== undefined) {
-      fs.mkdirSync(path.dirname(path.resolve(args.out)), { recursive: true });
+      fs.mkdirSync(path.dirname(args.out), { recursive: true });
       fs.writeFileSync(args.out, json, 'utf8');
     } else process.stdout.write(json);
     return exitCodeFor(result.status);
   } finally {
-    process.off('SIGINT', onSigint);
+    for (const s of signals) process.off(s, onSignal);
     db.close();
   }
 }

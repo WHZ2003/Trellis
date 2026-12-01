@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { parseRunArgs, UsageError } from '../../src/cli/args.js';
+import path from 'node:path';
+import { parseRunArgs, resolveRunPaths, UsageError } from '../../src/cli/args.js';
 
 test('parses required args with defaults', () => {
   expect(parseRunArgs(['--task', 't.md', '--repo', 'D:/仓库 一', '--mode', 'single-codex'])).toEqual(
@@ -19,4 +20,23 @@ test('rejects bad autonomy, unknown flags; accepts optional flags', () => {
   expect(() => parseRunArgs([...base, '--bogus'])).toThrow(UsageError);
   expect(parseRunArgs([...base, '--model', 'm', '--config-dir', 'c', '--data-dir', 'd', '--out', 'o.json']))
     .toMatchObject({ model: 'm', configDir: 'c', dataDir: 'd', out: 'o.json' });
+});
+test('accepts --no-human as a no-op', () => {
+  const base = ['--task', 't', '--repo', 'r', '--mode', 'single-claude'];
+  expect(parseRunArgs([...base, '--no-human'])).toEqual(parseRunArgs(base));
+});
+test('rejects timeout-min that is <= 0 or overflows setTimeout', () => {
+  const base = ['--task', 't', '--repo', 'r', '--mode', 'single-claude'];
+  for (const v of ['0', '-1', '35792', '1e9']) expect(() => parseRunArgs([...base, '--timeout-min', v])).toThrow(UsageError);
+  expect(parseRunArgs([...base, '--timeout-min', '35791']).timeoutMin).toBe(35791);
+});
+test('resolveRunPaths makes every path absolute against cwd', () => {
+  const cwd = path.resolve('/work/cwd');
+  const args = parseRunArgs(['--task', 't.md', '--repo', 'repo', '--mode', 'single-codex', '--config-dir', 'cfg', '--data-dir', 'd', '--out', 'o/x.json']);
+  expect(resolveRunPaths(args, cwd)).toMatchObject({
+    task: path.resolve(cwd, 't.md'), repo: path.resolve(cwd, 'repo'), configDir: path.resolve(cwd, 'cfg'),
+    dataDir: path.resolve(cwd, 'd'), out: path.resolve(cwd, 'o/x.json'),
+  });
+  const bare = resolveRunPaths(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-codex']), cwd);
+  expect('configDir' in bare || 'dataDir' in bare || 'out' in bare).toBe(false);
 });
