@@ -75,6 +75,43 @@ describe('runTurn', () => {
     expect(out).toMatchObject({ ok: false, canceled: true, error: 'canceled' });
   }, 15_000);
 
+  test('an already-aborted signal resolves canceled without spawning', async () => {
+    const marker = path.join(tmp, 'pre-abort.marker');
+    const ac = new AbortController();
+    ac.abort();
+    const { events, p } = run(fakeSpec({ FAKE_SPAWN_CHILD: marker, FAKE_SLEEP_MS: '60000' }), { signal: ac.signal });
+    const out = await p;
+    expect(out).toEqual({ ok: false, error: 'canceled', exitCode: null, timedOut: false, canceled: true });
+    expect(events).toEqual([]);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  test('abort kills the whole process tree', async () => {
+    const pidfile = path.join(tmp, 'abort-grandchild.pid');
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 300);
+    const { p } = run(fakeSpec({ FAKE_SPAWN_CHILD: pidfile, FAKE_SLEEP_MS: '60000' }), { signal: ac.signal });
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, canceled: true });
+    await waitFor(() => fs.existsSync(pidfile), 5000);
+    const pid = Number(fs.readFileSync(pidfile, 'utf8'));
+    await waitFor(() => !isAlive(pid), 5000);
+  }, 15_000);
+
+  test('falls back to SIGKILL when the tree killer reports an error', async () => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 300);
+    const events: AgentEvent[] = [];
+    const started = Date.now();
+    const out = await runTurn(fakeSpec({ FAKE_SLEEP_MS: '60000' }), parseFakeLine, {
+      cwd: tmp, timeoutMs: 20_000, signal: ac.signal, onEvent: (e) => events.push(e),
+      killTree: (_pid, cb) => cb(new Error('tree-kill failed')),
+    });
+    expect(out).toMatchObject({ ok: false, canceled: true });
+    // resolved via the process exit (SIGKILL fallback), not the 5 s kill-grace timer
+    expect(Date.now() - started).toBeLessThan(4000);
+  }, 15_000);
+
   test('non-zero exit reports stderr tail', async () => {
     const { p } = run(fakeSpec({ FAKE_STDERR: 'boom', FAKE_EXIT_CODE: '3' }));
     const out = await p;

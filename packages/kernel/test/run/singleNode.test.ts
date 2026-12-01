@@ -51,6 +51,12 @@ describe('runSingleNode', () => {
     expect(r.status).toBe('canceled'); expect(getTask(db, r.taskId)?.status).toBe('canceled');
     expect(getNode(db, r.nodeId)?.status).toBe('canceled');
   }, 15_000);
+  test('an already-aborted signal ends canceled for node and task', async () => {
+    const ac = new AbortController(); ac.abort();
+    const r = await runSingleNode({ ...base, signal: ac.signal, adapter: makeFakeAdapter({ FAKE_SLEEP_MS: '60000' }) });
+    expect(r.status).toBe('canceled'); expect(getTask(db, r.taskId)?.status).toBe('canceled');
+    expect(getNode(db, r.nodeId)?.status).toBe('canceled');
+  });
   test('a persistence error during the run fails the run with that error', async () => {
     const r = await runSingleNode({ ...base, adapter: makeFakeAdapter({ FAKE_LINES: okLines }),
       onEvent: () => { throw new Error('consumer exploded'); } });

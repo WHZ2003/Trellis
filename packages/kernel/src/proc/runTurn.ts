@@ -16,6 +16,8 @@ export interface RunTurnOptions {
   timeoutMs: number;
   signal?: AbortSignal;
   onEvent: (e: AgentEvent) => void;
+  /** Test seam: kills a process tree. Defaults to tree-kill with SIGKILL. */
+  killTree?: (pid: number, cb: (err?: Error) => void) => void;
 }
 
 export function runTurn(
@@ -34,6 +36,7 @@ export function runTurn(
     let lastAssistantText: string | undefined;
     let lastCompleted: Extract<AgentEvent, { kind: 'turn_completed' }> | undefined;
     let stderrTail = Buffer.alloc(0);
+    let child: ReturnType<typeof spawn> | undefined;
 
     const onAbort = () => {
       if (settled || exited || canceled || timedOut) return;
@@ -103,7 +106,6 @@ export function runTurn(
       return;
     }
 
-    let child: ReturnType<typeof spawn> | undefined;
     try {
       child = spawn(spec.file, spec.args, {
         cwd: opts.cwd,
@@ -117,12 +119,22 @@ export function runTurn(
       return;
     }
 
+    const proc = child;
+    const killTree = opts.killTree ?? ((pid: number, cb: (err?: Error) => void) => treeKill(pid, 'SIGKILL', cb));
     const kill = () => {
       // Never signal a pid once the child has exited: it may have been reused by an unrelated process.
-      const alive = child.exitCode === null && child.signalCode === null;
-      if (alive && child.pid !== undefined) treeKill(child.pid, 'SIGKILL', () => undefined);
+      const alive = proc.exitCode === null && proc.signalCode === null;
+      if (alive && proc.pid !== undefined) {
+        killTree(proc.pid, (err) => {
+          if (!err) return;
+          // tree-kill failed: at least kill the direct child (still guarding against a reaped pid).
+          if (proc.exitCode === null && proc.signalCode === null) {
+            try { proc.kill('SIGKILL'); } catch { /* already gone */ }
+          }
+        });
+      }
       if (!graceTimer) {
-        graceTimer = setTimeout(() => flushAndFinish(child.exitCode), KILL_GRACE_MS);
+        graceTimer = setTimeout(() => flushAndFinish(proc.exitCode), KILL_GRACE_MS);
       }
     };
 
