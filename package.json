@@ -1,0 +1,11 @@
+{
+  "name": "graph-agent-workspace",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "npm run build -w @graph-agent/kernel",
+    "test": "npm test -w @graph-agent/kernel",
+    "typecheck": "npm run typecheck -w @graph-agent/kernel"
+  }
+}
