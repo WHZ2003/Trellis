@@ -56,6 +56,8 @@ export function parseCodexLine(line: string): AgentEvent[] {
             return [];
         }
       }
+      case 'turn.started':
+        return [];
       case 'turn.completed': {
         const u = isObj(o.usage) ? o.usage : {};
         return [

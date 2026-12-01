@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { parseCodexLine } from '../../../src/adapters/codex/parse.js';
 
@@ -61,4 +62,20 @@ test('turn.completed -> usage + ok turn', () => {
   ]);
   expect(p({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 2 } })[0])
     .toMatchObject({ cachedInputTokens: 0 });
+});
+test('fixture: session, file change, shell call+result, message, successful turn with usage', () => {
+  const lines = readFileSync(new URL('../../fixtures/codex/tool-run.jsonl', import.meta.url), 'utf8').split('\n').filter(Boolean);
+  const events = lines.flatMap((l) => parseCodexLine(l));
+  expect(events.some((e) => e.kind === 'raw_unparsed')).toBe(false);
+  expect(events[0]).toMatchObject({ kind: 'session_started', sessionId: expect.stringMatching(/\S+/) });
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'file_change', op: 'create_or_overwrite', path: expect.stringMatching(/hello\.txt$/) }));
+  expect(events.filter((e) => e.kind === 'file_change')).toHaveLength(1);
+  const call = events.find((e) => e.kind === 'tool_call' && e.name === 'shell') as any;
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolCallId: call.id, isError: false, output: 'hi\r\n' }));
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'assistant_text', text: 'DONE' }));
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'usage', inputTokens: 52932, outputTokens: 126, cachedInputTokens: 45056, costUsd: null }));
+  expect(events.at(-1)).toMatchObject({ kind: 'turn_completed', ok: true });
+});
+test('turn.started is ignored', () => {
+  expect(p({ type: 'turn.started' })).toEqual([]);
 });

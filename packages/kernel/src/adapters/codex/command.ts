@@ -1,6 +1,7 @@
 // Flags verified against `codex exec --help` / `codex exec resume --help` of codex-cli 0.172.0 on 2026-12-01.
 // `exec resume` does NOT accept --sandbox, so resume sets the sandbox via `-c sandbox_mode="workspace-write"`.
-// The JSONL event names/shapes in parse.ts are still NOT verified (need a logged-in real run).
+// JSONL event shapes in parse.ts verified against codex-cli 0.172.0 on 2026-12-01 (test/fixtures/codex/tool-run.jsonl).
+// Not seen in real output yet: mcp_tool_call, turn.failed, top-level error (kept per the plan's expectation).
 // The prompt is sent only on stdin, never in argv. `full` autonomy is meant only for WSL2 benchmark runs.
 import type { AdapterContext, CommandSpec, TurnRequest } from '../../core/types.js';
 
