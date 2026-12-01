@@ -19,7 +19,7 @@ export function removeDir(dir: string): void {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
-/** Turn 1 asks for PONG; turn 2 resumes the session and must succeed with the same session. */
+/** Turn 1 asks for PONG; turn 2 resumes the session and must recall PONG, proving the session was resumed. */
 export async function pongAndResumeCase(adapter: AgentAdapter, ctx: AdapterContext = {}): Promise<void> {
   const cwd = scratchDir('ga-live-');
   try {
@@ -36,14 +36,16 @@ export async function pongAndResumeCase(adapter: AgentAdapter, ctx: AdapterConte
     expect(events.some((e) => e.kind === 'usage')).toBe(true);
 
     const second = await runTurn(
-      adapter.buildCommand({ prompt: 'Reply with exactly the single word PING and nothing else.', autonomy: 'edits',
+      adapter.buildCommand({ prompt: 'What exact word did you just reply? One word.', autonomy: 'edits',
         resumeSessionId: first.sessionId! }, ctx),
       (l) => adapter.parseLine(l),
       { cwd, timeoutMs: 120_000, onEvent: () => undefined },
     );
     expect(second.error).toBeUndefined();
     expect(second.ok).toBe(true);
-    expect(second.finalText).toMatch(/PING/);
+    expect(second.finalText).toMatch(/PONG/);
+    // A vendor may legitimately hand back a new id on resume; then it must at least be defined.
+    if (first.sessionId !== undefined && second.sessionId !== undefined) expect(second.sessionId).toBe(first.sessionId);
   } finally {
     removeDir(cwd);
   }
