@@ -9,7 +9,12 @@ test('new session: exec --json, workspace-write, prompt on stdin', () => {
 });
 test('resume and model', () => {
   expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', resumeSessionId: 't1', model: 'm1' }, {}).args)
-    .toEqual(['exec','resume','t1','--json','--sandbox','workspace-write','-m','m1','-']);
+    .toEqual(['exec','resume','t1','--json','-c','sandbox_mode="workspace-write"','-m','m1','-']);
+});
+test('resume never uses --sandbox (not accepted by `exec resume`)', () => {
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', resumeSessionId: 't1' }, {}).args).not.toContain('--sandbox');
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'full', resumeSessionId: 't1' }, {}).args)
+    .toEqual(['exec','resume','t1','--json','--dangerously-bypass-approvals-and-sandbox','-']);
 });
 test('full autonomy bypasses sandbox', () => {
   expect(buildCodexCommand({ prompt: 'p', autonomy: 'full' }, {}).args).toContain('--dangerously-bypass-approvals-and-sandbox');
