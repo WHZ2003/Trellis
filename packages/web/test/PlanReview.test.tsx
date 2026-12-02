@@ -1,0 +1,151 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
+import type { HumanRequestView, PlanSpec } from '@trellis/api';
+import { ApiError } from '../src/api/client';
+import { PlanReview } from '../src/plan/PlanReview';
+import { S } from '../src/strings';
+
+afterEach(cleanup);
+
+const plan: PlanSpec = {
+  nodes: [
+    { key: 'api', title: '接口', goal: '写接口', deliverables: '接口代码', doneCommands: ['npm test'], vendor: 'claude' },
+    { key: 'ui', title: '界面', goal: '写界面', deliverables: '界面代码', doneCommands: ['npm run build', 'npm run lint'], dependsOn: ['api'] },
+    { key: 'docs', title: '文档', goal: '写文档', deliverables: 'README', doneCommands: [], readOnly: true, dependsOn: ['api', 'ui'] },
+  ],
+};
+const request = (detail: unknown): HumanRequestView => ({
+  id: 'r1', nodeId: 'm', kind: 'plan_review', approvalKind: null, detail, status: 'open', createdAt: '',
+});
+const mount = (detail: unknown = { plan, estimateUsd: 1.234 }, respond: (id: string, r: unknown) => Promise<unknown> = async () => ({ ok: true })) => {
+  const fn = vi.fn(respond);
+  render(<PlanReview api={{ respond: fn } as never} request={request(detail)} />);
+  return fn;
+};
+const cell = (label: string, n: number) => screen.getByLabelText(S.plan.cell(label, n)) as HTMLInputElement | HTMLTextAreaElement;
+const btn = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+test('shows the estimate, with a dash when it is unknown', () => {
+  mount();
+  expect(screen.getByText(S.plan.estimate(1.234))).toBeTruthy();
+  cleanup();
+  mount({ plan, estimateUsd: null });
+  expect(screen.getByText('预估成本 —')).toBeTruthy();
+});
+
+test('approving after deleting a node and editing another one submits the edited plan', async () => {
+  const respond = mount();
+  fireEvent.click(btn(S.plan.deleteRow(2))); // "ui" goes away; "docs" becomes row 2
+  fireEvent.change(cell(S.plan.col.doneCommands, 1), { target: { value: 'npm test\n\n  npm run typecheck  \n' } });
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+  expect(respond).toHaveBeenCalledWith('r1', {
+    decision: 'approve',
+    plan: {
+      nodes: [
+        { key: 'api', title: '接口', goal: '写接口', deliverables: '接口代码', doneCommands: ['npm test', 'npm run typecheck'], vendor: 'claude' },
+        // the deleted node is no longer a dependency of "docs"
+        { key: 'docs', title: '文档', goal: '写文档', deliverables: 'README', doneCommands: [], readOnly: true, dependsOn: ['api'] },
+      ],
+    },
+  });
+});
+
+test('every column is editable, rows can be added, and dependencies are chosen among the other rows', async () => {
+  const respond = mount({ plan: { nodes: [plan.nodes[0]!] }, estimateUsd: null });
+  fireEvent.click(btn(S.plan.addRow));
+  fireEvent.change(cell(S.plan.col.key, 2), { target: { value: 'web' } });
+  fireEvent.change(cell(S.plan.col.title, 2), { target: { value: '网页' } });
+  fireEvent.change(cell(S.plan.col.goal, 2), { target: { value: '做网页' } });
+  fireEvent.change(cell(S.plan.col.deliverables, 2), { target: { value: '网页代码' } });
+  fireEvent.change(cell(S.plan.col.resources, 2), { target: { value: '设计稿' } });
+  fireEvent.change(cell(S.plan.col.boundaries, 2), { target: { value: '不动后端' } });
+  fireEvent.change(cell(S.plan.col.doneCommands, 2), { target: { value: 'npm test' } });
+  fireEvent.change(cell(S.plan.col.vendor, 2), { target: { value: 'codex' } });
+  fireEvent.change(cell(S.plan.col.model, 2), { target: { value: 'gpt-x' } });
+  fireEvent.change(cell(S.plan.col.role, 2), { target: { value: 'frontend' } });
+  fireEvent.click(screen.getByLabelText(S.plan.dependency(2, 'api')));
+  expect(screen.queryByLabelText(S.plan.dependency(2, 'web'))).toBeNull(); // a row cannot depend on itself
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  expect(respond.mock.calls[0]![1]).toMatchObject({
+    decision: 'approve',
+    plan: { nodes: [expect.anything(), {
+      key: 'web', title: '网页', goal: '做网页', deliverables: '网页代码', resources: '设计稿', boundaries: '不动后端',
+      doneCommands: ['npm test'], dependsOn: ['api'], vendor: 'codex', model: 'gpt-x', role: 'frontend',
+    }] },
+  });
+});
+
+test('renaming a key keeps the dependencies on it', async () => {
+  const respond = mount();
+  fireEvent.change(cell(S.plan.col.key, 1), { target: { value: 'backend' } });
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
+  expect(nodes.map((n) => n.key)).toEqual(['backend', 'ui', 'docs']);
+  expect(nodes[1]!.dependsOn).toEqual(['backend']);
+  expect(nodes[2]!.dependsOn).toEqual(['backend', 'ui']);
+});
+
+test('"让主 agent 修改" needs feedback and sends it; "重新生成" sends the fixed request', async () => {
+  const respond = mount();
+  const revise = btn(S.plan.revise);
+  expect(revise.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText(S.plan.feedback), { target: { value: '   ' } });
+  expect(revise.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText(S.plan.feedback), { target: { value: '拆得更细一点' } });
+  expect(revise.disabled).toBe(false);
+  fireEvent.click(revise);
+  await waitFor(() => expect(respond).toHaveBeenCalledWith('r1', { decision: 'revise', feedback: '拆得更细一点' }));
+  cleanup();
+  const again = mount();
+  fireEvent.click(btn(S.plan.regenerate));
+  await waitFor(() => expect(again).toHaveBeenCalledWith('r1', { decision: 'revise', feedback: '请重新规划整个任务。' }));
+});
+
+test('after a successful submit the buttons stay disabled and a queued reply text is shown', async () => {
+  const respond = mount(undefined, async () => ({ ok: true, queued: true, text: '已排队，稍后处理' }));
+  fireEvent.click(btn(S.plan.start));
+  expect((await screen.findByRole('status')).textContent).toContain('已排队，稍后处理');
+  expect(respond).toHaveBeenCalledTimes(1);
+  for (const name of [S.plan.start, S.plan.regenerate, S.plan.revise, S.plan.addRow]) expect(btn(name).disabled).toBe(true);
+});
+
+test('a 409 says the request is stale and disables the buttons; other failures can be retried', async () => {
+  mount(undefined, async () => { throw new ApiError(409, 'closed'); });
+  fireEvent.click(btn(S.plan.start));
+  expect((await screen.findByRole('alert')).textContent).toContain(S.requests.staleConflict);
+  expect(btn(S.plan.start).disabled).toBe(true);
+  cleanup();
+  mount(undefined, async () => { throw new ApiError(500, '坏了'); });
+  fireEvent.click(btn(S.plan.start));
+  expect((await screen.findByRole('alert')).textContent).toContain('坏了');
+  expect(btn(S.plan.start).disabled).toBe(false);
+});
+
+test('validation errors: named rows are marked, the others are listed above the table', () => {
+  const errors = [
+    'Node "ui" needs a non-empty goal.',
+    'Node "ui" has unknown dependency "nope"; depend only on keys in this plan or on existing sibling nodes.',
+    'Node "docs" uses vendor "x", which is not available; use one of: claude, codex.',
+    'The dependencies contain a cycle (api -> ui -> api); remove one dependsOn link so the nodes can run in order.',
+    'The plan must contain at least one node.',
+  ];
+  mount({ plan, estimateUsd: null, errors });
+  const list = screen.getByRole('list', { name: S.plan.errorsTitle });
+  expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual([errors[3], errors[4]]);
+  const row = (key: string): HTMLElement =>
+    screen.getAllByRole('row').find((r) => within(r).queryByDisplayValue(key) !== null && r.hasAttribute('data-plan-row'))!;
+  expect(row('ui').getAttribute('aria-invalid')).toBe('true');
+  expect(within(row('ui')).getByText(errors[0]!)).toBeTruthy();
+  expect(within(row('ui')).getByText(errors[1]!)).toBeTruthy();
+  expect(row('docs').getAttribute('aria-invalid')).toBe('true');
+  expect(within(row('docs')).getByText(errors[2]!)).toBeTruthy();
+  expect(row('api').getAttribute('aria-invalid')).toBeNull();
+});
+
+test('without errors there is no error list', () => {
+  mount();
+  expect(screen.queryByRole('list', { name: S.plan.errorsTitle })).toBeNull();
+});

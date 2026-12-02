@@ -26,7 +26,7 @@ const snapshot = {
 
 test('task view draws the graph, selects a node and collapses its children', async () => {
   const seen: (string | null)[] = [];
-  render(<TaskView api={{ getTask: async () => snapshot }} taskId="t1" onBack={() => {}}
+  render(<TaskView api={{ getTask: async () => snapshot } as never} taskId="t1" onBack={() => {}}
     panel={(_s, sel) => { seen.push(sel); return <p>{sel ?? '-'}</p>; }} />);
   expect(await screen.findByRole('button', { name: /节点a/ })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /节点a/ }));

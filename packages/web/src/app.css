@@ -148,3 +148,31 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .diff-del { color: var(--danger); background: var(--danger-bg); }
 .diff-hunk { color: var(--accent); }
 .diff-meta { color: var(--text-muted); }
+
+/* Human requests, plan review, task bar, metrics */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.cancel-task { display: inline-flex; align-items: center; gap: 8px; }
+.task-requests { display: grid; gap: 12px; padding: 12px 16px; max-height: 55vh; overflow: auto; background: var(--warn-bg); border-bottom: 1px solid var(--warn); }
+.plan-review, .request-list { display: grid; gap: 10px; padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.plan-head { display: flex; align-items: baseline; gap: 12px; }
+.plan-title { margin: 0; font-size: 15px; }
+.plan-errors { padding-left: 28px; }
+.plan-table-wrap { overflow-x: auto; }
+.plan-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.plan-table th, .plan-table td { padding: 4px 6px; border: 1px solid var(--border); vertical-align: top; text-align: left; }
+.plan-table input[type="text"], .plan-table textarea, .plan-table select { width: 100%; min-width: 120px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.plan-table textarea { resize: vertical; min-width: 160px; }
+.plan-table tr.has-error { background: var(--danger-bg); }
+.row-errors { margin: 4px 0 0; padding-left: 16px; color: var(--danger); font-size: 12px; }
+.plan-deps { display: grid; gap: 2px; min-width: 90px; }
+.plan-dep { display: flex; align-items: center; gap: 4px; }
+.plan-add { justify-content: flex-start; }
+.request-card { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.request-card.is-expired { background: var(--surface-2); color: var(--text-muted); }
+.request-text { margin: 0; white-space: pre-wrap; }
+.metrics-page { flex: 1; overflow: auto; padding: 16px; }
+.metrics-view { display: grid; gap: 8px; max-width: 1100px; }
+.metrics-view h3 { margin: 12px 0 0; font-size: 13px; }
+.metrics-table { border-collapse: collapse; font-size: 13px; }
+.metrics-table th, .metrics-table td { padding: 4px 10px; border: 1px solid var(--border); text-align: left; }
+.metrics-table tbody th { font-weight: 500; }

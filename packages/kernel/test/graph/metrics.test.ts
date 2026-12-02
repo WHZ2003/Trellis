@@ -65,6 +65,8 @@ test('aggregates node metrics and counters', () => {
   metric(taskId, 'stall', 1, master.id);
   metric(taskId, 'replan', 1, master.id);
   metric(taskId, 'node_added', 2);
+  metric(taskId, 'human_nudge', 2, a.id);
+  metric(taskId, 'user_intervention', 3);
   // Another task in the same database must not leak into this one.
   const other = mkTask();
   other.node('master', 'claude', null, [usage(9999, 9999, 0, 9), tool('x'), turn]);
@@ -77,8 +79,8 @@ test('aggregates node metrics and counters', () => {
   });
   expect(m.totals).toEqual({ turns: 4, inputTokens: 1000, outputTokens: 100, cachedInputTokens: 150, costUsd: 0.75,
     toolCalls: 4, fileChanges: 1 });
-  expect(m.counters).toMatchObject({ humanNudges: 0, reworks: 2, autoApprovals: 2 });
-  expect(m.counters).toEqual({ humanNudges: 0, kernelNudges: 1, autoApprovals: 2, askHuman: 1, gateFailures: 3,
+  expect(m.counters).toMatchObject({ humanNudges: 2, userInterventions: 3, reworks: 2, autoApprovals: 2 });
+  expect(m.counters).toEqual({ humanNudges: 2, userInterventions: 3, kernelNudges: 1, autoApprovals: 2, askHuman: 1, gateFailures: 3,
     mergeConflicts: 1, reworks: 2, stalls: 1, replans: 1, nodesAdded: 2 });
   expect(m.nodes.map((n) => n.key)).toEqual(['master', 'a', 'b']);
   expect(m.nodes[0]).toMatchObject({ nodeId: master.id, key: 'master', title: 'Title master', parentId: null, depth: 0,
@@ -135,7 +137,7 @@ test('R4: a run refused before a task existed reports zero totals, no nodes and 
     taskId: '', mode: 'graph', status: 'failed', durationMs: 250,
     error: 'repository has no commits; make an initial commit first', mergedToTarget: false, keptWorktrees: false, summary: null,
     totals: { turns: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, costUsd: null, toolCalls: 0, fileChanges: 0 },
-    counters: { humanNudges: 0, kernelNudges: 0, autoApprovals: 0, askHuman: 0, gateFailures: 0, mergeConflicts: 0,
+    counters: { humanNudges: 0, userInterventions: 0, kernelNudges: 0, autoApprovals: 0, askHuman: 0, gateFailures: 0, mergeConflicts: 0,
       reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 },
     nodes: [],
   });

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Background, Controls, MarkerType, ReactFlow, ReactFlowProvider, Handle, Position, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type { NodeView } from '@trellis/api';
@@ -46,7 +46,11 @@ const noop = (): void => {};
 
 /** The task graph: layered layout of the nodes with vendor-coloured cards. Fits the view once; later refreshes keep pan and zoom. */
 export function GraphPane(props: GraphPaneProps) {
-  const { selectedId, onSelect, collapsed = NO_COLLAPSED, onToggleCollapse = noop } = props;
+  const { selectedId, collapsed = NO_COLLAPSED, onToggleCollapse = noop } = props;
+  // Pending cards are drawn from a plan that does not exist yet: there is nothing behind them to select.
+  const pendingIds = useMemo(() => new Set((props.pendingNodes ?? []).map((n) => n.id)), [props.pendingNodes]);
+  const { onSelect: onSelectNode } = props;
+  const onSelect = useCallback((id: string): void => { if (!pendingIds.has(id)) onSelectNode(id); }, [pendingIds, onSelectNode]);
   const { nodes, edges } = useMemo(() => {
     const all = props.pendingNodes ? [...props.nodes, ...props.pendingNodes] : props.nodes;
     const allEdges = props.pendingEdges ? [...props.edges, ...props.pendingEdges] : props.edges;

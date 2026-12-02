@@ -13,7 +13,7 @@ export interface GraphMetricsJson {
   mergedToTarget: boolean; keptWorktrees: boolean; summary: string | null;
   totals: { turns: number; inputTokens: number; outputTokens: number; cachedInputTokens: number; costUsd: number | null;
     toolCalls: number; fileChanges: number };
-  counters: { humanNudges: 0; kernelNudges: number; autoApprovals: number; askHuman: number; gateFailures: number;
+  counters: { humanNudges: number; userInterventions: number; kernelNudges: number; autoApprovals: number; askHuman: number; gateFailures: number;
     mergeConflicts: number; reworks: number; stalls: number; replans: number; nodesAdded: number };
   nodes: { nodeId: string; key: string | null; title: string; parentId: string | null; depth: number; vendor: string;
     model: string | null; version: number; status: NodeStatus; gateAttempts: number; metrics: NodeMetrics }[];
@@ -80,7 +80,7 @@ export function computeGraphMetrics(db: Db, result: MetricsSource, startedAtMs: 
     error: result.error ?? null, mergedToTarget: result.mergedToTarget, keptWorktrees: result.keptWorktrees,
     summary: result.summary ?? null, totals,
     counters: {
-      humanNudges: 0, kernelNudges: n('kernel_nudge'), autoApprovals: n('auto_approval'), askHuman: n('ask_human'),
+      humanNudges: n('human_nudge'), userInterventions: n('user_intervention'), kernelNudges: n('kernel_nudge'), autoApprovals: n('auto_approval'), askHuman: n('ask_human'),
       gateFailures: n('gate_fail'), mergeConflicts: n('merge_conflict'), reworks: n('reopen') + n('rerun'),
       stalls: n('stall'), replans: n('replan'), nodesAdded: n('node_added'),
     },

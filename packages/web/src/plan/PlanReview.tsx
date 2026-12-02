@@ -1,0 +1,179 @@
+import { useMemo, useRef, useState } from 'react';
+import type { HumanRequestView, PlanNodeSpec, PlanSpec, Vendor } from '@trellis/api';
+import type { Api } from '../api/client';
+import { RespondOutcome } from '../requests/RequestCard';
+import { locked, useRespond } from '../requests/useRespond';
+import { S } from '../strings';
+import { parsePlanDetail } from './planGraph';
+
+const VENDORS: Vendor[] = ['claude', 'codex'];
+
+/** One editable table row. `uid` identifies it across edits; `origKey` is the key the server's error messages know it by. */
+interface Row {
+  uid: number; origKey: string | null;
+  key: string; title: string; goal: string; deliverables: string; resources: string; boundaries: string;
+  doneCommands: string; dependsOn: string[]; readOnly: boolean; vendor: Vendor | ''; model: string; role: string;
+}
+
+const toRow = (n: PlanNodeSpec, uid: number): Row => ({
+  uid, origKey: n.key, key: n.key, title: n.title, goal: n.goal, deliverables: n.deliverables, resources: n.resources ?? '',
+  boundaries: n.boundaries ?? '', doneCommands: (n.doneCommands ?? []).join('\n'), dependsOn: [...(n.dependsOn ?? [])],
+  readOnly: n.readOnly === true, vendor: n.vendor ?? '', model: n.model ?? '', role: n.role ?? '',
+});
+
+/** The row back as a plan node: blank optional fields are left out, command lines are trimmed and empty ones dropped. */
+function toSpec(r: Row): PlanNodeSpec {
+  const spec: PlanNodeSpec = {
+    key: r.key.trim(), title: r.title, goal: r.goal, deliverables: r.deliverables,
+    doneCommands: r.doneCommands.split('\n').map((c) => c.trim()).filter((c) => c !== ''),
+  };
+  if (r.resources.trim() !== '') spec.resources = r.resources;
+  if (r.boundaries.trim() !== '') spec.boundaries = r.boundaries;
+  if (r.dependsOn.length > 0) spec.dependsOn = r.dependsOn;
+  if (r.readOnly) spec.readOnly = true;
+  if (r.vendor !== '') spec.vendor = r.vendor;
+  if (r.model.trim() !== '') spec.model = r.model.trim();
+  if (r.role.trim() !== '') spec.role = r.role.trim();
+  return spec;
+}
+
+/**
+ * Sorts the server's validation errors: a message that names one of the plan's keys in quotes (the first such key is
+ * the node it is about: `Node "ui" needs …`) belongs to that row, the rest are about the plan as a whole.
+ */
+function splitErrors(errors: string[], keys: Set<string>): { byKey: Map<string, string[]>; general: string[] } {
+  const byKey = new Map<string, string[]>();
+  const general: string[] = [];
+  for (const e of errors) {
+    const key = [...e.matchAll(/"([^"]*)"/g)].map((m) => m[1] as string).find((k) => keys.has(k));
+    if (key === undefined) general.push(e);
+    else byKey.set(key, [...(byKey.get(key) ?? []), e]);
+  }
+  return { byKey, general };
+}
+
+const blankRow = (uid: number): Row => ({
+  uid, origKey: null, key: '', title: '', goal: '', deliverables: '', resources: '', boundaries: '', doneCommands: '', dependsOn: [],
+  readOnly: false, vendor: '', model: '', role: '',
+});
+
+/**
+ * The review of a proposed plan: an editable table of its nodes, the cost estimate, and the three ways to answer
+ * (start with the edited plan, send the master written feedback, or ask for a whole new plan). Give it a `key` of the
+ * request id: a plan that comes back with validation errors is a new request and starts from its own plan.
+ */
+export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanRequestView }) {
+  const { api, request } = props;
+  const detail = useMemo(() => parsePlanDetail(request.detail), [request.detail]);
+  const nextUid = useRef(0);
+  const [rows, setRows] = useState<Row[]>(() => (detail?.plan.nodes ?? []).map((n) => toRow(n, nextUid.current++)));
+  const [feedback, setFeedback] = useState('');
+  const { state, submit } = useRespond(api, request.id);
+  const off = locked(state);
+  const update = (uid: number, patch: Partial<Row>): void => setRows((rs) => rs.map((r) => (r.uid === uid ? { ...r, ...patch } : r)));
+  const { byKey, general } = useMemo(
+    () => splitErrors(detail?.errors ?? [], new Set(rows.map((r) => r.origKey).filter((k): k is string => k !== null))),
+    [detail, rows]);
+
+  if (!detail) return <p className="notice notice-error" role="alert">{S.requests.failed(S.plan.title)}</p>;
+
+  const rename = (row: Row, key: string): void => setRows((rs) => rs.map((r) => {
+    if (r.uid === row.uid) return { ...r, key };
+    return row.key !== '' && r.dependsOn.includes(row.key) ? { ...r, dependsOn: r.dependsOn.map((d) => (d === row.key ? key : d)) } : r;
+  }));
+  const remove = (row: Row): void => setRows((rs) => rs
+    .filter((r) => r.uid !== row.uid)
+    .map((r) => (r.dependsOn.includes(row.key) ? { ...r, dependsOn: r.dependsOn.filter((d) => d !== row.key) } : r)));
+  const toggleDep = (row: Row, key: string): void =>
+    update(row.uid, { dependsOn: row.dependsOn.includes(key) ? row.dependsOn.filter((d) => d !== key) : [...row.dependsOn, key] });
+
+  const plan: PlanSpec = { nodes: rows.map(toSpec), ...(detail.plan.notes !== undefined ? { notes: detail.plan.notes } : {}) };
+  const col = S.plan.col;
+  const cell = (label: string, n: number): string => S.plan.cell(label, n);
+
+  return (
+    <section className="plan-review" role="region" aria-label={S.plan.title}>
+      <header className="plan-head">
+        <h2 className="plan-title">{S.plan.title}</h2>
+        <span className="muted">{S.plan.estimate(detail.estimateUsd)}</span>
+      </header>
+
+      {general.length > 0 && (
+        <ul className="notice notice-error plan-errors" aria-label={S.plan.errorsTitle}>
+          {general.map((e, i) => <li key={i}>{e}</li>)}
+        </ul>
+      )}
+
+      <div className="plan-table-wrap">
+        <table className="plan-table" aria-label={S.plan.nodes}>
+          <thead>
+            <tr>
+              <th scope="col">#</th>
+              {[col.key, col.title, col.goal, col.deliverables, col.resources, col.boundaries, col.doneCommands, col.dependsOn,
+                col.readOnly, col.vendor, col.model, col.role].map((h) => <th key={h} scope="col">{h}</th>)}
+              <th scope="col"><span className="sr-only">{S.plan.addRow}</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 && <tr><td colSpan={14} className="muted">{S.plan.emptyPlan}</td></tr>}
+            {rows.map((r, i) => {
+              const n = i + 1;
+              const errs = r.origKey === null ? undefined : byKey.get(r.origKey);
+              return (
+                <tr key={r.uid} data-plan-row="" {...(errs ? { 'aria-invalid': true } : {})} className={errs ? 'has-error' : undefined}>
+                  <td>{n}</td>
+                  <td>
+                    <input type="text" aria-label={cell(col.key, n)} value={r.key} disabled={off} onChange={(e) => rename(r, e.target.value)} />
+                    {errs && <ul className="row-errors">{errs.map((e, j) => <li key={j}>{e}</li>)}</ul>}
+                  </td>
+                  <td><input type="text" aria-label={cell(col.title, n)} value={r.title} disabled={off} onChange={(e) => update(r.uid, { title: e.target.value })} /></td>
+                  <td><textarea rows={2} aria-label={cell(col.goal, n)} value={r.goal} disabled={off} onChange={(e) => update(r.uid, { goal: e.target.value })} /></td>
+                  <td><textarea rows={2} aria-label={cell(col.deliverables, n)} value={r.deliverables} disabled={off} onChange={(e) => update(r.uid, { deliverables: e.target.value })} /></td>
+                  <td><textarea rows={2} aria-label={cell(col.resources, n)} value={r.resources} disabled={off} onChange={(e) => update(r.uid, { resources: e.target.value })} /></td>
+                  <td><textarea rows={2} aria-label={cell(col.boundaries, n)} value={r.boundaries} disabled={off} onChange={(e) => update(r.uid, { boundaries: e.target.value })} /></td>
+                  <td><textarea rows={2} aria-label={cell(col.doneCommands, n)} value={r.doneCommands} disabled={off} onChange={(e) => update(r.uid, { doneCommands: e.target.value })} /></td>
+                  <td>
+                    <div className="plan-deps">
+                      {rows.filter((o) => o.uid !== r.uid && o.key.trim() !== '').map((o) => (
+                        <label key={o.uid} className="plan-dep">
+                          <input type="checkbox" aria-label={S.plan.dependency(n, o.key)} checked={r.dependsOn.includes(o.key)} disabled={off}
+                            onChange={() => toggleDep(r, o.key)} />
+                          <span>{o.key}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </td>
+                  <td><input type="checkbox" aria-label={cell(col.readOnly, n)} checked={r.readOnly} disabled={off} onChange={(e) => update(r.uid, { readOnly: e.target.checked })} /></td>
+                  <td>
+                    <select aria-label={cell(col.vendor, n)} value={r.vendor} disabled={off} onChange={(e) => update(r.uid, { vendor: e.target.value as Vendor | '' })}>
+                      <option value="">{S.plan.vendorDefault}</option>
+                      {VENDORS.map((v) => <option key={v} value={v}>{S.vendor[v]}</option>)}
+                    </select>
+                  </td>
+                  <td><input type="text" aria-label={cell(col.model, n)} value={r.model} disabled={off} onChange={(e) => update(r.uid, { model: e.target.value })} /></td>
+                  <td><input type="text" aria-label={cell(col.role, n)} value={r.role} disabled={off} onChange={(e) => update(r.uid, { role: e.target.value })} /></td>
+                  <td><button type="button" className="btn btn-danger" disabled={off} onClick={() => remove(r)}>{S.plan.deleteRow(n)}</button></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="form-actions plan-add">
+        <button type="button" className="btn" disabled={off} onClick={() => setRows((rs) => [...rs, blankRow(nextUid.current++)])}>{S.plan.addRow}</button>
+      </div>
+
+      <label className="field"><span>{S.plan.feedback}</span>
+        <textarea rows={2} value={feedback} disabled={off} onChange={(e) => setFeedback(e.target.value)} /></label>
+      <div className="form-actions">
+        <button type="button" className="btn" disabled={off} onClick={() => void submit({ decision: 'revise', feedback: S.plan.regenerateFeedback })}>
+          {S.plan.regenerate}
+        </button>
+        <button type="button" className="btn" disabled={off || feedback.trim() === ''}
+          onClick={() => void submit({ decision: 'revise', feedback: feedback.trim() })}>{S.plan.revise}</button>
+        <button type="button" className="btn btn-primary" disabled={off} onClick={() => void submit({ decision: 'approve', plan })}>{S.plan.start}</button>
+      </div>
+      <RespondOutcome state={state} />
+    </section>
+  );
+}

@@ -14,7 +14,7 @@ beforeEach(() => { window.localStorage.clear(); });
 afterEach(cleanup);
 
 test('task view shows the frame, keeps the panel width on keys and maximizes the panel', async () => {
-  render(<TaskView api={{ getTask: async () => snapshot }} taskId="t1" onBack={() => {}} />);
+  render(<TaskView api={{ getTask: async () => snapshot } as never} taskId="t1" onBack={() => {}} />);
   expect(await screen.findByText('任务一')).toBeTruthy();
   expect(screen.getByText(S.taskView.graphPlaceholder)).toBeTruthy();
   expect(screen.getByText(S.taskView.panelPlaceholder)).toBeTruthy();
@@ -37,7 +37,7 @@ test('task view survives blocked storage', async () => {
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
   try {
-    render(<TaskView api={{ getTask: async () => snapshot }} taskId="t1" onBack={() => {}} />);
+    render(<TaskView api={{ getTask: async () => snapshot } as never} taskId="t1" onBack={() => {}} />);
     const splitter = await screen.findByRole('separator');
     fireEvent.keyDown(splitter, { key: 'ArrowRight' });
     expect(Number(splitter.getAttribute('aria-valuenow'))).toBeLessThan(DEFAULT_PANEL_WIDTH);

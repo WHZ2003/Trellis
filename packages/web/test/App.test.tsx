@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createApi } from '../src/api/client';
 import { App } from '../src/app/App';
@@ -30,4 +30,33 @@ test('the disconnected banner shows only after a drop, never while first connect
   act(() => { ws2.onclose?.(); });
   expect(screen.getByText(S.disconnected)).toBeTruthy();
   expect(await screen.findByText(S.taskList.empty)).toBeTruthy();
+});
+
+test('a node request is answered through a request card in the node panel (R2 slot) and goes to the service', async () => {
+  class RO { observe(): void {} unobserve(): void {} disconnect(): void {} }
+  vi.stubGlobal('ResizeObserver', RO);
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor(_t?: string) {} });
+  const node = (id: string, parentId: string | null) => ({
+    id, key: id, title: `节点${id}`, parentId, depth: parentId ? 1 : 0, role: 'worker', vendor: 'claude', model: null, status: 'waiting_input',
+    version: 1, superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, costUsd: null, durationMs: null, hasOpenRequest: id === 'a',
+  });
+  const snapshot = {
+    task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 2,
+      repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
+    nodes: [node('m', null), node('a', 'm')], edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], estimateUsd: null,
+    requests: [{ id: 'q1', nodeId: 'a', kind: 'question', approvalKind: null, detail: { question: '用哪个库？' }, status: 'open', createdAt: '' }],
+  };
+  const posted: unknown[] = [];
+  const api = createApi(async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'POST') { posted.push([url, init.body]); return new Response('{"ok":true}', { status: 200 }); }
+    if (url.includes('/events')) return new Response('{"events":[],"nextAfter":null,"prevBefore":null}', { status: 200 });
+    return new Response(JSON.stringify(snapshot), { status: 200 });
+  });
+  window.location.hash = '#/task/t1';
+  render(<App api={api} />);
+  fireEvent.click(await screen.findByRole('button', { name: /节点a/ }));
+  fireEvent.change(await screen.findByLabelText(S.requests.answerLabel), { target: { value: 'SQLite' } });
+  fireEvent.click(screen.getByRole('button', { name: S.requests.answer }));
+  await waitFor(() => expect(posted).toEqual([['/api/requests/q1', JSON.stringify({ answer: 'SQLite' })]]));
 });

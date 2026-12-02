@@ -176,13 +176,13 @@ test('TaskView hands the panel the followed selection when the selected node is 
   const seen: (string | null)[] = [];
   const panel = (_s: TaskSnapshot, sel: string | null) => { seen.push(sel); return <p>sel {sel ?? '-'}</p>; };
   const getTask = vi.fn(async () => snap);
-  const { rerender } = render(<TaskView api={{ getTask }} taskId="t1" onBack={() => {}} panel={panel} />);
+  const { rerender } = render(<TaskView api={{ getTask } as never} taskId="t1" onBack={() => {}} panel={panel} />);
   await screen.findByText('sel -');
   // select a1 through the graph card button
   fireEvent.click(await screen.findByRole('button', { name: `A，${S.node.status.running}` }));
   await screen.findByText('sel a1');
   snap = snapshot([master, { ...v1, superseded: true }, v2]);
   getTask.mockImplementation(async () => snap);
-  rerender(<TaskView api={{ getTask: async () => snap }} taskId="t1" onBack={() => {}} panel={panel} />);
+  rerender(<TaskView api={{ getTask: async () => snap } as never} taskId="t1" onBack={() => {}} panel={panel} />);
   await screen.findByText('sel a2');
 });

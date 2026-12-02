@@ -4,9 +4,13 @@ import type { Api } from '../api/client';
 import { concerns } from '../api/changeBus';
 import { useLoad } from '../api/useLoad';
 import { GraphPane } from '../graph/GraphPane';
+import { MetricsView } from '../metrics/MetricsView';
+import { parsePlanDetail, pendingGraph } from '../plan/planGraph';
+import { PlanReview } from '../plan/PlanReview';
+import { RequestCard } from '../requests/RequestCard';
 import { S } from '../strings';
 import { resolveSelection } from './selection';
-import { TopBar } from './TopBar';
+import { TaskTopBar, TopBar } from './TopBar';
 
 export const MIN_GRAPH_WIDTH = 320;
 export const MIN_PANEL_WIDTH = 300;
@@ -39,13 +43,15 @@ function saveWidth(w: number): void {
 export interface PinState { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
 
 export function TaskView(props: {
-  api: Pick<Api, 'getTask'>; taskId: string; onBack: () => void;
+  api: Pick<Api, 'getTask' | 'respond' | 'cancelTask' | 'getMetrics'>; taskId: string; onBack: () => void;
   panel?: (snapshot: TaskSnapshot, selectedId: string | null, pin: PinState) => ReactNode;
 }) {
   const { api, taskId } = props;
   const snap = useLoad<TaskSnapshot>(() => api.getTask(taskId), (m) => concerns(m, taskId), [api, taskId]);
   const [panelWidth, setPanelWidth] = useState(loadWidth);
   const [maximized, setMaximized] = useState(false);
+  const [metricsState, setMetricsState] = useState<{ taskId: string; open: boolean }>({ taskId, open: false });
+  const metricsOpen = metricsState.taskId === taskId && metricsState.open;
   const area = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<{ taskId: string; id: string | null }>({ taskId, id: null });
   const [collapsedState, setCollapsedState] = useState<{ taskId: string; ids: ReadonlySet<string> }>({ taskId, ids: new Set() });
@@ -93,6 +99,10 @@ export function TaskView(props: {
   };
 
   const task = snap.data;
+  // An open plan review: its plan is drawn on the graph as pending cards while the table below the bar is edited.
+  const planRequest = task?.requests.find((r) => r.kind === 'plan_review');
+  const planDetail = useMemo(() => (planRequest ? parsePlanDetail(planRequest.detail) : null), [planRequest]);
+  const pending = useMemo(() => (task && planDetail ? pendingGraph(planDetail.plan, task.nodes) : null), [task, planDetail]);
   if (task === null) {
     return (
       <>
@@ -104,21 +114,35 @@ export function TaskView(props: {
     );
   }
 
+  // Asks of the kernel itself (final merge, replan): no node to show them under, so they stay visible whatever is selected.
+  const taskRequests = task.requests.filter((r) => r.nodeId === null && r.kind !== 'plan_review');
   return (
     <div className="task-view">
-      <TopBar title={task.task.title} onBack={props.onBack}>
-        <span className={`badge badge-${task.task.status}`}>{S.status[task.task.status]}</span>
-        <span className="muted">{S.taskList.progress(task.task.doneNodes, task.task.totalNodes)}</span>
-        <span className="muted">{S.taskList.cost(task.task.costUsd)}</span>
+      <TaskTopBar snapshot={task} api={api} onBack={props.onBack}>
+        <button type="button" className="btn btn-quiet" aria-pressed={metricsOpen}
+          onClick={() => setMetricsState({ taskId, open: !metricsOpen })}>{S.taskBar.metrics}</button>
         <button type="button" className="btn btn-quiet" aria-pressed={maximized} onClick={() => setMaximized((m) => !m)}>
           {maximized ? S.taskView.restore : S.taskView.maximize}
         </button>
-      </TopBar>
+      </TaskTopBar>
+      {(planRequest || taskRequests.length > 0) && (
+        <div className="task-requests">
+          {planRequest && <PlanReview key={planRequest.id} api={api} request={planRequest} />}
+          {taskRequests.length > 0 && (
+            <section role="region" aria-label={S.requests.taskLevel} className="request-list">
+              <h2 className="plan-title">{S.requests.taskLevel}</h2>
+              {taskRequests.map((r) => <RequestCard key={r.id} api={api} request={r} />)}
+            </section>
+          )}
+        </div>
+      )}
+      {metricsOpen ? <main className="metrics-page"><MetricsView api={api} taskId={taskId} /></main> : (
       <div className="workspace" ref={area}>
         {!maximized && (
           <section className="graph-area" style={{ minWidth: MIN_GRAPH_WIDTH }}>
             <GraphPane nodes={task.nodes} edges={task.edges} selectedId={selectedId} onSelect={onSelect}
-              collapsed={collapsed} onToggleCollapse={onToggleCollapse} />
+              collapsed={collapsed} onToggleCollapse={onToggleCollapse}
+              {...(pending ? { pendingNodes: pending.nodes, pendingEdges: pending.edges } : {})} />
           </section>
         )}
         {!maximized && (
@@ -130,6 +154,7 @@ export function TaskView(props: {
           {props.panel ? props.panel(task, selectedId, pin) : <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>}
         </aside>
       </div>
+      )}
     </div>
   );
 }
