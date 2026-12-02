@@ -1,0 +1,152 @@
+import { randomBytes } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+import type { LedgerEntry, McpEndpoint, Vendor } from '../core/types.js';
+import type { PlanSpec } from '../graph/plan.js';
+
+export type Toolset = 'planner' | 'worker';
+/** ok:false is returned to the model as an MCP error result carrying the text. */
+export interface ToolReply { ok: boolean; text: string }
+export interface ToolHandlers {
+  planSubmit(nodeId: string, plan: PlanSpec): Promise<ToolReply>;
+  nodeAdd(nodeId: string, plan: PlanSpec): Promise<ToolReply>;
+  nodeMessage(nodeId: string, a: { key: string; message: string }): Promise<ToolReply>;
+  nodeRerun(nodeId: string, a: { key: string; vendor?: Vendor; model?: string; note?: string }): Promise<ToolReply>;
+  taskFinish(nodeId: string, a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply>;
+  askHuman(nodeId: string, a: { question: string }): Promise<ToolReply>;
+  reportProgress(nodeId: string, a: LedgerEntry): Promise<ToolReply>;
+}
+export interface ToolHost {
+  register(nodeId: string, toolset: Toolset): McpEndpoint;
+  unregister(nodeId: string): void;
+  close(): Promise<void>;
+}
+export type StartTools = (h: ToolHandlers) => Promise<ToolHost>;
+
+const vendor = z.enum(['claude', 'codex']);
+const planNode = z.object({
+  key: z.string().describe('Short unique id: lowercase letters, digits and dashes, starting with a letter.'),
+  title: z.string(),
+  goal: z.string().describe('What this node must achieve.'),
+  deliverables: z.string().describe('What the node must produce when it is done.'),
+  resources: z.string().optional().describe('Files, docs or context the node should use.'),
+  boundaries: z.string().optional().describe('What the node must not touch or do.'),
+  doneCommands: z.array(z.string()).default([]).describe('Shell commands that must succeed for the node to count as done.'),
+  dependsOn: z.array(z.string()).optional().describe('Keys of nodes that must finish before this one starts.'),
+  readOnly: z.boolean().optional().describe('True if the node only reads and must not change files.'),
+  vendor: vendor.optional(),
+  model: z.string().optional(),
+  role: z.string().optional(),
+});
+const planShape = { nodes: z.array(planNode), notes: z.string().optional() };
+
+const askHumanShape = { question: z.string() };
+const reportShape = {
+  satisfied: z.boolean().describe('True when the goal is fully met.'),
+  looping: z.boolean().describe('True if you are repeating yourself without new results.'),
+  progressing: z.boolean().describe('True if the last steps moved the work forward.'),
+  next: z.string().describe('The next step you will take.'),
+  knownFacts: z.array(z.string()).optional(),
+  openQuestions: z.array(z.string()).optional(),
+  note: z.string().optional(),
+};
+
+function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServer {
+  const server = new McpServer({ name: 'trellis', version: '0.0.0' });
+  const run = async (f: () => Promise<ToolReply>) => {
+    try {
+      const r = await f();
+      return r.ok ? { content: [{ type: 'text' as const, text: r.text }] } : { content: [{ type: 'text' as const, text: r.text }], isError: true };
+    } catch (e) {
+      return { content: [{ type: 'text' as const, text: e instanceof Error ? e.message : String(e) }], isError: true };
+    }
+  };
+  if (toolset === 'planner') {
+    server.registerTool('plan_submit', {
+      description: 'Submit the plan of child nodes that will do the work. Call this once after you have analysed the task; a rejected plan returns the errors to fix.',
+      inputSchema: planShape,
+    }, (a) => run(() => h.planSubmit(nodeId, a as PlanSpec)));
+    server.registerTool('node_add', {
+      description: 'Add more nodes to the plan you already submitted. Use it when you discover extra work while the plan is running.',
+      inputSchema: planShape,
+    }, (a) => run(() => h.nodeAdd(nodeId, a as PlanSpec)));
+    server.registerTool('node_message', {
+      description: 'Send a message to one of your child nodes, for example new guidance or a correction. The node sees it the next time it is woken.',
+      inputSchema: { key: z.string(), message: z.string() },
+    }, (a) => run(() => h.nodeMessage(nodeId, a)));
+    server.registerTool('node_rerun', {
+      description: 'Run a child node again, optionally on a different vendor or model and with a note about what to do differently. Use it when a node failed or its result was not good enough.',
+      inputSchema: { key: z.string(), vendor: vendor.optional(), model: z.string().optional(), note: z.string().optional() },
+    }, (a) => run(() => h.nodeRerun(nodeId, a)));
+    server.registerTool('task_finish', {
+      description: 'End the whole task with an outcome and a summary for the user. Call it only when the work is complete or cannot be completed.',
+      inputSchema: { outcome: z.enum(['done', 'failed']), summary: z.string() },
+    }, (a) => run(() => h.taskFinish(nodeId, a)));
+  }
+  server.registerTool('ask_human', {
+    description: 'Ask the user a question when you are blocked by missing information; the answer comes back as the tool result.',
+    inputSchema: askHumanShape,
+  }, (a) => run(() => h.askHuman(nodeId, a)));
+  server.registerTool('report_progress', {
+    description: 'Report where you stand: whether the goal is met, whether you are making progress, and your next step. Call it after each meaningful chunk of work.',
+    inputSchema: reportShape,
+  }, (a) => run(() => h.reportProgress(nodeId, a as LedgerEntry)));
+  return server;
+}
+
+const readBody = (req: http.IncomingMessage): Promise<string> => new Promise((resolve, reject) => {
+  const chunks: Buffer[] = [];
+  req.on('data', (c: Buffer) => chunks.push(c));
+  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  req.on('error', reject);
+});
+
+export const startToolServer: StartTools = async (handlers) => {
+  const routes = new Map<string, { nodeId: string; toolset: Toolset }>();
+
+  const httpServer = http.createServer((req, res) => {
+    void (async () => {
+      const m = /^\/mcp\/([A-Za-z0-9_-]+)\/?$/.exec((req.url ?? '').split('?')[0] ?? '');
+      const route = m?.[1] === undefined ? undefined : routes.get(m[1]);
+      if (!route) { res.writeHead(404).end(); return; }
+      if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
+      let body: unknown;
+      try { body = JSON.parse(await readBody(req)); } catch {
+        res.writeHead(400, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
+        return;
+      }
+      const server = buildServer(route.nodeId, route.toolset, handlers);
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on('close', () => { void transport.close(); void server.close(); });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+    })().catch(() => { if (!res.headersSent) res.writeHead(500).end(); else res.end(); });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(0, '127.0.0.1', () => resolve());
+  });
+  const port = (httpServer.address() as AddressInfo).port;
+
+  return {
+    register(nodeId, toolset) {
+      const token = randomBytes(24).toString('base64url');
+      routes.set(token, { nodeId, toolset });
+      return { name: 'trellis', url: `http://127.0.0.1:${port}/mcp/${token}` };
+    },
+    unregister(nodeId) {
+      for (const [token, r] of routes) if (r.nodeId === nodeId) routes.delete(token);
+    },
+    close() {
+      return new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections();
+      });
+    },
+  };
+};

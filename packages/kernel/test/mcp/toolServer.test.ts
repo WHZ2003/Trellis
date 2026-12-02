@@ -1,0 +1,157 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import net from 'node:net';
+import { startToolServer, type ToolHandlers, type ToolHost, type ToolReply } from '../../src/mcp/toolServer.js';
+import type { McpEndpoint } from '../../src/core/types.js';
+
+const base = { key: 'a', title: 'A', goal: 'g', deliverables: 'd', doneCommands: ['true'] };
+
+function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }) {
+  const calls: unknown[][] = [];
+  const rec = (name: string) => async (nodeId: string, a: unknown): Promise<ToolReply> => { calls.push([name, nodeId, a]); return reply; };
+  const handlers: ToolHandlers = {
+    planSubmit: rec('planSubmit'), nodeAdd: rec('nodeAdd'), nodeMessage: rec('nodeMessage'), nodeRerun: rec('nodeRerun'),
+    taskFinish: rec('taskFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
+  };
+  return { handlers, calls };
+}
+
+const hosts: ToolHost[] = [];
+const clients: Client[] = [];
+afterEach(async () => {
+  for (const c of clients.splice(0)) await c.close().catch(() => {});
+  for (const h of hosts.splice(0)) await h.close();
+});
+async function start(h: ToolHandlers): Promise<ToolHost> { const host = await startToolServer(h); hosts.push(host); return host; }
+async function connect(ep: McpEndpoint): Promise<Client> {
+  const c = new Client({ name: 't', version: '0' });
+  await c.connect(new StreamableHTTPClientTransport(new URL(ep.url)));
+  clients.push(c);
+  return c;
+}
+const text = (r: unknown): string => ((r as { content: { text: string }[] }).content[0]?.text) ?? '';
+
+describe('toolServer', () => {
+  test('planner and worker nodes see different tools', async () => {
+    const host = await start(recordingHandlers().handlers);
+    const p = await connect(host.register('n1', 'planner')); const w = await connect(host.register('n2', 'worker'));
+    expect((await p.listTools()).tools.map((t) => t.name).sort()).toEqual(
+      ['ask_human', 'node_add', 'node_message', 'node_rerun', 'plan_submit', 'report_progress', 'task_finish']);
+    expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'report_progress']);
+  });
+
+  test('endpoint has the trellis name and a loopback url with a token', async () => {
+    const host = await start(recordingHandlers().handlers);
+    const ep = host.register('n1', 'worker');
+    expect(ep.name).toBe('trellis');
+    expect(ep.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[A-Za-z0-9_-]{32}$/);
+  });
+
+  test('a tool call reaches the handler with the caller node id and parsed arguments', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const client = await connect(host.register('n1', 'planner'));
+    const r = await client.callTool({ name: 'plan_submit', arguments: { nodes: [base] } });
+    expect(calls).toContainEqual(['planSubmit', 'n1', { nodes: [base] }]);
+    expect(text(r)).toBe('fine');
+    expect(r.isError).toBeFalsy();
+    // doneCommands defaults to [], other optional keys are not invented
+    await client.callTool({ name: 'node_add', arguments: { nodes: [{ key: 'r', title: 'R', goal: 'g', deliverables: 'd', readOnly: true, vendor: 'codex' }], notes: 'x' } });
+    expect(calls).toContainEqual(['nodeAdd', 'n1', { nodes: [{ key: 'r', title: 'R', goal: 'g', deliverables: 'd', readOnly: true, vendor: 'codex', doneCommands: [] }], notes: 'x' }]);
+    await client.callTool({ name: 'node_message', arguments: { key: 'a', message: 'hi' } });
+    await client.callTool({ name: 'node_rerun', arguments: { key: 'a', vendor: 'claude' } });
+    await client.callTool({ name: 'task_finish', arguments: { outcome: 'done', summary: 's' } });
+    expect(calls).toContainEqual(['nodeMessage', 'n1', { key: 'a', message: 'hi' }]);
+    expect(calls).toContainEqual(['nodeRerun', 'n1', { key: 'a', vendor: 'claude' }]);
+    expect(calls).toContainEqual(['taskFinish', 'n1', { outcome: 'done', summary: 's' }]);
+  });
+
+  test('worker tools reach handlers with the worker node id', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const client = await connect(host.register('w1', 'worker'));
+    await client.callTool({ name: 'ask_human', arguments: { question: 'which?' } });
+    const entry = { satisfied: false, looping: false, progressing: true, next: 'go', knownFacts: ['f'] };
+    await client.callTool({ name: 'report_progress', arguments: entry });
+    expect(calls).toContainEqual(['askHuman', 'w1', { question: 'which?' }]);
+    expect(calls).toContainEqual(['reportProgress', 'w1', entry]);
+  });
+
+  test('handler ok:false becomes an MCP error result with the text', async () => {
+    const host = await start(recordingHandlers({ ok: false, text: 'plan rejected: x' }).handlers);
+    const client = await connect(host.register('n1', 'planner'));
+    const r = await client.callTool({ name: 'plan_submit', arguments: { nodes: [base] } });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe('plan rejected: x');
+  });
+
+  test('a throwing handler returns an error result and the server keeps working', async () => {
+    const { handlers } = recordingHandlers();
+    handlers.askHuman = async () => { throw new Error('boom'); };
+    const host = await start(handlers);
+    const client = await connect(host.register('n1', 'worker'));
+    const r = await client.callTool({ name: 'ask_human', arguments: { question: 'q' } });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain('boom');
+    const r2 = await client.callTool({ name: 'report_progress', arguments: { satisfied: true, looping: false, progressing: true, next: 'n' } });
+    expect(r2.isError).toBeFalsy();
+  });
+
+  test('arguments that fail the schema are rejected without calling the handler', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const client = await connect(host.register('n1', 'planner'));
+    const bad = [
+      { name: 'plan_submit', arguments: { nodes: [{ key: 'a' }] } },
+      { name: 'task_finish', arguments: { outcome: 'maybe', summary: 's' } },
+      { name: 'node_rerun', arguments: { key: 'a', vendor: 'gemini' } },
+    ];
+    for (const call of bad) {
+      const r = await client.callTool(call).then((x) => x, (e: unknown) => ({ isError: true, thrown: e }));
+      expect(r.isError).toBe(true);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test('a worker cannot call planner tools', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const client = await connect(host.register('w1', 'worker'));
+    const r = await client.callTool({ name: 'task_finish', arguments: { outcome: 'done', summary: 's' } }).then((x) => x, () => ({ isError: true }));
+    expect(r.isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  test('unknown token gets 404; unregistered token stops working; other methods get 405', async () => {
+    const host = await start(recordingHandlers().handlers);
+    const ep = host.register('n1', 'worker');
+    const port = new URL(ep.url).port;
+    const bogus = `http://127.0.0.1:${port}/mcp/not-a-token`;
+    const post = (url: string) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' });
+    const r404 = await post(bogus);
+    expect(r404.status).toBe(404);
+    expect(await r404.text()).toBe('');
+    expect((await fetch(ep.url, { method: 'GET' })).status).toBe(405);
+    expect((await fetch(ep.url, { method: 'DELETE' })).status).toBe(405);
+    expect((await post(ep.url)).status).not.toBe(404);
+    host.unregister('n1');
+    expect((await post(ep.url)).status).toBe(404);
+  });
+
+  test('server listens on 127.0.0.1 only and close() frees the port', async () => {
+    const host = await startToolServer(recordingHandlers().handlers);
+    const ep = host.register('n1', 'worker');
+    const port = Number(new URL(ep.url).port);
+    const client = await connect(ep);
+    await client.listTools();
+    const probe = (h: string) => new Promise<boolean>((res) => {
+      const s = net.connect({ host: h, port }); s.once('connect', () => { s.destroy(); res(true); }); s.once('error', () => res(false));
+    });
+    expect(await probe('127.0.0.1')).toBe(true);
+    expect(await probe('::1')).toBe(false);
+    await host.close();
+    expect(await probe('127.0.0.1')).toBe(false);
+    await new Promise<void>((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(port, '127.0.0.1', () => s.close(() => res())); });
+  });
+});
