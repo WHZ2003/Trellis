@@ -16,8 +16,9 @@ const mkTmp = (): string => {
 afterEach(() => { for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 }); });
 
 test('parseServeArgs: defaults, flags, and usage errors', () => {
-  expect(parseServeArgs([])).toEqual({ repo: '.' });
-  expect(parseServeArgs(['--repo', 'r', '--port', '8080', '--data-dir', 'd'])).toEqual({ repo: 'r', port: 8080, dataDir: 'd' });
+  expect(parseServeArgs([])).toEqual({ repo: '.', sessions: 'persistent' });
+  expect(parseServeArgs(['--repo', 'r', '--port', '8080', '--data-dir', 'd']))
+    .toEqual({ repo: 'r', port: 8080, dataDir: 'd', sessions: 'persistent' });
   expect(() => parseServeArgs(['--port', 'x'])).toThrow(UsageError);
   expect(() => parseServeArgs(['--port', '70000'])).toThrow(UsageError);
   expect(() => parseServeArgs(['--bogus'])).toThrow(UsageError);

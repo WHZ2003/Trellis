@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assertRepoDir, parseRunArgs, resolveRunPaths, UsageError, USAGE } from '../../src/cli/args.js';
+import { parseServeArgs } from '../../src/cli/serve.js';
 
 test('parses required args with defaults', () => {
   expect(parseRunArgs(['--task', 't.md', '--repo', 'D:/仓库 一', '--mode', 'single-codex'])).toEqual(
@@ -54,7 +55,7 @@ test('single modes have no graph args', () => {
 
 test('graph mode parses its flags with defaults', () => {
   expect(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human']).graph).toEqual(
-    { master: 'claude', vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480 });
+    { master: 'claude', vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480, sessions: 'persistent' });
 });
 test.each([
   [['--mode', 'graph', '--no-human', '--model', 'x'], /--claude-model/],
@@ -67,7 +68,9 @@ test('graph mode parses explicit values', () => {
   const g = parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--master', 'codex',
     '--vendors', 'codex', '--codex-model', 'gpt-x', '--max-parallel', '8', '--gate-fix-max', '0',
     '--task-timeout-min', '35791', '--timeout-min', '30', '--autonomy', 'full']);
-  expect(g.graph).toEqual({ master: 'codex', vendors: ['codex'], models: { codex: 'gpt-x' }, maxParallel: 8, gateFixMax: 0, taskTimeoutMin: 35791 });
+  expect(g.graph).toEqual({
+    master: 'codex', vendors: ['codex'], models: { codex: 'gpt-x' }, maxParallel: 8, gateFixMax: 0, taskTimeoutMin: 35791, sessions: 'persistent',
+  });
   expect(g).toMatchObject({ mode: 'graph', timeoutMin: 30, autonomy: 'full' });
   expect(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--vendors', ' codex , claude,codex ',
     '--claude-model', 'opus', '--codex-model', 'gpt-x']).graph).toMatchObject(
@@ -110,6 +113,37 @@ test.each(['--master', '--vendors', '--claude-model', '--codex-model', '--max-pa
     expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', flag, '1']))
       .toThrow(`${flag} is only for --mode graph`);
   });
+
+const graph = (...extra: string[]) => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', ...extra]);
+
+test('--sessions per-turn parses for graph and serve', () => {
+  expect(graph('--sessions', 'per-turn').graph?.sessions).toBe('per-turn');
+  expect(graph('--no-human', '--sessions', 'per-turn').graph?.sessions).toBe('per-turn');
+  expect(graph('--sessions', 'persistent').graph?.sessions).toBe('persistent');
+  expect(parseServeArgs(['--sessions', 'per-turn'])).toEqual({ repo: '.', sessions: 'per-turn' });
+  expect(parseServeArgs(['--repo', 'r', '--sessions', 'persistent'])).toEqual({ repo: 'r', sessions: 'persistent' });
+});
+
+test('an unknown --sessions value is a usage error', () => {
+  for (const v of ['bogus', '', 'Per-Turn']) {
+    expect(() => graph('--sessions', v)).toThrow(UsageError);
+    expect(() => graph('--sessions', v)).toThrow(/^sessions must be one of persistent, per-turn$/);
+    expect(() => parseServeArgs(['--sessions', v])).toThrow(UsageError);
+    expect(() => parseServeArgs(['--sessions', v])).toThrow(/^sessions must be one of persistent, per-turn$/);
+  }
+  // Single-node baselines keep one process per turn (D1): the flag is graph-only there.
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', '--sessions', 'per-turn']))
+    .toThrow('--sessions is only for --mode graph');
+});
+
+test('--sessions defaults to persistent', () => {
+  expect(graph().graph?.sessions).toBe('persistent');
+  expect(graph('--no-human').graph?.sessions).toBe('persistent');
+  expect(parseServeArgs([]).sessions).toBe('persistent');
+  // Both usage lines that take it (graph mode and trellis serve) name it.
+  expect(USAGE.split('[--sessions persistent|per-turn]').length - 1).toBe(2);
+  expect(USAGE).toMatch(/trellis serve \[[^\n]*\[--sessions persistent\|per-turn\]/);
+});
 
 const tmpDirs: string[] = [];
 afterEach(() => { for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });

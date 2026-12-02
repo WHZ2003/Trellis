@@ -1,3 +1,4 @@
+import type { InterjectResult } from '../adapters/session.js';
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
 import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
@@ -11,7 +12,9 @@ import { ControlIntake, type GraphControl, type Submitted } from './control.js';
 import { requestApproval, TurnScopes, type HumanChannel, type HumanContext } from './human.js';
 import { HumanFlow, type HumanEvent } from './humanFlow.js';
 import { ChildMerges, commitParentEdits, mergeIntoTarget, targetMergeProblem } from './merge.js';
-import { PAUSE, runNodeUntilGate, type NodeRunResult, type TurnExecutor, type TurnInput } from './nodeRunner.js';
+import {
+  PAUSE, runNodeUntilGate, type ApproveFn, type NodeRunResult, type TurnExecutor, type TurnInput,
+} from './nodeRunner.js';
 import {
   renderConflictPrompt, renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderReplanPrompt, renderWake, tag,
 } from './prompts.js';
@@ -19,12 +22,13 @@ import { readyToStart, wakeReason, type GraphLimits, type SchedNode } from './sc
 import { StallWatch } from './stall.js';
 import { StepIn, type StepInHost } from './stepIn.js';
 import { buildChildReport, cappedList, type ChildReport } from './summary.js';
-import { createToolHandlers, supersededIds, type HandlerContext, type RunState } from './toolHandlers.js';
+import { askPermission, createToolHandlers, supersededIds, type HandlerContext, type RunState } from './toolHandlers.js';
 import { TaskWorkspace } from './workspace.js';
 
 export interface GraphRunInput {
   db: Db; repoPath: string; dataDir: string; taskTitle: string; taskText: string; masterVendor: Vendor;
   vendors: Vendor[]; models: Partial<Record<Vendor, string>>; autonomy: Exclude<Autonomy, 'read'>;
+  /** Runs the turns; one with persistent sessions also takes interjections (D3), and every node's session is released (D2). */
   exec: TurnExecutor; startTools: StartTools; human: HumanChannel; limits: GraphLimits;
   turnTimeoutMs: number; taskTimeoutMs: number; signal: AbortSignal;
   /** The kernel's notices for the user; `at` names the task and its master node (empty before they exist). */
@@ -130,6 +134,8 @@ class GraphRun implements StepInHost {
   /** Takes the user's controls while the loop runs. */
   private readonly intake = new ControlIntake((s) => this.queue.push({ kind: 'control', ...s }),
     (a) => recordMetric(this.db, { taskId: this.taskId, nodeId: a.nodeId, kind: 'user_intervention', detail: { action: a.kind } }));
+  /** Sessions being closed (D2); the run waits for them before it returns. */
+  private readonly releasing = new Set<Promise<void>>();
 
   constructor(private readonly input: GraphRunInput, private readonly repo: { branch: string; head: string }) {
     this.turns = new TurnScopes(input.db, input.exec, { keep: (r) => this.flow?.keeps(r) ?? false });
@@ -141,6 +147,7 @@ class GraphRun implements StepInHost {
   inFlight(nodeId: string): boolean { return this.runs.has(nodeId); }
   pauseRun(nodeId: string): void { this.runAcs.get(nodeId)?.abort(PAUSE); }
   dropMerge(nodeId: string): 'dropped' | 'merging' | 'none' { return this.merges?.withdraw(nodeId) ?? 'none'; }
+  interject(nodeId: string, text: string): InterjectResult { return this.turns.executor.interject?.(nodeId, text) ?? 'no_turn'; }
   private get limits(): GraphLimits { return this.input.limits; }
   /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
   private get kernelAsks(): HumanContext { return { taskId: this.taskId, nodeId: null, signal: this.ac.signal }; }
@@ -169,8 +176,39 @@ class GraphRun implements StepInHost {
     } finally {
       clearTimeout(timer);
       this.input.signal.removeEventListener('abort', onAbort);
+      await this.releaseAll();
       await this.host?.close().catch(() => undefined);
     }
+  }
+
+  /**
+   * D2: closes the node's persistent session, if its executor keeps one (it is reopened with resume when the node
+   * continues; the executor orders the close before that reopen). Resolves once it is closed: a node's worktree may
+   * be removed only then (Windows cannot remove a live process's working directory). The run waits for it before it
+   * returns. Never rejects.
+   */
+  release(nodeId: string): Promise<void> {
+    let closing: Promise<void> | undefined;
+    try {
+      closing = this.turns.executor.release?.(nodeId);
+    } catch { /* release never fails; belt and braces */ }
+    if (!closing) return Promise.resolve();
+    const p = closing.catch(() => undefined).finally(() => this.releasing.delete(p));
+    this.releasing.add(p);
+    return p;
+  }
+
+  /**
+   * Every node's session is closed, the master's too: before the final cleanup removes the worktrees, and when the run
+   * is over, however it ended (failure, cancel, Ctrl+C). Resolves once all are closed.
+   */
+  private async releaseAll(): Promise<void> {
+    try {
+      for (const n of this.taskId ? listNodes(this.db, this.taskId) : []) void this.release(n.id);
+    } catch (e) {
+      this.notice(`Trellis could not list the task's nodes to close their sessions: ${errText(e)}`);
+    }
+    while (this.releasing.size > 0) await Promise.all([...this.releasing]);
   }
 
   private stop(reason: 'canceled' | 'timeout'): void {
@@ -311,6 +349,9 @@ class GraphRun implements StepInHost {
     this.runs.delete(nodeId);
     this.runAcs.delete(nodeId);
     this.host?.unregister(nodeId);
+    // D2: a child that stopped has no use for its session until it continues (with resume). One that passed keeps it
+    // until its merge is over; one waiting for an answer keeps it as well (the executor closes it after 5 idle minutes).
+    if (result.status === 'canceled' || result.status === 'failed' || result.status === 'paused') void this.release(nodeId);
     const node = getNode(this.db, nodeId)!;
     if (result.status === 'passed') {
       if (result.skipped.length > 0) {
@@ -409,6 +450,8 @@ class GraphRun implements StepInHost {
       node, prompt, resume: node.sessionId !== null, autonomy: 'edits', mcp: this.plannerEndpoint!, allowCommands: [],
       noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: this.ac.signal,
     };
+    const approve = this.approveFor(node);
+    if (approve) turn.approve = approve;
     this.masterTurn = this.turns.executor.run(turn)
       .catch((e: unknown): TurnOutcome => ({ ok: false, error: errText(e), exitCode: null, timedOut: false, canceled: false }))
       .then((outcome) => this.queue.push({ kind: 'master', outcome }));
@@ -464,19 +507,38 @@ class GraphRun implements StepInHost {
     const mcp = this.host!.register(node.id, 'worker');
     const ac = new AbortController();
     this.runAcs.set(node.id, ac);
+    const approve = this.approveFor(node);
     this.runs.set(node.id, runNodeUntilGate({ db: this.db, exec: this.turns.executor }, node, first, {
       autonomy: input.autonomy, mcp, noSubagents: true, gateFixMax: this.limits.gateFixMax,
       checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: input.turnTimeoutMs,
       signal: AbortSignal.any([this.ac.signal, ac.signal]),
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
+      ...(approve ? { approve } : {}),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
     return true;
   }
 
-  /** A merge is over: its report goes to the next wake-up; a message the user left meanwhile reopens the child. */
+  /**
+   * D4: in an interactive run, a Codex node's command and file-change approvals go to the user the way Claude's
+   * permission prompts do (the node shows `needs_attention`). Claude nodes ask through the MCP permission tool
+   * instead, and a headless run gets no hook: its Codex nodes never ask.
+   */
+  private approveFor(node: NodeRecord): ApproveFn | undefined {
+    if (this.input.human.headless || node.vendor !== 'codex') return undefined;
+    return (ask, signal) => askPermission(this.handlers!, node.id, ask.detail, signal);
+  }
+
+  /**
+   * A merge is over (done or failed): the child's session is closed (D2), its report goes to the next wake-up, and a
+   * message the user left meanwhile reopens the child.
+   */
   private async childMerged(child: NodeRecord, report: ChildReport): Promise<void> {
+    const closed = this.release(child.id);
     this.reports.push(report);
-    if (report.status === 'done' && child.readOnly) await this.ws!.drop(child.id);
+    if (report.status === 'done' && child.readOnly) {
+      await closed;
+      await this.ws!.drop(child.id);
+    }
     this.steps.merged(getNode(this.db, child.id)!);
   }
 
@@ -520,6 +582,7 @@ class GraphRun implements StepInHost {
     if (problem) {
       this.notice(committed.notice ?? `The task finished, but Trellis did not merge it into ${target}: ${problem}. The result is on branch ${this.masterBranch}; to merge it yourself, run in ${input.repoPath}: git merge ${this.masterBranch}`);
     } else {
+      await this.releaseAll(); // no session may still run in a worktree that goes now
       await this.ws!.removeAll();
     }
     transitionNode(db, this.masterId, 'done');

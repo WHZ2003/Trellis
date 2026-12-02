@@ -1,8 +1,10 @@
+import type { AgentEvent } from '../core/types.js';
 import { computeGraphMetrics } from '../graph/metrics.js';
 import { headlessHuman } from '../graph/human.js';
 import { createCliExecutor } from '../graph/nodeRunner.js';
 import { runGraphTask } from '../graph/orchestrator.js';
 import { DEFAULT_LIMITS } from '../graph/scheduler.js';
+import { createSessionExecutor } from '../graph/sessionExecutor.js';
 import { taskWorktreeRoot } from '../graph/workspace.js';
 import { startToolServer } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
@@ -28,11 +30,13 @@ export async function runGraph(input: {
     }
     return key;
   };
+  const onEvent = (nodeId: string, e: AgentEvent): void => say(`[${keyOf(nodeId)}] ${summarize(e)}`);
   const startedAt = Date.now();
+  // The run closes every node's session before it returns, however it ends (also on Ctrl+C, the signal).
   const result = await runGraphTask({
     db, repoPath: args.repo, dataDir, taskTitle: input.title, taskText: input.text,
     masterVendor: graph.master, vendors: graph.vendors, models: graph.models, autonomy: args.autonomy,
-    exec: createCliExecutor({ db, onEvent: (nodeId, e) => say(`[${keyOf(nodeId)}] ${summarize(e)}`) }),
+    exec: graph.sessions === 'per-turn' ? createCliExecutor({ db, onEvent }) : createSessionExecutor({ db, onEvent }),
     startTools: startToolServer, human: headlessHuman(),
     limits: { ...DEFAULT_LIMITS, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax },
     turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000,

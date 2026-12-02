@@ -78,7 +78,8 @@ export async function requestPlanReview(
  * turn's own signal (aborted with the turn's input signal, or with reason 'turn-ended' once the turn settles).
  * When a turn settles, before its outcome reaches the caller, the node's open requests are expired (except those
  * `keep` says belong to the run, R9) and a node left in `waiting_input` or `needs_attention` is moved back to
- * `running`, so the runner can carry on from `running`.
+ * `running`, so the runner can carry on from `running`. `interject` and `release` are passed straight on to `exec`
+ * (left out when `exec` has none).
  */
 export class TurnScopes {
   private readonly turns = new Map<string, AbortController>();
@@ -86,7 +87,10 @@ export class TurnScopes {
   private readonly keep: (r: HumanRequestRecord) => boolean;
 
   constructor(private readonly db: Db, exec: TurnExecutor, opts: { keep?: (r: HumanRequestRecord) => boolean } = {}) {
-    this.executor = { run: (input) => this.run(exec, input) };
+    const executor: TurnExecutor = { run: (input) => this.run(exec, input) };
+    if (exec.interject) executor.interject = (nodeId, text) => exec.interject!(nodeId, text);
+    if (exec.release) executor.release = (nodeId) => exec.release!(nodeId);
+    this.executor = executor;
     this.keep = opts.keep ?? (() => false);
   }
 

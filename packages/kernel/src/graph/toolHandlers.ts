@@ -591,29 +591,44 @@ const permissionReply = (r: { behavior: 'allow'; updatedInput: unknown } | { beh
   ({ ok: true, text: JSON.stringify(r) }); // a denial is a normal result: the CLI reads the JSON, not an error
 
 /**
- * Claude's permission prompt (`--permission-prompt-tool`). The CLI waits for the answer, so this one stays
- * synchronous in interactive runs (R9): the node shows `needs_attention` while a person decides. The request lives
- * as long as both the HTTP call (`callSignal`) and the node's turn do; once either ends it expires, never answered later.
+ * Asks the user to allow what node `nodeId` wants to do (`detail`, capped at PERMISSION_DETAIL_MAX) and waits for the
+ * answer: Claude's permission prompts and Codex's command and file-change approvals (D4) take this one path. The
+ * vendor CLI waits too, so this holds up the node's turn (R9): the node shows `needs_attention` while a person decides
+ * (when it can), and `running` again afterwards. The request lives as long as both `callSignal` (the HTTP call, or the
+ * Codex request) and the node's turn do; once either ends it expires, never answered later, and the answer is false.
+ * A request that fails is reported as a notice and refused. Always false in a headless run: nobody can answer.
  */
-async function permission(
-  ctx: HandlerContext, nodeId: string, a: { tool_name: string; input: unknown }, callSignal?: AbortSignal,
-): Promise<ToolReply> {
+export async function askPermission(ctx: HandlerContext, nodeId: string, detail: string, callSignal?: AbortSignal): Promise<boolean> {
   const { db, human } = ctx;
-  if (human.headless) return permissionReply({ behavior: 'deny', message: NO_HUMAN });
+  if (human.headless) return false;
   const turn = ctx.turnSignal(nodeId);
   const signal = callSignal ? AbortSignal.any([callSignal, turn]) : turn;
-  const detail = `${a.tool_name}: ${JSON.stringify(a.input) ?? ''}`.slice(0, PERMISSION_DETAIL_MAX);
   const node = getNode(db, nodeId);
   const flagged = node !== undefined && canTransition(node.status, 'needs_attention') && !signal.aborted;
   if (flagged) transitionNode(db, nodeId, 'needs_attention');
   let allowed = false;
   try {
-    allowed = await requestApproval(db, human, { taskId: ctx.taskId, nodeId, signal }, 'permission', detail);
+    allowed = await requestApproval(db, human, { taskId: ctx.taskId, nodeId, signal }, 'permission', detail.slice(0, PERMISSION_DETAIL_MAX));
   } catch (e) {
-    ctx.notice(`permission request for ${a.tool_name} failed: ${errText(e)}`);
+    ctx.notice(`permission request for ${detail.split('\n', 1)[0]!.slice(0, 80)} failed: ${errText(e)}`);
   }
   if (flagged && !turn.aborted && getNode(db, nodeId)?.status === 'needs_attention') transitionNode(db, nodeId, 'running');
-  if (allowed && !signal.aborted) return permissionReply({ behavior: 'allow', updatedInput: a.input });
+  return allowed && !signal.aborted;
+}
+
+/**
+ * Claude's permission prompt (`--permission-prompt-tool`): see `askPermission`. The answer is the JSON the CLI reads;
+ * a request that expired (the HTTP call or the node's turn ended) says so.
+ */
+async function permission(
+  ctx: HandlerContext, nodeId: string, a: { tool_name: string; input: unknown }, callSignal?: AbortSignal,
+): Promise<ToolReply> {
+  if (ctx.human.headless) return permissionReply({ behavior: 'deny', message: NO_HUMAN });
+  const turn = ctx.turnSignal(nodeId);
+  const signal = callSignal ? AbortSignal.any([callSignal, turn]) : turn;
+  if (await askPermission(ctx, nodeId, `${a.tool_name}: ${JSON.stringify(a.input) ?? ''}`, callSignal)) {
+    return permissionReply({ behavior: 'allow', updatedInput: a.input });
+  }
   return permissionReply({
     behavior: 'deny',
     message: signal.aborted ? 'The permission request expired before the user answered.' : 'The user denied this request.',

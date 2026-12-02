@@ -38,7 +38,7 @@ export async function runGraphInteractive(input: InteractiveInput): Promise<numb
 
   return withService({
     repo: args.repo, dataDir: input.dataDir, webRoot, printErr,
-    turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000,
+    turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000, sessions: graph.sessions,
     onNotice: (text) => printErr(`[trellis] ${text}`), // as in the headless graph mode; the page shows them too
     ...(input.createRunner ? { createRunner: input.createRunner } : {}),
   }, async ({ runner, db, dataDir, link }) => {

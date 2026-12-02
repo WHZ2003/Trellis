@@ -7,9 +7,23 @@ export class UsageError extends Error {
   constructor(message: string) { super(message); this.name = 'UsageError'; }
 }
 
+/**
+ * How graph nodes run their CLI (D1): `persistent` keeps one long-lived session per node (the default), `per-turn`
+ * starts one process per turn as Plan 3 did.
+ */
+export type SessionsMode = 'persistent' | 'per-turn';
+const SESSIONS_MODES: readonly SessionsMode[] = ['persistent', 'per-turn'];
+
+/** The `--sessions` value (`trellis run --mode graph`, `trellis serve`); `persistent` when it is left out. */
+export function parseSessions(raw: string | undefined): SessionsMode {
+  if (raw === undefined) return 'persistent';
+  if (!(SESSIONS_MODES as readonly string[]).includes(raw)) throw new UsageError(`sessions must be one of ${SESSIONS_MODES.join(', ')}`);
+  return raw as SessionsMode;
+}
+
 /** Graph-mode settings; `RunArgs.timeoutMin` is then the timeout of each single turn. */
 export interface GraphArgs { master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
-  maxParallel: number; gateFixMax: number; taskTimeoutMin: number }
+  maxParallel: number; gateFixMax: number; taskTimeoutMin: number; sessions: SessionsMode }
 
 export interface RunArgs { task: string; repo: string; mode: RunMode; model?: string; autonomy: Exclude<Autonomy, 'read'>;
   configDir?: string; timeoutMin: number; dataDir?: string; out?: string; graph?: GraphArgs;
@@ -23,9 +37,11 @@ export const USAGE = `Usage:
   trellis run --task <file> --repo <dir> --mode graph [--no-human]
                   [--master claude|codex] [--vendors claude,codex] [--claude-model M] [--codex-model M]
                   [--max-parallel 1-8] [--gate-fix-max 0-5] [--task-timeout-min N] [--timeout-min N (per turn)]
-                  [--autonomy edits|full] [--data-dir D] [--out <file>]
+                  [--autonomy edits|full] [--data-dir D] [--out <file>] [--sessions persistent|per-turn]
                   (without --no-human: starts the web service, prints its link and waits for you to approve there)
-  trellis serve [--repo <dir>] [--port <n>] [--data-dir <dir>]   (the web UI; starts no task by itself)
+  trellis serve [--repo <dir>] [--port <n>] [--data-dir <dir>] [--sessions persistent|per-turn]
+                  (the web UI; starts no task by itself)
+  --sessions: persistent (default) keeps one CLI session per graph node; per-turn starts a CLI process per turn
   trellis doctor
 
 Exit codes (trellis run):
@@ -39,7 +55,7 @@ Exit codes (trellis run):
 const MAX_TIMEOUT_MIN = 35791;
 const MODES: readonly RunMode[] = ['single-claude', 'single-codex', 'graph'];
 export const VENDORS: readonly Vendor[] = ['claude', 'codex'];
-const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min'] as const;
+const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min', 'sessions'] as const;
 
 type Values = Record<string, string | boolean | undefined>;
 const str = (values: Values, name: string): string | undefined => {
@@ -137,7 +153,7 @@ function parseGraphArgs(values: Values): GraphArgs {
       throw new UsageError(`task-timeout-min must be a number from 1 to ${MAX_TIMEOUT_MIN}`);
     }
   }
-  return { master, vendors, models, maxParallel, gateFixMax, taskTimeoutMin };
+  return { master, vendors, models, maxParallel, gateFixMax, taskTimeoutMin, sessions: parseSessions(str(values, 'sessions')) };
 }
 
 /** Resolves every path argument against cwd so no relative path leaks into a child process or the DB. */

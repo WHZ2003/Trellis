@@ -2,22 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { assertRepoDir, UsageError } from './args.js';
+import { assertRepoDir, parseSessions, UsageError, type SessionsMode } from './args.js';
 import { projectDataDir } from './dataDir.js';
 
-export interface ServeArgs { repo: string; port?: number; dataDir?: string }
+export interface ServeArgs { repo: string; port?: number; dataDir?: string; sessions: SessionsMode }
 
 export function parseServeArgs(argv: string[]): ServeArgs {
   let values: Record<string, string | boolean | undefined>;
   try {
     values = parseArgs({
       args: argv, strict: true, allowPositionals: false,
-      options: { repo: { type: 'string' }, port: { type: 'string' }, 'data-dir': { type: 'string' } },
+      options: { repo: { type: 'string' }, port: { type: 'string' }, 'data-dir': { type: 'string' }, sessions: { type: 'string' } },
     }).values;
   } catch (e) {
     throw new UsageError(e instanceof Error ? e.message : String(e));
   }
-  const args: ServeArgs = { repo: typeof values.repo === 'string' ? values.repo : '.' };
+  const args: ServeArgs = {
+    repo: typeof values.repo === 'string' ? values.repo : '.',
+    sessions: parseSessions(typeof values.sessions === 'string' ? values.sessions : undefined),
+  };
   if (typeof values.port === 'string') {
     const n = Number(values.port);
     if (values.port.trim() === '' || !Number.isInteger(n) || n < 0 || n > 65535) throw new UsageError('port must be an integer from 0 to 65535');
@@ -57,6 +60,8 @@ export interface ServiceOptions {
   repo: string; dataDir: string; webRoot: string; port?: number | undefined;
   /** Per-turn and whole-task timeouts handed to the task runner. */
   turnTimeoutMs?: number; taskTimeoutMs?: number;
+  /** How the task runner runs the nodes' CLIs (default persistent sessions, D1). */
+  sessions?: SessionsMode;
   /** Also hears the kernel's notices (the runner stores them on the task's master node in any case). */
   onNotice?: (text: string) => void;
   createRunner?: ServeInput['createRunner']; onDb?: ServeInput['onDb']; printErr: (line: string) => void;
@@ -78,6 +83,7 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
     db, repoPath: opts.repo, dataDir: opts.dataDir,
     ...(opts.turnTimeoutMs !== undefined ? { turnTimeoutMs: opts.turnTimeoutMs } : {}),
     ...(opts.taskTimeoutMs !== undefined ? { taskTimeoutMs: opts.taskTimeoutMs } : {}),
+    ...(opts.sessions !== undefined ? { sessions: opts.sessions } : {}),
     ...(opts.onNotice ? { onNotice: opts.onNotice } : {}),
   });
   let server: Awaited<ReturnType<typeof startHttpServer>> | undefined;
@@ -120,7 +126,7 @@ export async function runServe(input: ServeInput): Promise<number> {
   if (!checkWebRoot(webRoot, printErr)) return 1;
   const dataDir = args.dataDir !== undefined ? path.resolve(input.cwd, args.dataDir) : projectDataDir(repo);
   return withService({
-    repo, dataDir, webRoot, port: args.port, printErr,
+    repo, dataDir, webRoot, port: args.port, printErr, sessions: args.sessions,
     ...(input.createRunner ? { createRunner: input.createRunner } : {}), ...(input.onDb ? { onDb: input.onDb } : {}),
   }, async (svc) => {
     print(`Trellis is running at ${svc.link}`);

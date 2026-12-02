@@ -1,3 +1,4 @@
+import type { InterjectResult } from '../adapters/session.js';
 import { isTerminal } from '../core/stateMachine.js';
 import type { NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import { inTransaction } from '../store/changes.js';
@@ -35,6 +36,10 @@ export interface StepInHost {
   dropMerge(nodeId: string): 'dropped' | 'merging' | 'none';
   /** Starts a run of the `running` child to its gate in its own worktree; false (nothing started) if it has one. */
   launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean;
+  /** D3: sends `text` into the node's turn in flight; 'no_turn' (nothing sent) when its executor has no turn to take it. */
+  interject(nodeId: string, text: string): InterjectResult;
+  /** D2: closes the node's session, if it has one; resolves once it is closed (its worktree may go then). Never rejects. */
+  release(nodeId: string): Promise<void>;
   notice(text: string): void;
 }
 
@@ -52,10 +57,11 @@ const joined = (...parts: (string | undefined)[]): string => parts.filter((p) =>
 /**
  * What the user says to nodes, and how it reaches them (§7.5, R9, R10): the user's step-in controls, the answers and
  * decisions on nodes' requests, and the record of the user's exchanges with children that the master gets at its
- * next wake-up. Words for a node always reach it as its next turn: the master's when its turn in flight (never cut
- * short) has ended, whatever the barrier; a child's when it continues its session. A control for a child whose run
- * is in flight waits until the loop has handled that run's result (stopping the run first, except for resume), and
- * is then applied to the node as it is at that moment.
+ * next wake-up. Words for the master always reach it as its next turn, once its turn in flight (never cut short) has
+ * ended, whatever the barrier (R10). A child in the middle of a turn gets the user's message in that very turn (D3:
+ * `interject`); otherwise words for a child reach it when it continues its session. A control for a child whose run
+ * is in flight (and a message that could not go into its turn) waits until the loop has handled that run's result
+ * (stopping the run first, except for resume), and is then applied to the node as it is at that moment.
  */
 export class StepIn {
   /** For the master's next turn: the user's messages and the user's decisions on its requests. */
@@ -180,8 +186,28 @@ export class StepIn {
     if (run.finishing) return answer(refuse('the task is finishing'));
     if (node.id === run.masterId) return answer(this.toMaster(q));
     if (supersededIds(listNodes(run.db, run.taskId)).has(node.id)) return answer(refuse(`node ${label(node)} has a newer version; use that one`));
-    if (run.inFlight(node.id)) return this.park(node, q);
+    if (run.inFlight(node.id)) {
+      const interjected = a.kind === 'message' ? this.interject(node, q.texts) : null;
+      return interjected ? answer(interjected) : this.park(node, q);
+    }
     answer(await this.toChild(node, q, parked));
+  }
+
+  /**
+   * D3: the user's message goes into the child's turn in flight, which goes on: no pause, nothing queued. Only while
+   * the child is in a turn (`running` or `needs_attention`), with no other control waiting for it (their order is
+   * kept, R10/R11) and no question of its own open (the message answers that one, after the turn), and only when its
+   * executor took the message. The parent hears of it at its next wake-up, as of any message to a child (§7.5). Null
+   * when it did not go in: the message takes the usual path.
+   */
+  private interject(node: NodeRecord, texts: string[]): ControlReply | null {
+    const { run } = this;
+    if (node.status !== 'running' && node.status !== 'needs_attention') return null;
+    if (this.waiting.has(node.id) || (run.flow?.pending(node.id, 'question') ?? false)) return null;
+    if (run.interject(node.id, texts.map((t) => tag('user', t)).join('\n\n')) !== 'sent') return null;
+    const key = label(node);
+    for (const text of texts) this.chat.push(chatMessage(key, text));
+    return ok(`Node ${key} got your message during its current turn.`);
   }
 
   /**
@@ -299,7 +325,11 @@ export class StepIn {
       const errors = doneCommandsErrors(`Node "${key}"`, node.readOnly, edits.doneCommands);
       if (errors.length > 0) return refuse(['The rerun was refused:', ...errors.map((e) => `- ${e}`)].join('\n'));
     }
-    const old = isTerminal(node.status) ? node : this.stop(node, 'replaced by a new version');
+    let old = node;
+    if (!isTerminal(node.status)) {
+      old = this.stop(node, 'replaced by a new version');
+      void run.release(node.id); // D2: the old version has ended
+    }
     const vendor = edits.vendor ?? old.vendor;
     const model = edits.model ?? (edits.vendor !== undefined && edits.vendor !== old.vendor ? run.models[edits.vendor] ?? null : old.model);
     const next = rerunChild(run.handlers!, old, {
@@ -327,6 +357,7 @@ export class StepIn {
       if (why) return refuse(why);
     }
     const reverted = this.stop(node, REVERTED);
+    await run.release(node.id); // D2: its session ends with it, and before its worktree goes
     const problems = await run.ws!.discard(node.id, node.branch);
     this.forgetReports(node.id);
     run.reports.push(buildChildReport({ node: reverted, changedFiles: [], gate: null, error: REVERTED, status: 'canceled' }));

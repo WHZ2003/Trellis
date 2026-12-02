@@ -891,3 +891,151 @@ test('R11: messages queued behind a run keep their order: [message A, revert, me
   expect(getNode(db, alpha)).toMatchObject({ status: 'canceled', error: 'reverted by the user' });
   expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
 }, T);
+
+// ---- D3: messages interjected into a child's turn in flight ----
+
+/**
+ * A persistent-session executor's interjection, faked and recorded. `live`: a message reaches a turn that waits in
+ * `heard(i)` ('sent'), otherwise 'no_turn' (no turn to take it). `no_turn`: every interjection finds no turn.
+ */
+function interjections(h: ReturnType<typeof harness>, mode: 'live' | 'no_turn' = 'live') {
+  const calls: [string, string][] = [];
+  const turns = new Map<string, (text: string) => void>();
+  h.exec.interject = (nodeId, text) => {
+    calls.push([nodeId, text]);
+    const deliver = turns.get(nodeId);
+    if (mode === 'no_turn' || !deliver) return 'no_turn';
+    turns.delete(nodeId);
+    deliver(text);
+    return 'sent';
+  };
+  return {
+    calls,
+    /** Waits in the node's turn until a message is interjected into it. */
+    heard: (i: TurnInput): Promise<string> => new Promise((resolve) => { turns.set(i.node.id, resolve); }),
+  };
+}
+
+test('a message to a child in a turn is interjected: no pause, the run goes on, the master\'s chat note has it', async () => {
+  const trail = statusTrail();
+  const heard: string[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i) => {
+    heard.push(await ij.heard(i));
+    return writeOwnFile(i);
+  });
+  const ij = interjections(h);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha');
+  const reply = await h.control().message(alpha.id, 'Use blue.');
+  const r = await run;
+
+  expect(reply).toEqual({ ok: true, text: 'Node alpha got your message during its current turn.' });
+  expect(ij.calls).toEqual([[alpha.id, tag('user', 'Use blue.')]]);
+  expect(heard).toEqual([tag('user', 'Use blue.')]);
+  expect(h.childCalls('alpha')).toHaveLength(1); // the same turn went on: nothing was stopped or started again
+  expect(trail.get('alpha')).toEqual(['queued', 'running', 'verifying', 'done']);
+  // §7.5: the parent still hears of the conversation at its next wake-up.
+  const wake = h.masterCalls().find((c) => isWake(c.prompt))!.prompt;
+  expect(wake).toContain('The user talked to your child nodes directly');
+  expect(wake).toContain('To alpha:\n[from: user]\nUse blue.');
+  expect(countMetrics(db, r.taskId)).toMatchObject({ user_intervention: 1, human_nudge: 0 });
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('interject \'no_turn\' falls back to pause-and-continue', async () => {
+  const trail = statusTrail();
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }),
+    async (i) => (isUser(i.prompt) ? writeOwnFile(i) : untilAborted(i.signal)));
+  const ij = interjections(h, 'no_turn');
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha');
+  const reply = await h.control().message(alpha.id, 'Use blue.');
+  const r = await run;
+
+  expect(ij.calls).toEqual([[alpha.id, tag('user', 'Use blue.')]]);
+  expect(reply).toEqual({ ok: true, text: 'Node alpha continues with your message.' });
+  const calls = h.childCalls('alpha');
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ resume: true, prompt: tag('user', 'Use blue.') });
+  expect(trail.get('alpha')).toEqual(['queued', 'running', 'paused', 'running', 'verifying', 'done']);
+  const wake = h.masterCalls().find((c) => isWake(c.prompt))!.prompt;
+  expect(wake.split('To alpha:').length - 1).toBe(1); // the interjection that found no turn left no chat line of its own
+  expect(countMetrics(db, r.taskId).user_intervention).toBe(1);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('a message while the child is verifying waits as before', async () => {
+  const trail = statusTrail();
+  const h = harness(planThenFinish({ nodes: [spec('alpha', { doneCommands: [hangsWithout('alpha.txt')] })] }),
+    async (i) => (isUser(i.prompt) ? writeOwnFile(i) : { finalText: 'not yet' }));
+  const ij = interjections(h);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1 && h.node('alpha').status === 'verifying');
+  await sleep(100); // the check is running
+  const reply = await h.control().message(h.node('alpha').id, 'Use blue.');
+  const r = await run;
+
+  expect(ij.calls).toEqual([]);
+  expect(reply).toEqual({ ok: true, text: 'Node alpha continues with your message.' });
+  expect(h.childCalls('alpha').map((c) => c.prompt).slice(1)).toEqual([tag('user', 'Use blue.')]);
+  expect(trail.get('alpha')).toEqual(['queued', 'running', 'verifying', 'paused', 'running', 'verifying', 'done']);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('a message queued behind a pause is not interjected', async () => {
+  const trail = statusTrail();
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }),
+    async (i) => (isUser(i.prompt) ? writeOwnFile(i) : untilAborted(i.signal)));
+  const ij = interjections(h);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha').id;
+  const replies = await Promise.all([h.control().pause(alpha), h.control().message(alpha, 'Use blue.')]);
+  const r = await run;
+
+  expect(ij.calls).toEqual([]);
+  expect(replies).toEqual([
+    { ok: true, text: 'Node alpha is paused.' },
+    { ok: true, text: 'Node alpha continues with your message.' },
+  ]);
+  expect(h.childCalls('alpha').map((c) => c.prompt).slice(1)).toEqual([tag('user', 'Use blue.')]);
+  expect(trail.get('alpha')).toEqual(['queued', 'running', 'paused', 'running', 'verifying', 'done']);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('messages to the master are never interjected (R10)', async () => {
+  let planned = (): void => {};
+  const submitted = new Promise<void>((resolve) => { planned = resolve; });
+  let replied = false;
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) {
+      await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+      planned();
+      // A turn that would take an interjection, and ends a moment after the reply came.
+      await Promise.race([ij.heard(i), until(() => replied).then(() => sleep(100))]);
+      return {};
+    }
+    if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    return {};
+  }, writeOwnFile);
+  const ij = interjections(h);
+
+  const run = runGraphTask(h.input);
+  await submitted;
+  const reply = await h.control().message(h.node('master').id, 'Also keep a changelog.');
+  replied = true;
+  const r = await run;
+
+  expect(ij.calls).toEqual([]);
+  expect(reply).toEqual({ ok: true, text: 'The master gets your message when its current turn ends.' });
+  expect(h.masterCalls().map((c) => turnKind(c.prompt))).toEqual(['plan', 'user', 'wake']);
+  expect(h.masterCalls()[1]).toMatchObject({ resume: true, prompt: tag('user', 'Also keep a changelog.') });
+  expect(countMetrics(db, r.taskId)).toMatchObject({ human_nudge: 1, user_intervention: 1 });
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);

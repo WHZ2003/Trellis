@@ -1,9 +1,10 @@
-import { VENDORS, isVendor } from '../cli/args.js';
+import { VENDORS, isVendor, type SessionsMode } from '../cli/args.js';
 import type { Vendor } from '../core/types.js';
 import type { GraphControl } from '../graph/control.js';
 import { createCliExecutor, type TurnExecutor } from '../graph/nodeRunner.js';
 import { runGraphTask, type GraphRunResult } from '../graph/orchestrator.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../graph/scheduler.js';
+import { createSessionExecutor } from '../graph/sessionExecutor.js';
 import { createUiHumanChannel, type HumanResponse } from '../human/uiChannel.js';
 import { startToolServer, type StartTools } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
@@ -79,6 +80,8 @@ export interface TaskRunnerDeps {
   turnTimeoutMs?: number; taskTimeoutMs?: number;
   /** Also hears each kernel notice (it is stored on the task's master node in any case), e.g. to print it. */
   onNotice?: (text: string) => void;
+  /** How the nodes' CLIs run when `exec` is left out: persistent sessions (the default, D1) or one process per turn. */
+  sessions?: SessionsMode;
 }
 
 interface Active {
@@ -99,7 +102,8 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
 } {
   const { db } = deps;
   const human = createUiHumanChannel(db);
-  const exec = deps.exec ?? createCliExecutor({ db });
+  // Each task closes its nodes' sessions when it ends (closeAll waits for that), so none outlives the service.
+  const exec = deps.exec ?? (deps.sessions === 'per-turn' ? createCliExecutor({ db }) : createSessionExecutor({ db }));
   let active: Active | null = null;
   let closed = false;
 

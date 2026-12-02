@@ -105,7 +105,9 @@ type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFi
   /** Aborting it cancels the node, or pauses it when the reason is PAUSE. */
   signal: AbortSignal;
   /** R9: true while the node's question to the user is unanswered (or its answer not yet delivered). */
-  awaitingAnswer?: () => boolean };
+  awaitingAnswer?: () => boolean;
+  /** D4: where the node's vendor approvals go (a Codex node in an interactive run); passed into each turn. */
+  approve?: ApproveFn };
 type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string) => NodeRunResult;
 
 /**
@@ -169,6 +171,7 @@ async function loop(
       timeoutMs: cfg.turnTimeoutMs, signal: cfg.signal,
     };
     if (cfg.mcp) input.mcp = cfg.mcp;
+    if (cfg.approve) input.approve = cfg.approve;
     const outcome = await exec.run(input);
     if (outcome.sessionId && outcome.sessionId !== current.sessionId) setNodeSession(db, node.id, outcome.sessionId);
     if (outcome.canceled || cfg.signal.aborted) return stopped(state.gate);

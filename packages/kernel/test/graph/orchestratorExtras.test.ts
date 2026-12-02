@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { GraphControl } from '../../src/graph/control.js';
 import { headlessHuman, type ApprovalKind, type HumanChannel } from '../../src/graph/human.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
@@ -819,4 +820,122 @@ test('the master is stopped after maxMasterRounds', async () => {
   expect(h.masterCalls()).toHaveLength(3);
   expect(h.childCalls('alpha')).toHaveLength(3); // first run + two reopens
   expect(countMetrics(db, r.taskId).reopen).toBe(2);
+}, T);
+
+// ---- D2: persistent sessions are released ----
+
+/** `cwdAtClose`: the node's worktree still existed when its session had closed (Windows cannot remove it before). */
+interface Release { nodeId: string; status: string; master: string | undefined; closed: boolean; cwdAtClose?: boolean }
+
+/**
+ * Records each release of a node's session with the node's and the master's status then; closing takes `closeMs`, like
+ * a CLI process that takes a moment to exit.
+ */
+function releases(h: ReturnType<typeof harness>, closeMs = 30): Release[] {
+  const log: Release[] = [];
+  h.exec.release = async (nodeId) => {
+    const masterId = h.masterCalls()[0]?.node.id;
+    const node = getNode(db, nodeId)!;
+    const entry: Release = { nodeId, status: node.status, master: masterId ? getNode(db, masterId)!.status : undefined, closed: false };
+    log.push(entry);
+    await sleep(closeMs);
+    entry.closed = true;
+    entry.cwdAtClose = fs.existsSync(node.cwd);
+  };
+  return log;
+}
+
+/** Master that submits one node `key` when asked to plan and finishes with `outcome` when woken. */
+const planOne = (key: string, outcome: 'done' | 'failed' = 'done'): Script => async (i, tools) => {
+  if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec(key)] });
+  else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome, summary: `finished ${outcome}` });
+  return {};
+};
+/** Every node of the task was released, and each release had finished when the run returned. */
+const allReleased = (log: Release[], taskId: string): void => {
+  expect(new Set(log.map((e) => e.nodeId))).toEqual(new Set(listNodes(db, taskId).map((n) => n.id)));
+  expect(log.every((e) => e.closed)).toBe(true);
+};
+
+test('every node\'s session is released when the task ends: done, failed and canceled', async () => {
+  // done: alpha's session is released once its merge is over, while the task still runs; the rest at the end.
+  const done = harness(planOne('alpha'), writeOwnFile);
+  const doneLog = releases(done);
+  const r1 = await runGraphTask(done.input);
+  expect(r1).toMatchObject({ status: 'done', mergedToTarget: true });
+  allReleased(doneLog, r1.taskId);
+  const alpha = childByKey(r1.taskId, 'alpha')[0]!;
+  expect(doneLog.find((e) => e.nodeId === alpha.id)).toMatchObject({ status: 'done', master: 'running' });
+
+  // failed: beta fails its gate (its session is released then), the master reports failure.
+  const failed = harness(planOne('beta', 'failed'), async () => ({ finalText: 'nothing written' }));
+  const failedLog = releases(failed);
+  const r2 = await runGraphTask(failed.input);
+  expect(r2).toMatchObject({ status: 'failed', error: 'master reported failure' });
+  allReleased(failedLog, r2.taskId);
+  const beta = childByKey(r2.taskId, 'beta')[0]!;
+  expect(failedLog.find((e) => e.nodeId === beta.id)).toMatchObject({ status: 'failed', master: 'running' });
+
+  // canceled: Ctrl+C while gamma's turn runs.
+  const ac = new AbortController();
+  const canceled = harness(planOne('gamma'), async (i) => {
+    setTimeout(() => ac.abort(), 20);
+    return untilAborted(i.signal);
+  }, { signal: ac.signal });
+  const canceledLog = releases(canceled);
+  const r3 = await runGraphTask(canceled.input);
+  expect(r3.status).toBe('canceled');
+  allReleased(canceledLog, r3.taskId);
+  expect(statuses(r3.taskId)).toEqual([['master', 'canceled'], ['gamma', 'canceled']]);
+}, 60_000);
+
+test('a paused child\'s session is released', async () => {
+  let control: GraphControl | undefined;
+  // No session id was stored (the turn was stopped), so the child starts again with its brief and the user's word.
+  const resumed = (p: string): boolean => p.endsWith(tag('user', 'Continue.'));
+  const h = harness(planOne('alpha'), async (i) => (resumed(i.prompt) ? writeOwnFile(i) : untilAborted(i.signal)),
+    { onControl: (c) => { control = c; } });
+  const log = releases(h);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.childCalls('alpha')[0]!.node.id;
+  const paused = await control!.pause(alpha);
+  const whilePaused = log.filter((e) => e.nodeId === alpha).map((e) => e.status);
+  const resume = await control!.resume(alpha);
+  const r = await run;
+
+  expect(paused).toEqual({ ok: true, text: 'Node alpha is paused.' });
+  expect(whilePaused).toEqual(['paused']);
+  expect(resume).toEqual({ ok: true, text: 'Node alpha continues.' });
+  expect(h.childCalls('alpha').map((c) => resumed(c.prompt))).toEqual([false, true]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  allReleased(log, r.taskId);
+}, T);
+
+test('a node\'s session is closed before its worktree is removed: read-only child, revert and the final cleanup', async () => {
+  let control: GraphControl | undefined;
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) {
+      await tools.planSubmit(i.node.id, { nodes: [spec('alpha'), spec('scout', { readOnly: true, doneCommands: [] }), spec('beta')] });
+    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'alpha and scout are enough' });
+    return {};
+  }, async (i) => (i.node.key === 'beta' ? untilAborted(i.signal) : i.node.key === 'scout' ? { finalText: 'found things' } : writeOwnFile(i)),
+  { onControl: (c) => { control = c; }, limits: { maxParallel: 3 } });
+  const log = releases(h, 150);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('beta').length === 1);
+  const beta = h.childCalls('beta')[0]!.node.id;
+  const paused = await control!.pause(beta); // its session starts closing
+  const reverted = await control!.revert(beta); // so its worktree goes only once that close is over
+  const r = await run;
+
+  expect(paused).toEqual({ ok: true, text: 'Node beta is paused.' });
+  expect(reverted).toEqual({ ok: true, text: 'Node beta is reverted: its worktree and branch are removed.' });
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true, keptWorktrees: false });
+  allReleased(log, r.taskId);
+  // The first close of every node (a later one finds nothing open) ended while its worktree was still there.
+  const first = listNodes(db, r.taskId).map((n) => [n.key, log.find((e) => e.nodeId === n.id)?.cwdAtClose]);
+  expect(first).toEqual([['master', true], ['alpha', true], ['scout', true], ['beta', true]]);
 }, T);
