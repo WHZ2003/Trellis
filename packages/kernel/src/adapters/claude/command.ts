@@ -12,13 +12,18 @@
 // tool needs approval (e.g. the PowerShell tool with no allow rule); the tool's text result must be JSON:
 // `{"behavior":"allow","updatedInput":<input>}` runs the command, `{"behavior":"deny","message":"..."}` refuses it.
 // The call blocks until answered, so MCP tool calls get `MCP_TOOL_TIMEOUT` (ms, from `toolTimeoutMs`); accepted, no error.
+// Persistent session (Plan 3b, verified 2026-12-02 on 2.1.325): the same flags plus `--replay-user-messages`, appended
+// last (a variadic list ends at the next `--` flag); the process stays up while stdin is open and takes one stream-json
+// user message per line. The session protocol is described in session.ts.
 import type { AdapterContext, CommandSpec, TurnRequest } from '../../core/types.js';
+import type { ProcSpec } from '../../proc/sessionProcess.js';
 
 const EDIT_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 // The sub-agent tool is called Task in older CLIs and Agent in newer ones; disallowing both is harmless.
 const SUBAGENT_TOOLS = ['Task', 'Agent'];
 
-export function buildClaudeCommand(req: TurnRequest, ctx: AdapterContext): CommandSpec {
+/** The arguments and environment shared by the per-turn command and the persistent session command. */
+function claudeArgs(req: Omit<TurnRequest, 'prompt'>, ctx: AdapterContext): { args: string[]; env: Record<string, string | undefined> } {
   const mode = req.autonomy === 'full' ? 'bypassPermissions' : req.autonomy === 'read' ? 'default' : 'acceptEdits';
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--permission-mode', mode];
@@ -47,6 +52,17 @@ export function buildClaudeCommand(req: TurnRequest, ctx: AdapterContext): Comma
   if (ctx.configDir) env.CLAUDE_CONFIG_DIR = ctx.configDir;
   if (req.toolTimeoutMs !== undefined) env.MCP_TOOL_TIMEOUT = String(Math.ceil(req.toolTimeoutMs));
   Object.assign(env, ctx.extraEnv);
+  return { args, env };
+}
+
+export function buildClaudeCommand(req: TurnRequest, ctx: AdapterContext): CommandSpec {
+  const { args, env } = claudeArgs(req, ctx);
   const stdin = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: req.prompt }] } }) + '\n';
   return { file: 'claude', args, env, stdin };
+}
+
+/** The long-lived `claude -p` of a persistent session; claude/session.ts writes its messages to stdin. */
+export function buildClaudeSessionCommand(req: Omit<TurnRequest, 'prompt'>, ctx: AdapterContext): ProcSpec {
+  const { args, env } = claudeArgs(req, ctx);
+  return { file: 'claude', args: [...args, '--replay-user-messages'], env };
 }
