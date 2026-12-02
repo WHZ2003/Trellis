@@ -74,7 +74,7 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServ
       inputSchema: planShape,
     }, (a) => run(() => h.nodeAdd(nodeId, a as PlanSpec)));
     server.registerTool('node_message', {
-      description: 'Send a message to one of your child nodes, for example new guidance or a correction. The node sees it the next time it is woken.',
+      description: 'Give new instructions to one of your FAILED child nodes; it resumes in the same session and worktree. Not for running or done nodes (use node_rerun for done ones).',
       inputSchema: { key: z.string(), message: z.string() },
     }, (a) => run(() => h.nodeMessage(nodeId, a)));
     server.registerTool('node_rerun', {

@@ -126,6 +126,13 @@ describe('toolServer', () => {
     expect(Object.keys(rerun.inputSchema.properties ?? {})).toContain('doneCommands');
   });
 
+  test('node_message is described as instructions for a failed child only', async () => {
+    const host = await start(recordingHandlers().handlers);
+    const tools = (await (await connect(host.register('n1', 'planner'))).listTools()).tools;
+    expect(tools.find((t) => t.name === 'node_message')!.description).toBe(
+      'Give new instructions to one of your FAILED child nodes; it resumes in the same session and worktree. Not for running or done nodes (use node_rerun for done ones).');
+  });
+
   test('a worker cannot call planner tools', async () => {
     const { handlers, calls } = recordingHandlers();
     const host = await start(handlers);
