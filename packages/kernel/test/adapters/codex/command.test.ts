@@ -43,3 +43,10 @@ test('prompt stays on stdin with the new fields', () => {
 test('extraEnv is merged into env', () => {
   expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits' }, { extraEnv: { OPENAI_API_KEY: 'k' } }).env.OPENAI_API_KEY).toBe('k');
 });
+test('toolTimeoutMs becomes tool_timeout_sec (rounded up to whole seconds) for the mcp server; never without an endpoint', () => {
+  const a = buildCodexCommand({ prompt: 'p', autonomy: 'edits', mcp, toolTimeoutMs: 900_500 }, {}).args;
+  expect(a).toEqual(expect.arrayContaining(['-c', 'mcp_servers.trellis.tool_timeout_sec=901']));
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', mcp }, {}).args.join(' ')).not.toContain('tool_timeout_sec');
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', toolTimeoutMs: 5000 }, {}).args.join(' ')).not.toContain('tool_timeout_sec');
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', mcp, permissionTool: 'mcp__trellis__permission' }, {}).args.join(' ')).not.toContain('permission');
+});

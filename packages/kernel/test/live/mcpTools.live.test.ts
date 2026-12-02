@@ -15,7 +15,7 @@ const ok = async (): Promise<ToolReply> => ({ ok: true, text: 'ok' });
 async function reportProgressCase(adapter: AgentAdapter): Promise<void> {
   const calls: Array<{ nodeId: string; entry: LedgerEntry }> = [];
   const handlers: ToolHandlers = {
-    planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok,
+    planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok, permission: ok,
     reportProgress: async (nodeId, entry) => { calls.push({ nodeId, entry }); return { ok: true, text: 'recorded' }; },
   };
   const host = await startToolServer(handlers);
@@ -24,7 +24,7 @@ async function reportProgressCase(adapter: AgentAdapter): Promise<void> {
     const mcp = host.register('n1', 'worker');
     const events: AgentEvent[] = [];
     const out = await runTurn(
-      adapter.buildCommand({ prompt: REPORT_PROMPT, autonomy: 'edits', mcp, noSubagents: true }, {}),
+      adapter.buildCommand({ prompt: REPORT_PROMPT, autonomy: 'edits', mcp, noSubagents: true, toolTimeoutMs: 150_000 }, {}),
       (l) => adapter.parseLine(l),
       { cwd, timeoutMs: 150_000, onEvent: (e) => events.push(e) },
     );

@@ -30,6 +30,10 @@ export interface TurnRequest {
   prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;
   /** Kernel-internal: the node's MCP tool endpoint, extra allow-listed shell commands, and no CLI-native sub-agents. */
   mcp?: McpEndpoint; allowCommands?: string[]; noSubagents?: boolean;
+  /** Claude only: the MCP tool (`mcp__<server>__<tool>`) that answers the CLI's permission prompts. */
+  permissionTool?: string;
+  /** How long an MCP tool call may take before the CLI gives up on it (a permission call waits for a person). */
+  toolTimeoutMs?: number;
 }
 export interface AdapterContext { configDir?: string; extraEnv?: Record<string, string | undefined> }
 export interface CommandSpec { file: string; args: string[]; env: Record<string, string | undefined>; stdin: string }

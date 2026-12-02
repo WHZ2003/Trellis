@@ -103,6 +103,7 @@ export function createToolHandlers(ctx: HandlerContext): ToolHandlers {
     nodeRerun: async (nodeId, a) => nodeRerun(ctx, nodeId, a),
     askHuman: async (nodeId, a) => askHuman(ctx, nodeId, a.question),
     reportProgress: async (nodeId, entry) => reportProgress(ctx, nodeId, entry),
+    permission: async (nodeId, a, signal) => permission(ctx, nodeId, a, signal),
   };
 }
 
@@ -578,4 +579,39 @@ async function taskFinish(ctx: HandlerContext, nodeId: string,
   }
   state.finish = { outcome: a.outcome, summary: a.summary };
   return { ok: true, text: 'Finish accepted. End your turn now.' };
+}
+
+const PERMISSION_DETAIL_MAX = 2000;
+const NO_HUMAN = 'No human is available to approve this. The kernel runs your done-criteria checks itself.';
+const permissionReply = (r: { behavior: 'allow'; updatedInput: unknown } | { behavior: 'deny'; message: string }): ToolReply =>
+  ({ ok: true, text: JSON.stringify(r) }); // a denial is a normal result: the CLI reads the JSON, not an error
+
+/**
+ * Claude's permission prompt (`--permission-prompt-tool`). The CLI waits for the answer, so this one stays
+ * synchronous in interactive runs (R9): the node shows `needs_attention` while a person decides. The request lives
+ * as long as both the HTTP call (`callSignal`) and the node's turn do; once either ends it expires, never answered later.
+ */
+async function permission(
+  ctx: HandlerContext, nodeId: string, a: { tool_name: string; input: unknown }, callSignal?: AbortSignal,
+): Promise<ToolReply> {
+  const { db, human } = ctx;
+  if (human.headless) return permissionReply({ behavior: 'deny', message: NO_HUMAN });
+  const turn = ctx.turnSignal(nodeId);
+  const signal = callSignal ? AbortSignal.any([callSignal, turn]) : turn;
+  const detail = `${a.tool_name}: ${JSON.stringify(a.input) ?? ''}`.slice(0, PERMISSION_DETAIL_MAX);
+  const node = getNode(db, nodeId);
+  const flagged = node !== undefined && canTransition(node.status, 'needs_attention') && !signal.aborted;
+  if (flagged) transitionNode(db, nodeId, 'needs_attention');
+  let allowed = false;
+  try {
+    allowed = await requestApproval(db, human, { taskId: ctx.taskId, nodeId, signal }, 'permission', detail);
+  } catch (e) {
+    ctx.notice(`permission request for ${a.tool_name} failed: ${errText(e)}`);
+  }
+  if (flagged && !turn.aborted && getNode(db, nodeId)?.status === 'needs_attention') transitionNode(db, nodeId, 'running');
+  if (allowed && !signal.aborted) return permissionReply({ behavior: 'allow', updatedInput: a.input });
+  return permissionReply({
+    behavior: 'deny',
+    message: signal.aborted ? 'The permission request expired before the user answered.' : 'The user denied this request.',
+  });
 }

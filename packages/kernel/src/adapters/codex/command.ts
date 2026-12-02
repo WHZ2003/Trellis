@@ -10,6 +10,7 @@
 // `exec` mode returned an empty error result and never reached the server; with it the call arrives, no approval prompt.
 // `-c features.multi_agent=false` is accepted and flips `codex features list` multi_agent from true to false (the
 // deprecated sub-agent switch; multi_agent_v2 is already off by default). Not observed whether a sub-agent was spawned.
+// `-c mcp_servers.<name>.tool_timeout_sec=<seconds>` (from `toolTimeoutMs`) accepted live 2026-12-02: an MCP call went through.
 import type { AdapterContext, CommandSpec, TurnRequest } from '../../core/types.js';
 
 const SUBAGENT_OFF: string[] = ['-c', 'features.multi_agent=false'];
@@ -25,6 +26,8 @@ export function buildCodexCommand(req: TurnRequest, ctx: AdapterContext): Comman
   if (req.mcp) {
     args.push('-c', `mcp_servers.${req.mcp.name}.url="${req.mcp.url}"`);
     args.push('-c', `mcp_servers.${req.mcp.name}.default_tools_approval_mode="approve"`);
+    // A tool call may wait for a person; without this Codex ends it after its default tool timeout.
+    if (req.toolTimeoutMs !== undefined) args.push('-c', `mcp_servers.${req.mcp.name}.tool_timeout_sec=${Math.ceil(req.toolTimeoutMs / 1000)}`);
   }
   if (req.noSubagents) args.push(...SUBAGENT_OFF);
   if (req.model) args.push('-m', req.model);

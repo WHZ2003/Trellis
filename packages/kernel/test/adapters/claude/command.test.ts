@@ -57,3 +57,14 @@ test('read and noSubagents share one disallowed list', () => {
 test('extraEnv is merged into env', () => {
   expect(buildClaudeCommand({ prompt: 'p', autonomy: 'edits' }, { extraEnv: { ANTHROPIC_API_KEY: 'k' } }).env.ANTHROPIC_API_KEY).toBe('k');
 });
+
+test('permissionTool routes permission prompts to the MCP tool; absent otherwise', () => {
+  const on = buildClaudeCommand({ prompt: 'p', autonomy: 'edits', mcp, permissionTool: 'mcp__trellis__permission' }, {});
+  expect(on.args[on.args.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__trellis__permission');
+  expect(on.args.join(' ')).not.toContain('--permission-prompts');
+  expect(buildClaudeCommand({ prompt: 'p', autonomy: 'edits', mcp }, {}).args).not.toContain('--permission-prompt-tool');
+});
+test('toolTimeoutMs sets MCP_TOOL_TIMEOUT (ms) on the child, only when given', () => {
+  expect(buildClaudeCommand({ prompt: 'p', autonomy: 'edits', mcp, toolTimeoutMs: 900000 }, {}).env.MCP_TOOL_TIMEOUT).toBe('900000');
+  expect('MCP_TOOL_TIMEOUT' in buildClaudeCommand({ prompt: 'p', autonomy: 'edits', mcp }, {}).env).toBe(false);
+});

@@ -18,6 +18,12 @@ export interface ToolHandlers {
   taskFinish(nodeId: string, a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply>;
   askHuman(nodeId: string, a: { question: string }): Promise<ToolReply>;
   reportProgress(nodeId: string, a: LedgerEntry): Promise<ToolReply>;
+  /**
+   * Answers Claude's permission prompt (`--permission-prompt-tool`). The reply text is the JSON the CLI expects
+   * (`{"behavior":"allow","updatedInput":...}` or `{"behavior":"deny","message":...}`). `signal` aborts when the
+   * HTTP client goes away before the reply is sent.
+   */
+  permission(nodeId: string, a: { tool_name: string; input: unknown; tool_use_id?: string }, signal?: AbortSignal): Promise<ToolReply>;
 }
 export interface ToolHost {
   register(nodeId: string, toolset: Toolset): McpEndpoint;
@@ -54,7 +60,7 @@ const reportShape = {
   note: z.string().optional(),
 };
 
-function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServer {
+function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone: AbortSignal): McpServer {
   const server = new McpServer({ name: 'trellis', version: '0.0.0' });
   const run = async (f: () => Promise<ToolReply>) => {
     try {
@@ -66,11 +72,11 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServ
   };
   if (toolset === 'planner') {
     server.registerTool('plan_submit', {
-      description: 'Submit the plan of child nodes that will do the work. Call this once after you have analysed the task; a rejected plan returns the errors to fix.',
+      description: 'Submit the plan of child nodes that will do the work. Call this once after you have analysed the task; the user reviews it; end your turn after submitting — you will be woken with the decision. A plan that breaks the rules returns the errors to fix.',
       inputSchema: planShape,
     }, (a) => run(() => h.planSubmit(nodeId, a as PlanSpec)));
     server.registerTool('node_add', {
-      description: 'Add more nodes to the plan you already submitted. Use it when you discover extra work while the plan is running.',
+      description: "Add more nodes to the plan you already submitted. Use it when you discover extra work while the plan is running. It may need the user's approval; if so, end your turn — you will be woken with the decision.",
       inputSchema: planShape,
     }, (a) => run(() => h.nodeAdd(nodeId, a as PlanSpec)));
     server.registerTool('node_message', {
@@ -78,7 +84,7 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServ
       inputSchema: { key: z.string(), message: z.string() },
     }, (a) => run(() => h.nodeMessage(nodeId, a)));
     server.registerTool('node_rerun', {
-      description: 'Run a failed or done child node again as a new version, optionally on a different vendor or model, with a note about what to do differently, and with corrected doneCommands that replace its check commands (a node that writes code needs at least one, a read-only node none). Use it when a node failed, its check command was wrong, or its result was not good enough.',
+      description: "Run a failed or done child node again as a new version, optionally on a different vendor or model, with a note about what to do differently, and with corrected doneCommands that replace its check commands (a node that writes code needs at least one, a read-only node none). Use it when a node failed, its check command was wrong, or its result was not good enough. It may need the user's approval; if so, end your turn — you will be woken with the decision.",
       inputSchema: {
         key: z.string(), vendor: vendor.optional(), model: z.string().optional(), note: z.string().optional(),
         doneCommands: z.array(z.string()).optional().describe('Check commands for the new version, replacing the old ones.'),
@@ -90,9 +96,13 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServ
     }, (a) => run(() => h.taskFinish(nodeId, a)));
   }
   server.registerTool('ask_human', {
-    description: 'Ask the user a question when you are blocked by missing information; the answer comes back as the tool result.',
+    description: 'Ask the user a question when you are blocked by missing information; the question goes to the user; end your turn after asking — you will be resumed with the answer.',
     inputSchema: askHumanShape,
   }, (a) => run(() => h.askHuman(nodeId, a)));
+  server.registerTool('permission', {
+    description: 'Used by the CLI to ask the kernel whether a tool call may run. Not for you to call.',
+    inputSchema: { tool_name: z.string(), input: z.record(z.string(), z.unknown()), tool_use_id: z.string().optional() },
+  }, (a, extra) => run(() => h.permission(nodeId, a, AbortSignal.any([callGone, extra.signal]))));
   server.registerTool('report_progress', {
     description: 'Report where you stand: whether the goal is met, whether you are making progress, and your next step. Call it after each meaningful chunk of work.',
     inputSchema: reportShape,
@@ -144,7 +154,10 @@ export const startToolServer: StartTools = async (handlers) => {
           .end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
         return;
       }
-      const server = buildServer(route.nodeId, route.toolset, handlers);
+      // Aborts when the client hangs up before the reply is out: a call that waits for a person is then abandoned.
+      const gone = new AbortController();
+      res.on('close', () => { if (!res.writableFinished) gone.abort(); });
+      const server = buildServer(route.nodeId, route.toolset, handlers, gone.signal);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void server.close(); });
       await server.connect(transport);

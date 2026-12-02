@@ -11,11 +11,13 @@ const base = { key: 'a', title: 'A', goal: 'g', deliverables: 'd', doneCommands:
 function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }) {
   const calls: unknown[][] = [];
   const rec = (name: string) => async (nodeId: string, a: unknown): Promise<ToolReply> => { calls.push([name, nodeId, a]); return reply; };
+  const signals: (AbortSignal | undefined)[] = [];
   const handlers: ToolHandlers = {
     planSubmit: rec('planSubmit'), nodeAdd: rec('nodeAdd'), nodeMessage: rec('nodeMessage'), nodeRerun: rec('nodeRerun'),
     taskFinish: rec('taskFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
+    permission: async (nodeId, a, signal) => { calls.push(['permission', nodeId, a]); signals.push(signal); return reply; },
   };
-  return { handlers, calls };
+  return { handlers, calls, signals };
 }
 
 const hosts: ToolHost[] = [];
@@ -38,8 +40,8 @@ describe('toolServer', () => {
     const host = await start(recordingHandlers().handlers);
     const p = await connect(host.register('n1', 'planner')); const w = await connect(host.register('n2', 'worker'));
     expect((await p.listTools()).tools.map((t) => t.name).sort()).toEqual(
-      ['ask_human', 'node_add', 'node_message', 'node_rerun', 'plan_submit', 'report_progress', 'task_finish']);
-    expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'report_progress']);
+      ['ask_human', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'report_progress', 'task_finish']);
+    expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'permission', 'report_progress']);
   });
 
   test('endpoint has the trellis name and a loopback url with a token', async () => {
@@ -210,5 +212,53 @@ describe('toolServer', () => {
         expect(await post(ep, { host: bad }, ping)).toBe(403);
       }
     });
+  });
+
+  test('permission tool: reaches the handler with the call, replies with the handler text', async () => {
+    const { handlers, calls, signals } = recordingHandlers({ ok: true, text: '{"behavior":"allow"}' });
+    const host = await start(handlers);
+    for (const toolset of ['planner', 'worker'] as const) {
+      const client = await connect(host.register(`n-${toolset}`, toolset));
+      const r = await client.callTool({ name: 'permission', arguments: { tool_name: 'PowerShell', input: { command: 'node --version' }, tool_use_id: 'tu1' } });
+      expect(text(r)).toBe('{"behavior":"allow"}');
+      expect(r.isError).toBeFalsy();
+      expect(calls).toContainEqual(['permission', `n-${toolset}`, { tool_name: 'PowerShell', input: { command: 'node --version' }, tool_use_id: 'tu1' }]);
+    }
+    expect(signals.every((s) => s instanceof AbortSignal && !s.aborted)).toBe(true);
+  });
+
+  test('the per-call signal aborts when the client disconnects before the reply', async () => {
+    let seen: AbortSignal | undefined;
+    let started!: () => void;
+    const gotCall = new Promise<void>((r) => { started = r; });
+    const { handlers } = recordingHandlers();
+    handlers.permission = (_n, _a, signal) => new Promise<ToolReply>((resolve) => {
+      seen = signal; started();
+      signal?.addEventListener('abort', () => resolve({ ok: true, text: 'late' }), { once: true });
+    });
+    const host = await start(handlers);
+    const u = new URL(host.register('n1', 'worker').url);
+    const req = http.request({ host: '127.0.0.1', port: Number(u.port), path: u.pathname, method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' } });
+    req.on('error', () => {});
+    req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'permission', arguments: { tool_name: 'X', input: {} } } }));
+    await gotCall;
+    expect(seen!.aborted).toBe(false);
+    req.destroy();
+    for (const end = Date.now() + 5000; !seen!.aborted && Date.now() < end;) await new Promise((r) => setTimeout(r, 10));
+    expect(seen!.aborted).toBe(true);
+  });
+
+  test('tool descriptions tell the truth about interactive runs', async () => {
+    const host = await start(recordingHandlers().handlers);
+    const tools = (await (await connect(host.register('n1', 'planner'))).listTools()).tools;
+    const d = (n: string): string => tools.find((t) => t.name === n)!.description ?? '';
+    expect(d('plan_submit')).toContain('the user reviews it; end your turn after submitting — you will be woken with the decision');
+    expect(d('ask_human')).toContain('the question goes to the user; end your turn after asking — you will be resumed with the answer');
+    for (const n of ['node_add', 'node_rerun']) {
+      expect(d(n)).toContain("may need the user's approval; if so, end your turn — you will be woken with the decision");
+    }
+    expect(d('ask_human')).not.toContain('comes back as the tool result');
   });
 });

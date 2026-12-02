@@ -41,7 +41,13 @@ export function createCliExecutor(deps: {
           noSubagents: input.noSubagents,
         };
         if (node.model) req.model = node.model;
-        if (input.mcp) req.mcp = input.mcp;
+        if (input.mcp) {
+          req.mcp = input.mcp;
+          // R9: a tool call may wait for a person for as long as the turn may last; never cut it off earlier.
+          req.toolTimeoutMs = input.timeoutMs;
+          // R1: Claude's permission prompts go to the human channel through the kernel's own MCP tool.
+          if (node.vendor === 'claude') req.permissionTool = `mcp__${input.mcp.name}__permission`;
+        }
         if (input.resume) {
           if (node.sessionId) req.resumeSessionId = node.sessionId;
           else emit(node.id, { kind: 'notice', level: 'warning', message: 'resume requested but the node has no session id; starting a fresh session' });

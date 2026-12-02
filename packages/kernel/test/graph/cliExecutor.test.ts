@@ -89,7 +89,7 @@ test('resume uses the stored session id; model, autonomy, mcp, allowCommands, no
   expect(out.finalText).toBeDefined();
   expect(adapter.reqs).toEqual([{
     prompt: 'hello', resumeSessionId: 'stored-session', model: 'm-1', autonomy: 'full', mcp,
-    allowCommands: ['npm test'], noSubagents: true,
+    allowCommands: ['npm test'], noSubagents: true, toolTimeoutMs: 20000,
   }]);
   const text = listEvents(db, node.id).map((e) => e.event).find((e) => e.kind === 'assistant_text');
   expect(fs.realpathSync(text!.kind === 'assistant_text' ? text!.text : '')).toBe(fs.realpathSync(node.cwd));
@@ -121,4 +121,22 @@ test('an adapter that throws also resolves with ok false', async () => {
   const node = await mkNode();
   const out = await createCliExecutor({ db, adapterFor: () => { throw new Error('no adapter'); } }).run(input(node));
   expect(out).toMatchObject({ ok: false, error: 'no adapter' });
+});
+
+test('every node turn with an endpoint gets the turn timeout as tool timeout; only Claude turns get the permission tool', async () => {
+  const mcp = { name: 'trellis', url: 'http://127.0.0.1:1/mcp' };
+  const lines = writeLines(path.dirname(repoDir), 'ok3.jsonl', [{ type: 'done', ok: true, session: 's' }]);
+  const seen: Record<string, TurnRequest> = {};
+  const base = await mkNode();
+  const run = async (vendor: 'claude' | 'codex', withMcp: boolean): Promise<TurnRequest> => {
+    const node = { ...base, vendor };
+    const adapter = recording(makeFakeAdapter({ FAKE_LINES: lines }));
+    await createCliExecutor({ db, adapterFor: () => adapter }).run(input(node, { timeoutMs: 123_000, ...(withMcp ? { mcp } : {}) }));
+    return (seen[`${vendor}${withMcp}`] = adapter.reqs[0]!);
+  };
+  expect(await run('claude', true)).toMatchObject({ permissionTool: 'mcp__trellis__permission', toolTimeoutMs: 123_000 });
+  expect(await run('codex', true)).toMatchObject({ toolTimeoutMs: 123_000 });
+  expect(seen.codextrue).not.toHaveProperty('permissionTool');
+  expect(await run('claude', false)).not.toHaveProperty('permissionTool');
+  expect(seen.claudefalse).not.toHaveProperty('toolTimeoutMs');
 });
