@@ -1,0 +1,63 @@
+import type { NodeStatus } from '../core/types.js';
+
+export interface GraphLimits {
+  maxDepth: number; maxFanout: number; maxTotalNodes: number; autoMaxFanout: number; autoMaxTotal: number;
+  maxParallel: number; gateFixMax: number; stallThreshold: number; maxReplans: number; maxMasterRounds: number;
+  planNudges: number; finishNudges: number; checkTimeoutMs: number; barrier: boolean;
+}
+
+export const DEFAULT_LIMITS: GraphLimits = {
+  maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, autoMaxFanout: 4, autoMaxTotal: 8, maxParallel: 2,
+  gateFixMax: 2, stallThreshold: 3, maxReplans: 2, maxMasterRounds: 30, planNudges: 2, finishNudges: 2,
+  checkTimeoutMs: 600_000, barrier: true,
+};
+
+export interface SchedNode {
+  id: string; parentId: string | null; status: NodeStatus; dependsOn: string[]; superseded: boolean;
+}
+
+const ACTIVE: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['running', 'verifying', 'waiting_input', 'paused']);
+
+const isActive = (x: SchedNode): boolean => !x.superseded && ACTIVE.has(x.status);
+
+/** Queued, not superseded, every dependency present and done (cap not considered). */
+function startable(nodes: SchedNode[], within: SchedNode[]): SchedNode[] {
+  const done = new Set(nodes.filter((x) => x.status === 'done').map((x) => x.id));
+  return within.filter((x) => !x.superseded && x.status === 'queued' && x.dependsOn.every((d) => done.has(d)));
+}
+
+/** Ids of queued nodes that may start now, in array order, filling the free parallel slots. */
+export function readyToStart(nodes: SchedNode[], maxParallel: number): string[] {
+  const busy = nodes.filter((x) => x.parentId !== null && isActive(x)).length;
+  const free = Math.max(0, maxParallel - busy);
+  return startable(nodes, nodes).slice(0, free).map((x) => x.id);
+}
+
+export function wakeReason(
+  parentId: string, nodes: SchedNode[], pendingReports: number, barrier: boolean,
+): 'reports' | 'idle' | null {
+  const children = nodes.filter((x) => x.parentId === parentId);
+  const quiet = !children.some(isActive) && startable(nodes, children).length === 0;
+  if (pendingReports > 0) return !barrier || quiet ? 'reports' : null;
+  return quiet ? 'idle' : null;
+}
+
+export interface StallState { count: number; replans: number }
+
+export function nextStall(
+  s: StallState, round: { childrenFinishedDone: number; mergedCommits: number; agentLooping: boolean },
+): StallState {
+  const progressed = (round.childrenFinishedDone > 0 || round.mergedCommits > 0) && !round.agentLooping;
+  return { ...s, count: progressed ? 0 : s.count + 1 };
+}
+
+export const isStalled = (s: StallState, threshold: number): boolean => s.count >= threshold;
+
+export const afterReplan = (s: StallState): StallState => ({ count: 0, replans: s.replans + 1 });
+
+export function needsApproval(
+  add: { readOnly: boolean }, ctx: { fanoutAfter: number; totalAfter: number; limits: GraphLimits },
+): boolean {
+  if (add.readOnly) return false;
+  return ctx.fanoutAfter > ctx.limits.autoMaxFanout || ctx.totalAfter > ctx.limits.autoMaxTotal;
+}
