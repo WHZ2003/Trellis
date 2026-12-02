@@ -59,21 +59,34 @@ function CancelTask(props: { api: Pick<Api, 'cancelTask'>; taskId: string }) {
   );
 }
 
+/** A task stored as running that this service does not run: its service is gone, or another Trellis runs it (F4). */
+export const isInterrupted = (s: TaskSnapshot): boolean => s.task.status === 'running' && !s.live;
+
 /**
  * The bar of a task page: title, status, progress (from the nodes), shared memory (not built yet: always a dash),
- * spent over estimated cost, and the cancel control while the task runs. `children` are further buttons.
+ * spent over estimated cost, and the cancel control while the task runs here. The outcome is spelled out: why a task
+ * failed or was canceled, and a done task that was not merged into its branch. `children` are further buttons.
  */
 export function TaskTopBar(props: { snapshot: TaskSnapshot; api: Pick<Api, 'cancelTask'>; onBack: () => void; children?: ReactNode }) {
   const { snapshot, api } = props;
   const { task } = snapshot;
   const progress = countProgress(snapshot.nodes);
+  const interrupted = isInterrupted(snapshot);
+  const ended = task.status === 'failed' || task.status === 'canceled';
   return (
     <TopBar title={task.title} onBack={props.onBack}>
-      <span className={`badge badge-${task.status}`}>{S.status[task.status]}</span>
+      {interrupted
+        ? <span className="badge badge-interrupted" title={S.taskBar.interruptedHint}>{S.status.interrupted}</span>
+        : <span className={`badge badge-${task.status}`}>{S.status[task.status]}</span>}
       <span className="muted">{S.taskBar.progress(progress.done, progress.total)}</span>
       <span className="muted">{S.taskBar.memory}</span>
       <span className="muted">{S.taskBar.cost(task.costUsd, snapshot.estimateUsd)}</span>
-      {task.status === 'running' && <CancelTask api={api} taskId={task.id} />}
+      {interrupted && <span className="notice notice-warn topbar-notice">{S.taskBar.interruptedHint}</span>}
+      {ended && task.error !== null && <span className="notice notice-error topbar-notice">{S.taskBar.error(task.error)}</span>}
+      {task.status === 'done' && task.mergedToTarget === false && (
+        <span className="notice notice-warn topbar-notice" role="status">{S.taskBar.notMerged(task.targetBranch)}{S.taskBar.notMergedHint}</span>
+      )}
+      {task.status === 'running' && !interrupted && <CancelTask api={api} taskId={task.id} />}
       {props.children}
     </TopBar>
   );

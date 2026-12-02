@@ -21,13 +21,15 @@ const btn = (name: string) => screen.queryByRole('button', { name }) as HTMLButt
 
 test('availability follows the kernel rules per status', () => {
   const a = (status: NodeStatus, over: Partial<NodeView> = {}) => actionAvailability(node({ status, ...over }), true);
-  for (const s of ['running', 'verifying', 'waiting_input'] as const) expect(a(s).pause).toBe(true);
-  for (const s of ['paused', 'done', 'failed', 'queued', 'pending'] as const) expect(a(s).pause).toBe(false);
+  for (const s of ['running', 'verifying'] as const) expect(a(s).pause).toBe(true);
+  // F10: a child waiting for an answer is not running; the kernel refuses to pause it.
+  for (const s of ['paused', 'done', 'failed', 'queued', 'pending', 'waiting_input'] as const) expect(a(s).pause).toBe(false);
   expect(a('paused').resume).toBe(true);
   expect(a('running').resume).toBe(false);
   expect(a('done').message).toBe(true);
   expect(a('canceled').message).toBe(false);
-  for (const s of ['failed', 'done', 'paused'] as const) expect(a(s).rerun).toBe(true);
+  // F3: a canceled (reverted) child can be brought back by a rerun.
+  for (const s of ['failed', 'done', 'paused', 'canceled'] as const) expect(a(s).rerun).toBe(true);
   expect(a('running').rerun).toBe(false);
   for (const s of ['running', 'paused', 'failed', 'verifying'] as const) expect(a(s).revert).toBe(true);
   expect(a('done').revert).toBe(false);
@@ -62,7 +64,45 @@ test('revert is disabled for a done child with the hint, enabled for a failed on
   expect(btn(S.actions.revert)!.disabled).toBe(false);
   expect(screen.queryByText(S.actions.revertDoneHint)).toBeNull();
   fireEvent.click(btn(S.actions.revert)!);
+  fireEvent.click(btn(S.actions.revertConfirm)!);
   expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'revert' });
+});
+
+test('F3: revert asks first in the page, can be backed out of, and reverts only on the explicit confirm', async () => {
+  const confirm = vi.spyOn(window, 'confirm');
+  const nodeAction = mount(node({ status: 'running' }));
+  fireEvent.click(btn(S.actions.revert)!);
+  expect(nodeAction).not.toHaveBeenCalled();
+  expect(screen.getByText(S.actions.revertAsk)).toBeTruthy();
+  fireEvent.click(btn(S.actions.revertBack)!);
+  expect(screen.queryByText(S.actions.revertAsk)).toBeNull();
+  expect(nodeAction).not.toHaveBeenCalled();
+
+  fireEvent.click(btn(S.actions.revert)!);
+  fireEvent.click(btn(S.actions.revertConfirm)!);
+  expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'revert' });
+  expect((await screen.findByRole('status')).textContent).toContain('已处理');
+  expect(screen.queryByText(S.actions.revertAsk)).toBeNull();
+  expect(confirm).not.toHaveBeenCalled();
+  confirm.mockRestore();
+});
+
+test('F3: a canceled (reverted) child offers rerun but no message, pause or revert', () => {
+  const nodeAction = mount(node({ status: 'canceled' }));
+  expect(btn(S.actions.rerunInstructions)!.disabled).toBe(false);
+  expect(btn(S.actions.rerunModel)!.disabled).toBe(false);
+  expect(btn(S.actions.pause)!.disabled).toBe(true);
+  expect(btn(S.actions.revert)!.disabled).toBe(true);
+  expect((screen.getByRole('textbox', { name: S.actions.message }) as HTMLTextAreaElement).disabled).toBe(true);
+  fireEvent.click(btn(S.actions.rerunInstructions)!);
+  fireEvent.click(btn(S.actions.submit)!);
+  expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: {} });
+});
+
+test('F10: pause is disabled for a child waiting for an answer, as the kernel refuses it', () => {
+  mount(node({ status: 'waiting_input' }));
+  expect(btn(S.actions.pause)!.disabled).toBe(true);
+  expect(btn(S.actions.resume)).toBeNull();
 });
 
 test('the master offers only a message box', () => {

@@ -67,7 +67,7 @@ const blankRow = (uid: number): Row => ({
  * (start with the edited plan, send the master written feedback, or ask for a whole new plan). Give it a `key` of the
  * request id: a plan that comes back with validation errors is a new request and starts from its own plan.
  */
-export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanRequestView }) {
+export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanRequestView; disabled?: boolean }) {
   const { api, request } = props;
   const detail = useMemo(() => parsePlanDetail(request.detail), [request.detail]);
   const nextUid = useRef(0);
@@ -80,7 +80,7 @@ export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanReq
   });
   const [feedback, setFeedback] = useState('');
   const { state, submit } = useRespond(api, request.id);
-  const off = locked(state);
+  const off = locked(state) || props.disabled === true; // disabled: this service does not run the task
   const update = (uid: number, patch: Partial<Row>): void => setRows((rs) => rs.map((r) => (r.uid === uid ? { ...r, ...patch } : r)));
   const { byKey, general } = useMemo(
     () => splitErrors(detail?.errors ?? [], new Set(rows.map((r) => r.origKey).filter((k): k is string => k !== null))),

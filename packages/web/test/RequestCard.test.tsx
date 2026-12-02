@@ -88,3 +88,16 @@ test('a double click sends only one reply', async () => {
   await waitFor(() => expect(btn(S.requests.approve)!.disabled).toBe(true));
   expect(respond).toHaveBeenCalledTimes(1);
 });
+
+test('F4a: a card of a task this service does not run cannot be answered', () => {
+  const respond = vi.fn(async () => ({ ok: true }));
+  render(<RequestCard api={{ respond } as never} request={req({})} disabled />);
+  expect((screen.getByLabelText(S.requests.answerLabel) as HTMLTextAreaElement).disabled).toBe(true);
+  expect(btn(S.requests.answer)!.disabled).toBe(true);
+  cleanup();
+  render(<RequestCard api={{ respond } as never} request={approvalReq()} disabled />);
+  expect(btn(S.requests.approve)!.disabled).toBe(true);
+  expect(btn(S.requests.reject)!.disabled).toBe(true);
+  fireEvent.click(btn(S.requests.approve)!);
+  expect(respond).not.toHaveBeenCalled();
+});

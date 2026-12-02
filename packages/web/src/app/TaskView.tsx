@@ -116,6 +116,8 @@ export function TaskView(props: {
 
   // Asks of the kernel itself (final merge, replan): no node to show them under, so they stay visible whatever is selected.
   const taskRequests = task.requests.filter((r) => r.nodeId === null && r.kind !== 'plan_review');
+  // Only the service that runs the task can take an answer (F4): elsewhere the requests are shown but locked.
+  const locked = !task.live;
   return (
     <div className="task-view">
       <TaskTopBar snapshot={task} api={api} onBack={props.onBack}>
@@ -127,11 +129,11 @@ export function TaskView(props: {
       </TaskTopBar>
       {(planRequest || taskRequests.length > 0) && (
         <div className="task-requests">
-          {planRequest && <PlanReview key={planRequest.id} api={api} request={planRequest} />}
+          {planRequest && <PlanReview key={planRequest.id} api={api} request={planRequest} disabled={locked} />}
           {taskRequests.length > 0 && (
             <section role="region" aria-label={S.requests.taskLevel} className="request-list">
               <h2 className="plan-title">{S.requests.taskLevel}</h2>
-              {taskRequests.map((r) => <RequestCard key={r.id} api={api} request={r} />)}
+              {taskRequests.map((r) => <RequestCard key={r.id} api={api} request={r} disabled={locked} />)}
             </section>
           )}
         </div>

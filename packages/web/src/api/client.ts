@@ -20,6 +20,25 @@ export type NodeActionBody =
 export type Api = ReturnType<typeof createApi>;
 
 /**
+ * `api` with every call watched for a 401: the service no longer knows this page's session (it was restarted with a
+ * new token), so `onUnauthorized` runs; the call still fails as before.
+ */
+export function watchUnauthorized<T extends object>(api: T, onUnauthorized: () => void): T {
+  const watched: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(api)) {
+    watched[name] = typeof value !== 'function' ? value : async (...args: unknown[]): Promise<unknown> => {
+      try {
+        return await (value as (...a: unknown[]) => Promise<unknown>)(...args);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) onUnauthorized();
+        throw e;
+      }
+    };
+  }
+  return watched as T;
+}
+
+/**
  * One method per route. The page authenticates by the session cookie the start link set, so no call carries a
  * token; same-origin fetches send the cookie by themselves.
  */

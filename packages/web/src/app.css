@@ -8,6 +8,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
 
 .banner { position: sticky; top: 0; z-index: 10; padding: 6px 16px; text-align: center; background: var(--banner-bg); color: var(--banner-text); font-weight: 600; }
+.banner-error { background: var(--danger-bg); color: var(--danger); }
 
 .app { display: flex; flex-direction: column; min-height: 100%; }
 .page { width: 100%; max-width: 860px; margin: 0 auto; padding: 16px 24px 48px; }
@@ -35,6 +36,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .badge-done { color: var(--ok); border-color: var(--ok); }
 .badge-failed { color: var(--danger); border-color: var(--danger); }
 .badge-canceled { color: var(--text-muted); }
+.badge-interrupted { color: var(--warn); border-color: var(--warn); }
+.topbar-notice { padding: 2px 8px; font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
 
 .form { display: grid; gap: 14px; padding: 20px; }
 .field { display: grid; gap: 4px; border: 0; margin: 0; padding: 0; min-width: 0; }

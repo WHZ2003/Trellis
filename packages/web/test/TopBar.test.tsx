@@ -12,11 +12,12 @@ const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, costUsd: null, durationMs: null,
   hasOpenRequest: false, ...over,
 });
-const snapshot = (over: { status?: TaskSnapshot['task']['status']; nodes?: NodeView[]; costUsd?: number | null; estimateUsd?: number | null } = {}): TaskSnapshot => ({
+const snapshot = (over: { status?: TaskSnapshot['task']['status']; nodes?: NodeView[]; costUsd?: number | null; estimateUsd?: number | null;
+  error?: string | null; mergedToTarget?: boolean | null; live?: boolean } = {}): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status: over.status ?? 'running', createdAt: '', finishedAt: null, costUsd: over.costUsd === undefined ? 1.5 : over.costUsd,
-    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
+    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: 'main', error: over.error ?? null, mergedToTarget: over.mergedToTarget ?? null },
   nodes: over.nodes ?? [], edges: [], requests: [], estimateUsd: over.estimateUsd === undefined ? 4 : over.estimateUsd,
-  live: (over.status ?? 'running') === 'running',
+  live: over.live ?? (over.status ?? 'running') === 'running',
 });
 
 test('progress counts done over total, without the master and without superseded versions', () => {
@@ -79,4 +80,27 @@ test('the cancel button is only there while the task is running', () => {
     expect(screen.queryByRole('button', { name: S.taskBar.cancel })).toBeNull();
     cleanup();
   }
+});
+
+test('F2: a failed or canceled task shows why; a done task that was not merged says so, naming the target branch', () => {
+  render(<TaskTopBar snapshot={snapshot({ status: 'failed', error: 'master turn failed: boom' })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
+  expect(screen.getByText(S.taskBar.error('master turn failed: boom'))).toBeTruthy();
+  cleanup();
+  render(<TaskTopBar snapshot={snapshot({ status: 'canceled', error: 'task timed out' })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
+  expect(screen.getByText(S.taskBar.error('task timed out'))).toBeTruthy();
+  cleanup();
+  render(<TaskTopBar snapshot={snapshot({ status: 'done', mergedToTarget: false })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
+  expect(screen.getByRole('status').textContent).toContain(S.taskBar.notMerged('main'));
+  cleanup();
+  render(<TaskTopBar snapshot={snapshot({ status: 'done', mergedToTarget: true })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
+  expect(screen.queryByText(S.taskBar.notMerged('main'), { exact: false })).toBeNull();
+  expect(screen.queryByText(/原因/)).toBeNull();
+});
+
+test('F4a: a task stored as running that this service does not run shows as interrupted, with no cancel', () => {
+  render(<TaskTopBar snapshot={snapshot({ status: 'running', live: false })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
+  expect(screen.getByText(S.status.interrupted)).toBeTruthy();
+  expect(screen.queryByText(S.status.running)).toBeNull();
+  expect(screen.getByText(S.taskBar.interruptedHint)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: S.taskBar.cancel })).toBeNull();
 });

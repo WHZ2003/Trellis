@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChangeBusProvider, createChangeBus } from '../api/changeBus';
-import { createApi, type Api } from '../api/client';
+import { createApi, watchUnauthorized, type Api } from '../api/client';
 import { useChanges } from '../api/useChanges';
 import { NodePanel } from '../panel/NodePanel';
 import { RequestCard } from '../requests/RequestCard';
@@ -24,9 +24,12 @@ export function parseHash(hash: string): Route {
 const go = (hash: string): void => { window.location.hash = hash; };
 
 export function App(props: { api?: Api }) {
-  const api = useMemo(() => props.api ?? createApi(), [props.api]);
+  // A 401 means the service was restarted (new token, usually a new port): reconnecting cannot help (F8).
+  const [unauthorized, setUnauthorized] = useState(false);
+  const api = useMemo(() => watchUnauthorized(props.api ?? createApi(), () => setUnauthorized(true)), [props.api]);
   const bus = useMemo(createChangeBus, []);
   const { status } = useChanges((m) => bus.emit(m));
+  const lost = unauthorized || status === 'lost';
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
   useEffect(() => {
     const onHash = (): void => setRoute(parseHash(window.location.hash));
@@ -36,7 +39,9 @@ export function App(props: { api?: Api }) {
 
   return (
     <ChangeBusProvider bus={bus}>
-      {status === 'reconnecting' && <div className="banner" role="status">{S.disconnected}</div>}
+      {lost
+        ? <div className="banner banner-error" role="alert">{S.sessionLost}</div>
+        : status === 'reconnecting' && <div className="banner" role="status">{S.disconnected}</div>}
       <div className="app">
         {route.page === 'task' ? (
           <TaskView api={api} taskId={route.id} onBack={() => go('#/')}
@@ -44,7 +49,7 @@ export function App(props: { api?: Api }) {
               <NodePanel api={api} snapshot={snapshot} selectedId={selectedId} pin={pin}
                 renderRequest={(r) => (r.kind === 'plan_review'
                   ? <p className="muted">{S.requests.planReviewElsewhere}</p> // the plan has its own full-width editor in the task view
-                  : <RequestCard api={api} request={r} />)} />
+                  : <RequestCard api={api} request={r} disabled={!snapshot.live} />)} />
             )} />
         ) : (
           <>

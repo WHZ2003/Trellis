@@ -94,7 +94,7 @@ export function NodePanel(props: {
   return (
     <div className="node-panel">
       {node
-        ? <NodeColumn key={node.id} api={api} node={node} taskRunning={snapshot.task.status === 'running'}
+        ? <NodeColumn key={node.id} api={api} node={node} taskRunning={snapshot.task.status === 'running' && snapshot.live}
             requests={snapshot.requests.filter((r) => r.nodeId === node.id)} pin={pin} {...(renderRequest ? { renderRequest } : {})} />
         : <p className="muted placeholder node-column">{S.taskView.panelPlaceholder}</p>}
       {pinnedNode && (

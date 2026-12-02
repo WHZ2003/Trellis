@@ -15,8 +15,10 @@ export interface Draft { role: string; model: string }
 
 export interface Availability { pause: boolean; resume: boolean; message: boolean; rerun: boolean; revert: boolean }
 
-const PAUSABLE = new Set(['running', 'verifying', 'waiting_input']);
-const RERUNNABLE = new Set(['failed', 'done', 'paused']);
+// A child waiting for an answer is not running: the kernel refuses to pause it (F10).
+const PAUSABLE = new Set(['running', 'verifying']);
+// A canceled child (reverted by the user) can be brought back as a new version (F3).
+const RERUNNABLE = new Set(['failed', 'done', 'paused', 'canceled']);
 const REVERTABLE = new Set(['running', 'paused', 'failed', 'verifying']);
 
 /**
@@ -47,6 +49,8 @@ export function Actions(props: { api: Pick<Api, 'nodeAction'>; node: NodeView; t
   const [busy, setBusy] = useState(false);
   const [reply, setReply] = useState<Reply | null>(null);
   const [form, setForm] = useState<Form>(null);
+  /** Revert discards the node's work: it asks first, in the page (no window.confirm), like cancelling a task. */
+  const [askRevert, setAskRevert] = useState(false);
   const [message, setMessage] = useState('');
   const [brief, setBrief] = useState('');
   const [doneCommands, setDoneCommands] = useState('');
@@ -111,10 +115,20 @@ export function Actions(props: { api: Pick<Api, 'nodeAction'>; node: NodeView; t
           <button type="button" className="btn" aria-expanded={form === 'model'} disabled={busy || !can.rerun} onClick={() => toggle('model')}>
             {S.actions.rerunModel}
           </button>
-          <button type="button" className="btn btn-danger" disabled={busy || !can.revert} onClick={() => void run({ action: 'revert' })}>
-            {S.actions.revert}
-          </button>
+          {!askRevert && (
+            <button type="button" className="btn btn-danger" disabled={busy || !can.revert} onClick={() => setAskRevert(true)}>
+              {S.actions.revert}
+            </button>
+          )}
           {node.status === 'done' && <span className="muted">{S.actions.revertDoneHint}</span>}
+        </div>
+      )}
+      {!master && askRevert && (
+        <div className="action-row revert-ask">
+          <span>{S.actions.revertAsk}</span>
+          <button type="button" className="btn btn-danger" disabled={busy || !can.revert}
+            onClick={() => { setAskRevert(false); void run({ action: 'revert' }); }}>{S.actions.revertConfirm}</button>
+          <button type="button" className="btn" onClick={() => setAskRevert(false)}>{S.actions.revertBack}</button>
         </div>
       )}
 

@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ChangeMessage } from '@trellis/api';
-import { useChanges } from '../src/api/useChanges';
+import { MAX_BACKOFF_MS, MAX_RECONNECT_FAILURES, useChanges } from '../src/api/useChanges';
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -89,6 +89,28 @@ test('a failed first connect stays "connecting" and the first hello ever causes 
   expect(seen).toEqual([]);
   act(() => { last().drop(); });
   expect(result.current.status).toBe('reconnecting');
+});
+
+test('F8: after a drop, five failed reconnects in a row give up as "lost"; a hello in between starts the count again', () => {
+  const { result } = renderHook(() => useChanges(() => {}));
+  act(() => { last().open(); last().send({ type: 'hello', serverId: 'A' }); });
+  const failOnce = (): void => { act(() => { vi.advanceTimersByTime(MAX_BACKOFF_MS); }); act(() => { last().drop(); }); };
+  act(() => { last().drop(); });
+  for (let i = 0; i < MAX_RECONNECT_FAILURES - 1; i++) failOnce();
+  expect(result.current.status).toBe('reconnecting');
+  act(() => { vi.advanceTimersByTime(MAX_BACKOFF_MS); });
+  act(() => { last().open(); last().send({ type: 'hello', serverId: 'A' }); }); // back: the count starts again
+  expect(result.current.status).toBe('open');
+
+  act(() => { last().drop(); });
+  for (let i = 0; i < MAX_RECONNECT_FAILURES - 1; i++) failOnce();
+  expect(result.current.status).toBe('reconnecting');
+  failOnce();
+  expect(result.current.status).toBe('lost');
+  expect(result.current.connected).toBe(false);
+  const sockets = FakeSocket.all.length;
+  act(() => { vi.advanceTimersByTime(10 * MAX_BACKOFF_MS); });
+  expect(FakeSocket.all).toHaveLength(sockets);
 });
 
 test('useChanges backoff caps at 30 s', () => {

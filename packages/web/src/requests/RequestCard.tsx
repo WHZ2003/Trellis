@@ -17,13 +17,14 @@ export function RespondOutcome({ state }: { state: RespondState }) {
 
 /**
  * One open question or approval: the text of the ask and the controls to answer it. A request that is no longer open
- * is shown greyed out as expired, with nothing to press. Plan reviews have their own editor (PlanReview).
+ * is shown greyed out as expired, with nothing to press. Plan reviews have their own editor (PlanReview). `disabled`:
+ * this service does not run the request's task, so the controls are locked.
  */
-export function RequestCard(props: { api: Pick<Api, 'respond'>; request: HumanRequestView }) {
+export function RequestCard(props: { api: Pick<Api, 'respond'>; request: HumanRequestView; disabled?: boolean }) {
   const { api, request } = props;
   const { state, submit } = useRespond(api, request.id);
   const [answer, setAnswer] = useState('');
-  const off = locked(state);
+  const off = locked(state) || props.disabled === true;
 
   if (request.status !== 'open') {
     return <p className="request-card is-expired muted">{request.status === 'expired' ? S.requests.expired : S.requests.answered}</p>;

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import type { Api } from '../api/client';
 import { S } from '../strings';
-import { groupConversation, type ConversationItem, type PromptSource, type ToolResult } from './groupConversation';
+import { clip, groupConversation, type ConversationItem, type PromptSource, type ToolResult } from './groupConversation';
 import { useNodeEvents } from './useNodeEvents';
 
 const sourceLabel = (s: PromptSource): string => (s.kind === 'node' ? S.source.node(s.key) : S.source[s.kind]);
@@ -12,22 +12,50 @@ function inputText(input: unknown): string {
   try { return JSON.stringify(input, null, 2); } catch { return String(input); }
 }
 
-function ToolOutput({ result }: { result: ToolResult }) {
+/** A tool's input or output: the first OUTPUT_LIMIT characters, with the truncated note and a button for the rest. */
+function ToolText({ kind, text }: { kind: 'input' | 'output'; text: ToolResult }) {
   const [open, setOpen] = useState(false);
-  const shown = open ? result.full : result.preview;
+  const shown = open ? text.full : text.preview;
+  const cls = kind === 'input' ? 'tool-input' : text.isError ? 'tool-output is-error' : 'tool-output';
   return (
     <div className="tool-block">
-      <div className="tool-label">{S.conversation.output}{result.isError && <span className="tool-error"> · {S.conversation.toolError}</span>}</div>
-      <pre className={result.isError ? 'tool-output is-error' : 'tool-output'}>{shown}</pre>
-      {result.truncated && (
+      <div className="tool-label">{S.conversation[kind]}{text.isError && <span className="tool-error"> · {S.conversation.toolError}</span>}</div>
+      <pre className={cls}>{shown}</pre>
+      {text.truncated && (
         <div className="tool-more">
-          <span className="muted">{S.conversation.truncatedNote(result.preview.length, result.full.length)}</span>{' '}
+          <span className="muted">{S.conversation.truncatedNote(text.preview.length, text.full.length)}</span>{' '}
           <button type="button" className="btn btn-quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
             {open ? S.conversation.collapse : S.conversation.expand}
           </button>
         </div>
       )}
     </div>
+  );
+}
+
+/** What an open tool row shows; built only while it is open, so a multi-MB input costs nothing until then. */
+function ToolDetails({ item }: { item: Extract<ConversationItem, { type: 'tool' }> }) {
+  const input = useMemo(() => clip(inputText(item.input)), [item.input]);
+  return (
+    <>
+      {input.full !== '' && <ToolText kind="input" text={{ ...input, isError: false }} />}
+      {item.result !== null && <ToolText kind="output" text={item.result} />}
+      {item.children.length > 0 && <div className="conv-children">{item.children.map((c) => <Item key={c.seq} item={c} />)}</div>}
+    </>
+  );
+}
+
+function ToolItem({ item }: { item: Extract<ConversationItem, { type: 'tool' }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className={item.result?.isError ? 'conv-tool is-error' : 'conv-tool'} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        {item.name === null ? S.conversation.toolOrphan : S.conversation.tool(item.name)}
+        {item.name !== null && item.result === null && <span className="muted"> · {S.conversation.toolPending}</span>}
+        {item.result?.isError && <span className="tool-error"> · {S.conversation.toolError}</span>}
+      </summary>
+      {open && <ToolDetails item={item} />}
+    </details>
   );
 }
 
@@ -41,23 +69,7 @@ function Item({ item }: { item: ConversationItem }) {
         </div>
       );
     case 'text': return <div className="conv-text">{item.text}</div>;
-    case 'tool': {
-      const input = inputText(item.input);
-      return (
-        <details className={item.result?.isError ? 'conv-tool is-error' : 'conv-tool'}>
-          <summary>
-            {item.name === null ? S.conversation.toolOrphan : S.conversation.tool(item.name)}
-            {item.name !== null && item.result === null && <span className="muted"> · {S.conversation.toolPending}</span>}
-            {item.result?.isError && <span className="tool-error"> · {S.conversation.toolError}</span>}
-          </summary>
-          {input !== '' && (
-            <div className="tool-block"><div className="tool-label">{S.conversation.input}</div><pre className="tool-input">{input}</pre></div>
-          )}
-          {item.result !== null && <ToolOutput result={item.result} />}
-          {item.children.length > 0 && <div className="conv-children">{item.children.map((c) => <Item key={c.seq} item={c} />)}</div>}
-        </details>
-      );
-    }
+    case 'tool': return <ToolItem item={item} />;
     case 'system': {
       const e = item.event;
       let line = '';

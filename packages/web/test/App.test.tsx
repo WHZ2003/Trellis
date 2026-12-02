@@ -43,7 +43,7 @@ test('a node request is answered through a request card in the node panel (R2 sl
   const snapshot = {
     task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 2,
       repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
-    nodes: [node('m', null), node('a', 'm')], edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], estimateUsd: null,
+    nodes: [node('m', null), node('a', 'm')], edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], estimateUsd: null, live: true,
     requests: [{ id: 'q1', nodeId: 'a', kind: 'question', approvalKind: null, detail: { question: '用哪个库？' }, status: 'open', createdAt: '' }],
   };
   const posted: unknown[] = [];
@@ -59,4 +59,33 @@ test('a node request is answered through a request card in the node panel (R2 sl
   fireEvent.change(await screen.findByLabelText(S.requests.answerLabel), { target: { value: 'SQLite' } });
   fireEvent.click(screen.getByRole('button', { name: S.requests.answer }));
   await waitFor(() => expect(posted).toEqual([['/api/requests/q1', JSON.stringify({ answer: 'SQLite' })]]));
+});
+
+test('F8: a 401 from the service (it was restarted: new token) asks for the new link instead of reconnecting forever', async () => {
+  const api = createApi(async () => new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 }));
+  render(<App api={api} />);
+  expect(await screen.findByText(S.sessionLost)).toBeTruthy();
+  expect(S.sessionLost).toContain('请打开 trellis 新打印的链接');
+  expect(screen.queryByText(S.disconnected)).toBeNull();
+});
+
+test('F8: after repeated failed reconnects the banner asks for the new link', async () => {
+  vi.useFakeTimers();
+  try {
+    const api = createApi(async () => new Response('[]', { status: 200 }));
+    render(<App api={api} />);
+    const first = FakeSocket.all[0] as FakeSocket;
+    act(() => { first.onopen?.(); first.onmessage?.({ data: JSON.stringify({ type: 'hello', serverId: 'A' }) }); });
+    act(() => { first.onclose?.(); });
+    expect(screen.getByText(S.disconnected)).toBeTruthy();
+    for (let i = 0; i < 5; i++) {
+      act(() => { vi.advanceTimersByTime(30_000); });
+      act(() => { (FakeSocket.all.at(-1) as FakeSocket).onclose?.(); });
+    }
+    expect(screen.getByText(S.sessionLost)).toBeTruthy();
+    expect(screen.queryByText(S.disconnected)).toBeNull();
+    const sockets = FakeSocket.all.length;
+    act(() => { vi.advanceTimersByTime(120_000); });
+    expect(FakeSocket.all).toHaveLength(sockets); // it stopped trying
+  } finally { vi.useRealTimers(); }
 });

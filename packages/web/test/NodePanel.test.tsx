@@ -113,6 +113,13 @@ test('actions are disabled when the task is not running', () => {
   expect((screen.getByRole('button', { name: S.actions.rerunInstructions }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+test('F4a: actions are disabled for a task stored as running that this service does not run', () => {
+  render(<NodePanel api={api()} snapshot={snapshot([master, node({ status: 'failed' })], { live: false })} selectedId="n1" pin={noPin} />);
+  expect((screen.getByRole('button', { name: S.actions.rerunInstructions }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: S.actions.revert }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(S.actions.notRunning)).toBeTruthy();
+});
+
 test('pin: the button pins the current node; a pinned other node shows a second conversation with an unpin button', async () => {
   const a = api();
   const onPin = vi.fn<(id: string) => void>();

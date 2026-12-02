@@ -1,6 +1,6 @@
 import type { AgentEvent, StoredEvent } from '@trellis/api';
 
-/** A tool output longer than this shows only its start until the user expands it. */
+/** A tool input or output longer than this shows only its start until the user expands it. */
 export const OUTPUT_LIMIT = 4000;
 
 /** Who wrote a prompt; the kernel tags the start of every prompt text with `[from: ...]`. */
@@ -28,9 +28,12 @@ export function parsePrompt(raw: string): { source: PromptSource | null; text: s
   return { source: { kind: m[1] as 'user' | 'parent' | 'kernel' }, text };
 }
 
-const toResult = (isError: boolean, output: string): ToolResult => ({
-  isError, full: output, preview: output.length > OUTPUT_LIMIT ? output.slice(0, OUTPUT_LIMIT) : output, truncated: output.length > OUTPUT_LIMIT,
+/** A text cut to OUTPUT_LIMIT characters for display, with the full text kept for the expand button. */
+export const clip = (text: string): { preview: string; full: string; truncated: boolean } => ({
+  full: text, preview: text.length > OUTPUT_LIMIT ? text.slice(0, OUTPUT_LIMIT) : text, truncated: text.length > OUTPUT_LIMIT,
 });
+
+const toResult = (isError: boolean, output: string): ToolResult => ({ isError, ...clip(output) });
 
 /**
  * Turns the stored events of a node into what the conversation shows: prompts with their source, assistant text, one

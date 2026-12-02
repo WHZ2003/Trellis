@@ -1,5 +1,7 @@
-import { useCallback, useMemo } from 'react';
-import { Background, Controls, MarkerType, ReactFlow, ReactFlowProvider, Handle, Position, type Edge, type Node, type NodeProps } from '@xyflow/react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+  Background, Controls, MarkerType, ReactFlow, ReactFlowProvider, Handle, Position, useReactFlow, type Edge, type Node, type NodeProps,
+} from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type { NodeView } from '@trellis/api';
 import { S } from '../strings';
@@ -43,8 +45,33 @@ const ARIA_LABELS = {
 };
 const NO_COLLAPSED: ReadonlySet<string> = new Set();
 const noop = (): void => {};
+/**
+ * React Flow turns pointer events off on nodes that are neither selectable nor draggable, so a real mouse click would
+ * fall through to the pane. Our cards take their own clicks (select, collapse), so they keep them; `node.style` is
+ * applied after React Flow's own style.
+ */
+const CARD_STYLE = { pointerEvents: 'all' } as const;
 
-/** The task graph: layered layout of the nodes with vendor-coloured cards. Fits the view once; later refreshes keep pan and zoom. */
+/**
+ * Fits the view again when the set of nodes on screen changes (a plan's pending cards appear, nodes are added or
+ * collapsed away), but not on a refresh that keeps the same nodes: the user's pan and zoom stay. The first fit is
+ * React Flow's own (`fitView` on mount).
+ */
+function RefitOnNewNodes({ idsKey }: { idsKey: string }) {
+  const { fitView } = useReactFlow();
+  const shown = useRef(idsKey);
+  useEffect(() => {
+    if (shown.current === idsKey) return;
+    shown.current = idsKey;
+    void fitView();
+  }, [idsKey, fitView]);
+  return null;
+}
+
+/**
+ * The task graph: layered layout of the nodes with vendor-coloured cards. Fits the view on mount and whenever nodes
+ * appear or disappear; refreshes that keep the same nodes keep pan and zoom.
+ */
 export function GraphPane(props: GraphPaneProps) {
   const { selectedId, collapsed = NO_COLLAPSED, onToggleCollapse = noop } = props;
   // Pending cards are drawn from a plan that does not exist yet: there is nothing behind them to select.
@@ -58,7 +85,7 @@ export function GraphPane(props: GraphPaneProps) {
     const byId = new Map(all.map((n) => [n.id, n]));
     const parents = new Set(all.filter((n) => !n.superseded).map((n) => n.parentId));
     const flowNodes: CardNode[] = laid.nodes.map((p) => ({
-      id: p.id, type: 'card', position: { x: p.x, y: p.y }, width: NODE_WIDTH, height: NODE_HEIGHT, draggable: false,
+      id: p.id, type: 'card', position: { x: p.x, y: p.y }, width: NODE_WIDTH, height: NODE_HEIGHT, draggable: false, style: CARD_STYLE,
       data: {
         node: byId.get(p.id)!, hasChildren: parents.has(p.id), collapsed: collapsed.has(p.id), selected: p.id === selectedId,
         onSelect, onToggle: onToggleCollapse,
@@ -71,6 +98,8 @@ export function GraphPane(props: GraphPaneProps) {
     return { nodes: flowNodes, edges: flowEdges };
   }, [props.nodes, props.edges, props.pendingNodes, props.pendingEdges, collapsed, selectedId, onSelect, onToggleCollapse]);
 
+  // Node ids never contain a newline (UUIDs, `plan:<key>`), so this join is unambiguous.
+  const idsKey = useMemo(() => nodes.map((n) => n.id).sort().join('\n'), [nodes]);
   if (nodes.length === 0) return <p className="muted placeholder">{S.taskView.graphPlaceholder}</p>;
   return (
     <div className="graph-flow" role="region" aria-label={S.node.graphLabel}>
@@ -80,6 +109,7 @@ export function GraphPane(props: GraphPaneProps) {
           ariaLabelConfig={ARIA_LABELS} proOptions={{ hideAttribution: true }}>
           <Background />
           <Controls showInteractive={false} />
+          <RefitOnNewNodes idsKey={idsKey} />
         </ReactFlow>
       </ReactFlowProvider>
     </div>

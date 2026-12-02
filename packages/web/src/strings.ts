@@ -2,11 +2,12 @@
 export const S = {
   appName: 'Trellis',
   disconnected: '已断开，正在重连…',
+  sessionLost: '与 Trellis 服务的连接已失效（服务可能已重启）。请打开 trellis 新打印的链接。',
   loading: '加载中…',
   loadFailed: '加载失败',
   retry: '重试',
   vendor: { claude: 'Claude', codex: 'Codex' },
-  status: { running: '运行中', done: '已完成', failed: '失败', canceled: '已取消' },
+  status: { running: '运行中', done: '已完成', failed: '失败', canceled: '已取消', interrupted: '已中断' },
   topBar: { back: '返回任务列表', newTask: '新建任务', repo: '仓库' },
   taskList: {
     title: '任务',
@@ -100,6 +101,8 @@ export const S = {
     message: '发消息', messagePlaceholder: '输入要发给这个节点的话', send: '发送',
     rerunInstructions: '改指令重跑', rerunModel: '换模型重跑',
     revert: '撤销本分支', revertDoneHint: '已合并，只能重跑',
+    revertAsk: '撤销会丢弃这个节点的全部改动，并删除它的工作区和分支。确定吗？',
+    revertConfirm: '确认撤销', revertBack: '不撤销',
     notRunning: '任务没有在运行，无法操作。',
     brief: '简报', doneCommands: '完成标准（每行一条命令）', keepHint: '留空表示不修改',
     vendor: '厂商', model: '模型', submit: '提交', cancel: '取消',
@@ -119,6 +122,10 @@ export const S = {
     cancelling: '正在取消…',
     cancelFailed: (msg: string): string => `取消失败：${msg}`,
     metrics: '指标',
+    error: (msg: string): string => `原因：${msg}`,
+    notMerged: (branch: string | null): string => `未合并到 ${branch ?? '目标分支'}`,
+    notMergedHint: '：结果留在主控分支上，原因和合并命令见主控节点的对话。',
+    interruptedHint: '这个任务不是由当前服务运行的（服务已重启，或由另一个 trellis 运行），这里无法操作它。',
   },
   requests: {
     taskLevel: '需要你处理',

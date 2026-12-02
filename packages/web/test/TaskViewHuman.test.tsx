@@ -23,11 +23,11 @@ const finalMerge: HumanRequestView = { id: 'fm', nodeId: null, kind: 'approval',
   status: 'open', createdAt: '' };
 const nodeAsk: HumanRequestView = { id: 'q', nodeId: 'a', kind: 'question', approvalKind: null, detail: { question: '节点的问题' },
   status: 'open', createdAt: '' };
-const snap = (requests: HumanRequestView[], status: TaskSnapshot['task']['status'] = 'running'): TaskSnapshot => ({
+const snap = (requests: HumanRequestView[], status: TaskSnapshot['task']['status'] = 'running', live = status === 'running'): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status, createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 2,
     repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
   nodes: [node('m'), node('a', { parentId: 'm', depth: 1 })],
-  edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], requests, estimateUsd: 3, live: status === 'running',
+  edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], requests, estimateUsd: 3, live,
 });
 const mount = (s: TaskSnapshot, over: Record<string, unknown> = {}, panel?: Parameters<typeof TaskView>[0]['panel']) => {
   const api = { getTask: vi.fn(async () => s), respond: vi.fn(async () => ({ ok: true })), cancelTask: vi.fn(async () => ({ ok: true })),
@@ -88,4 +88,17 @@ test('a finished task has no cancel button', async () => {
   mount(snap([], 'done'));
   await screen.findByText('任务一');
   expect(screen.queryByRole('button', { name: S.taskBar.cancel })).toBeNull();
+});
+
+test('F4a: a task this service does not run shows as interrupted, and its requests cannot be answered here', async () => {
+  const api = mount(snap([planReview, finalMerge], 'running', false));
+  expect(await screen.findByText(S.status.interrupted)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: S.taskBar.cancel })).toBeNull();
+  const start = screen.getByRole('button', { name: S.plan.start }) as HTMLButtonElement;
+  const approve = screen.getByRole('button', { name: S.requests.approve }) as HTMLButtonElement;
+  expect(start.disabled).toBe(true);
+  expect(approve.disabled).toBe(true);
+  expect((screen.getByRole('button', { name: S.requests.reject }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(approve);
+  expect(api.respond).not.toHaveBeenCalled();
 });

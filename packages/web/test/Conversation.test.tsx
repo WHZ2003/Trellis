@@ -95,6 +95,12 @@ test('file changes, usage and notices are system rows; a failed turn too; sessio
 });
 
 const page = (events: StoredEvent[], nextAfter: number | null): EventsPage => ({ events, nextAfter });
+/** The element once it is on the page (opening a <details> renders its contents after the toggle event). */
+const appears = (root: HTMLElement, selector: string): Promise<HTMLElement> => waitFor(() => {
+  const el = root.querySelector(selector);
+  if (!el) throw new Error(`${selector} is not on the page yet`);
+  return el as HTMLElement;
+});
 const many = (from: number, to: number): StoredEvent[] => Array.from({ length: to - from + 1 }, (_, i) => text(from + i, `msg ${from + i}`));
 
 /** A fake API holding `total` events; pages like the service: `after` forward, `before` (or neither) backward from the tail. */
@@ -181,11 +187,34 @@ test('tool rows are collapsed until opened; long output shows the start and an e
   const summary = await screen.findByText(S.conversation.tool('Bash'));
   const details = summary.closest('details') as HTMLDetailsElement;
   expect(details.open).toBe(false);
-  details.open = true;
-  const out = container.querySelector('.tool-output') as HTMLElement;
+  fireEvent.click(summary);
+  const out = await appears(container, '.tool-output');
   expect(out.textContent).toHaveLength(OUTPUT_LIMIT);
   fireEvent.click(screen.getByRole('button', { name: S.conversation.expand }));
   expect((container.querySelector('.tool-output') as HTMLElement).textContent).toHaveLength(OUTPUT_LIMIT + 10);
+});
+
+test('F7: a huge tool input shows only its start with the truncated note, and nothing of a closed tool row is rendered', async () => {
+  const content = 'z'.repeat(OUTPUT_LIMIT * 50);
+  const api = { getEvents: async () => page([
+    ev(1, { kind: 'tool_call', id: 'c', name: 'Write', input: { file_path: 'big.txt', content } }),
+    ev(2, { kind: 'tool_result', toolCallId: 'c', isError: false, output: 'ok' }),
+  ], null) };
+  const { container } = render(<Conversation api={api} nodeId="n1" />);
+  const summary = await screen.findByText(S.conversation.tool('Write'));
+  expect(container.querySelector('.tool-input')).toBeNull();
+  expect(container.querySelector('.tool-output')).toBeNull();
+
+  fireEvent.click(summary);
+  const input = await appears(container, '.tool-input');
+  expect(input.textContent).toHaveLength(OUTPUT_LIMIT);
+  const full = JSON.stringify({ file_path: 'big.txt', content }, null, 2);
+  expect(screen.getByText(S.conversation.truncatedNote(OUTPUT_LIMIT, full.length))).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: S.conversation.expand }));
+  expect((container.querySelector('.tool-input') as HTMLElement).textContent).toHaveLength(full.length);
+
+  fireEvent.click(summary); // closed again: its contents leave the page
+  await waitFor(() => expect(container.querySelector('.tool-input')).toBeNull());
 });
 
 test('prompt rows show a labelled source badge and never the raw tag', async () => {
