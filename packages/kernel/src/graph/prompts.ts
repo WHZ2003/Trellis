@@ -79,7 +79,8 @@ export function renderWake(input: {
   const parts: string[] = ['Child nodes have finished. Their reports follow.'];
   if (input.note) parts.push('', input.note);
   for (const r of input.reports) {
-    const lines = [`### ${r.key}: ${r.title} [${r.status}]`, r.summary];
+    // The summary is the child's own text: tagged with the child, it cannot pose as the user or the kernel.
+    const lines = [`### ${r.key}: ${r.title} [${r.status}]`, tag({ node: r.key }, r.summary)];
     lines.push(r.changedFiles.length > 0 ? `Changed files:\n${r.changedFiles.map((f) => `- ${f}`).join('\n')}` : 'Changed files: none');
     if (r.skippedArtefacts?.length) lines.push(`The kernel did not commit these build artefacts: ${r.skippedArtefacts.join(', ')}`);
     if (r.gate && !r.gate.passed) lines.push(`Done check failed:\n${gateEvidence(r.gate)}`);

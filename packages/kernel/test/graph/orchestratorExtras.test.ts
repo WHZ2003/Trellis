@@ -449,7 +449,7 @@ test('node_rerun of a done node warns that its finished dependents may be stale'
     if (isPlanning(i.prompt)) {
       await tools.planSubmit(i.node.id, { nodes: [spec('a'), spec('b', { dependsOn: ['a'] })] });
       replies.push(await tools.nodeRerun(i.node.id, { key: 'a' })); // still queued
-    } else if (isWake(i.prompt) && !i.prompt.includes('### a: Title a [done]\nsecond')) {
+    } else if (isWake(i.prompt) && !i.prompt.includes('### a: Title a [done]\n[from: node a]\nsecond')) {
       replies.push(await tools.nodeRerun(i.node.id, { key: 'a', vendor: 'codex' })); // not a vendor of this run
       replies.push(await tools.nodeRerun(i.node.id, { key: 'nope' }));
       replies.push(await tools.nodeRerun(i.node.id, { key: 'a', note: 'Polish it.' }));
