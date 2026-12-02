@@ -149,3 +149,17 @@ test('without errors there is no error list', () => {
   mount();
   expect(screen.queryByRole('list', { name: S.plan.errorsTitle })).toBeNull();
 });
+
+test('clearing a key and typing it again keeps the dependencies on that row under the new key', async () => {
+  const respond = mount();
+  const key = cell(S.plan.col.key, 1);
+  fireEvent.change(key, { target: { value: '' } });
+  for (const v of ['b', 'ba', 'bac', 'back']) fireEvent.change(key, { target: { value: v } });
+  expect((screen.getByLabelText(S.plan.dependency(2, 'back')) as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByLabelText(S.plan.dependency(3, 'back')) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
+  expect(nodes[1]!.dependsOn).toEqual(['back']);
+  expect(nodes[2]!.dependsOn).toEqual(['back', 'ui']);
+});

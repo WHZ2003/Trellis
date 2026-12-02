@@ -12,24 +12,29 @@ const VENDORS: Vendor[] = ['claude', 'codex'];
 interface Row {
   uid: number; origKey: string | null;
   key: string; title: string; goal: string; deliverables: string; resources: string; boundaries: string;
-  doneCommands: string; dependsOn: string[]; readOnly: boolean; vendor: Vendor | ''; model: string; role: string;
+  doneCommands: string;
+  /** A number is the uid of another row (so a rename follows); a string is a key outside the plan, kept as it is. */
+  dependsOn: (number | string)[]; readOnly: boolean; vendor: Vendor | ''; model: string; role: string;
 }
 
-const toRow = (n: PlanNodeSpec, uid: number): Row => ({
+const toRow = (n: PlanNodeSpec, uid: number, uids: Map<string, number>): Row => ({
   uid, origKey: n.key, key: n.key, title: n.title, goal: n.goal, deliverables: n.deliverables, resources: n.resources ?? '',
-  boundaries: n.boundaries ?? '', doneCommands: (n.doneCommands ?? []).join('\n'), dependsOn: [...(n.dependsOn ?? [])],
+  boundaries: n.boundaries ?? '', doneCommands: (n.doneCommands ?? []).join('\n'), dependsOn: (n.dependsOn ?? []).map((k) => uids.get(k) ?? k),
   readOnly: n.readOnly === true, vendor: n.vendor ?? '', model: n.model ?? '', role: n.role ?? '',
 });
 
 /** The row back as a plan node: blank optional fields are left out, command lines are trimmed and empty ones dropped. */
-function toSpec(r: Row): PlanNodeSpec {
+function toSpec(r: Row, rows: Row[]): PlanNodeSpec {
   const spec: PlanNodeSpec = {
     key: r.key.trim(), title: r.title, goal: r.goal, deliverables: r.deliverables,
     doneCommands: r.doneCommands.split('\n').map((c) => c.trim()).filter((c) => c !== ''),
   };
   if (r.resources.trim() !== '') spec.resources = r.resources;
   if (r.boundaries.trim() !== '') spec.boundaries = r.boundaries;
-  if (r.dependsOn.length > 0) spec.dependsOn = r.dependsOn;
+  const deps = r.dependsOn
+    .map((d) => (typeof d === 'number' ? rows.find((o) => o.uid === d)?.key.trim() ?? '' : d))
+    .filter((k) => k !== '');
+  if (deps.length > 0) spec.dependsOn = deps;
   if (r.readOnly) spec.readOnly = true;
   if (r.vendor !== '') spec.vendor = r.vendor;
   if (r.model.trim() !== '') spec.model = r.model.trim();
@@ -66,7 +71,13 @@ export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanReq
   const { api, request } = props;
   const detail = useMemo(() => parsePlanDetail(request.detail), [request.detail]);
   const nextUid = useRef(0);
-  const [rows, setRows] = useState<Row[]>(() => (detail?.plan.nodes ?? []).map((n) => toRow(n, nextUid.current++)));
+  const [rows, setRows] = useState<Row[]>(() => {
+    const specs = detail?.plan.nodes ?? [];
+    const first = specs.map((n) => nextUid.current++);
+    const uids = new Map<string, number>();
+    specs.forEach((n, i) => { if (!uids.has(n.key)) uids.set(n.key, first[i]!); });
+    return specs.map((n, i) => toRow(n, first[i]!, uids));
+  });
   const [feedback, setFeedback] = useState('');
   const { state, submit } = useRespond(api, request.id);
   const off = locked(state);
@@ -77,17 +88,14 @@ export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanReq
 
   if (!detail) return <p className="notice notice-error" role="alert">{S.requests.failed(S.plan.title)}</p>;
 
-  const rename = (row: Row, key: string): void => setRows((rs) => rs.map((r) => {
-    if (r.uid === row.uid) return { ...r, key };
-    return row.key !== '' && r.dependsOn.includes(row.key) ? { ...r, dependsOn: r.dependsOn.map((d) => (d === row.key ? key : d)) } : r;
-  }));
+  const rename = (row: Row, key: string): void => update(row.uid, { key });
   const remove = (row: Row): void => setRows((rs) => rs
     .filter((r) => r.uid !== row.uid)
-    .map((r) => (r.dependsOn.includes(row.key) ? { ...r, dependsOn: r.dependsOn.filter((d) => d !== row.key) } : r)));
-  const toggleDep = (row: Row, key: string): void =>
-    update(row.uid, { dependsOn: row.dependsOn.includes(key) ? row.dependsOn.filter((d) => d !== key) : [...row.dependsOn, key] });
+    .map((r) => (r.dependsOn.includes(row.uid) ? { ...r, dependsOn: r.dependsOn.filter((d) => d !== row.uid) } : r)));
+  const toggleDep = (row: Row, uid: number): void =>
+    update(row.uid, { dependsOn: row.dependsOn.includes(uid) ? row.dependsOn.filter((d) => d !== uid) : [...row.dependsOn, uid] });
 
-  const plan: PlanSpec = { nodes: rows.map(toSpec), ...(detail.plan.notes !== undefined ? { notes: detail.plan.notes } : {}) };
+  const plan: PlanSpec = { nodes: rows.map((r) => toSpec(r, rows)), ...(detail.plan.notes !== undefined ? { notes: detail.plan.notes } : {}) };
   const col = S.plan.col;
   const cell = (label: string, n: number): string => S.plan.cell(label, n);
 
@@ -136,8 +144,8 @@ export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanReq
                     <div className="plan-deps">
                       {rows.filter((o) => o.uid !== r.uid && o.key.trim() !== '').map((o) => (
                         <label key={o.uid} className="plan-dep">
-                          <input type="checkbox" aria-label={S.plan.dependency(n, o.key)} checked={r.dependsOn.includes(o.key)} disabled={off}
-                            onChange={() => toggleDep(r, o.key)} />
+                          <input type="checkbox" aria-label={S.plan.dependency(n, o.key)} checked={r.dependsOn.includes(o.uid)} disabled={off}
+                            onChange={() => toggleDep(r, o.uid)} />
                           <span>{o.key}</span>
                         </label>
                       ))}
