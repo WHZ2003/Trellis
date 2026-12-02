@@ -26,6 +26,14 @@ function refuseUnfinished(ctx: MergeContext, child: NodeRecord): ChildMergeResul
 }
 
 /**
+ * Commits the uncommitted edits in a parent's worktree (build artefacts left out). Call it only while that
+ * worktree holds no unfinished merge: committing would conclude that merge, conflict markers and all.
+ */
+export function commitParentEdits(parent: NodeRecord): Promise<{ commit: string | null; skipped: string[] }> {
+  return commitAll(parent.cwd, `trellis(${label(parent)}): parent edits`);
+}
+
+/**
  * Merges a child's branch into its parent's worktree (`--no-ff`). A child without a branch (read-only) has
  * nothing to merge. Uncommitted edits in the parent's worktree are committed first, so a stray edit never makes
  * the merge fail; but while the parent's worktree holds an unfinished merge, nothing is committed or merged
@@ -35,7 +43,7 @@ function refuseUnfinished(ctx: MergeContext, child: NodeRecord): ChildMergeResul
 export async function mergeChild(ctx: MergeContext, parent: NodeRecord, child: NodeRecord): Promise<ChildMergeResult> {
   if (!child.branch) return { ok: true, commit: null };
   if (await mergeInProgress(parent.cwd)) return refuseUnfinished(ctx, child);
-  await commitAll(parent.cwd, `trellis(${label(parent)}): parent edits`);
+  await commitParentEdits(parent);
   const r = await mergeBranch(parent.cwd, child.branch, mergeMessage(child), { internal: true });
   if (!r.ok) recordMetric(ctx.db, { taskId: ctx.taskId, nodeId: child.id, kind: 'merge_conflict', detail: { files: r.conflicts } });
   return r;

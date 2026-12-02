@@ -182,6 +182,96 @@ test('uncommitted edits in the master worktree are committed before a child is m
     .toEqual(['trellis: merge alpha (Title alpha)', 'trellis(master): parent edits', 'initial']);
 }, T);
 
+test('edits the master makes in its finishing turn are committed and merged into the target (F1)', async () => {
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt)) {
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+      return { writes: { 'notes.md': 'final notes\n' } };
+    }
+    return {};
+  }, writeOwnFile);
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true, keptWorktrees: false });
+  expect(fs.readFileSync(path.join(repo.dir, 'notes.md'), 'utf8')).toBe('final notes\n');
+  expect(fs.existsSync(path.join(repo.dir, 'alpha.txt'))).toBe(true);
+  expect(git(repo.dir, 'log', '--first-parent', '--format=%s', 'main^2').split('\n'))
+    .toEqual(['trellis(master): parent edits', 'trellis: merge alpha (Title alpha)', 'initial']);
+  expect(git(repo.dir, 'status', '--porcelain')).toBe('');
+}, T);
+
+test('with only read-only children the master\'s own edits still reach the target, without artefacts (F1)', async () => {
+  const notices: string[] = [];
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('scout', { readOnly: true, doneCommands: [] })] });
+    else if (isWake(i.prompt)) {
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'reported' });
+      return { writes: { 'report.md': '# Report\n', '__pycache__/r.cpython-312.pyc': 'x' } };
+    }
+    return {};
+  }, async () => ({ finalText: 'found things' }), { onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true, keptWorktrees: false });
+  expect(fs.readFileSync(path.join(repo.dir, 'report.md'), 'utf8')).toBe('# Report\n');
+  expect(git(repo.dir, 'ls-tree', '-r', '--name-only', 'main').split('\n')).toEqual(['README.md', 'report.md']);
+  expect(notices).toContain('Trellis did not commit build artefacts of the master: __pycache__/');
+}, T);
+
+test('a master worktree holding an unfinished merge at the finish is not merged into the target (F1)', async () => {
+  const notices: string[] = [];
+  let masterBranch = '';
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt)) {
+      // The master runs git itself and leaves a conflicting merge behind in its worktree.
+      const cwd = i.node.cwd;
+      masterBranch = git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD');
+      git(cwd, 'checkout', '-q', '-b', 'side');
+      fs.writeFileSync(path.join(cwd, 'README.md'), '# side\n');
+      git(cwd, 'commit', '-q', '-am', 'side');
+      git(cwd, 'checkout', '-q', masterBranch);
+      fs.writeFileSync(path.join(cwd, 'README.md'), '# master\n');
+      git(cwd, 'commit', '-q', '-am', 'master');
+      expect(() => git(cwd, 'merge', 'side')).toThrow();
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'done' });
+    }
+    return {};
+  }, writeOwnFile, { onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: false, keptWorktrees: true });
+  expect(git(repo.dir, 'rev-parse', 'main')).toBe(repo.head);
+  const master = getNode(db, r.masterNodeId)!;
+  expect(master.status).toBe('done');
+  expect(git(master.cwd, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')).toMatch(/^[0-9a-f]{40}$/); // left as it was
+  expect(git(repo.dir, 'log', '-1', '--format=%s', masterBranch)).toBe('master');
+  expect(notices.some((n) => n.includes('the master worktree has an unfinished merge') && n.includes(`git merge ${masterBranch}`))).toBe(true);
+}, T);
+
+test('a master whose edits cannot be committed at the finish is not merged into the target (F1)', async () => {
+  const notices: string[] = [];
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt)) {
+      fs.writeFileSync(path.join(git(i.node.cwd, 'rev-parse', '--absolute-git-dir'), 'index.lock'), ''); // a stale lock
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'done' });
+      return { writes: { 'notes.md': 'notes\n' } };
+    }
+    return {};
+  }, writeOwnFile, { onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: false, keptWorktrees: true });
+  expect(git(repo.dir, 'rev-parse', 'main')).toBe(repo.head);
+  expect(notices.some((n) => n.includes("could not commit the master's edits") && n.includes('index.lock'))).toBe(true);
+}, T);
+
 test('node_message reopens a failed child in the same session and worktree', async () => {
   const message = 'Create alpha.txt now.';
   const replies: ToolReply[] = [];

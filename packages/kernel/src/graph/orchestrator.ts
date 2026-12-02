@@ -1,6 +1,6 @@
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
-import { branchName, headCommit, inspectRepo } from '../git/git.js';
+import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import {
@@ -8,7 +8,7 @@ import {
   transitionNode, updateNode,
 } from '../store/repo.js';
 import { requestApproval, type HumanChannel } from './human.js';
-import { ChildMerges, mergeIntoTarget } from './merge.js';
+import { ChildMerges, commitParentEdits, mergeIntoTarget } from './merge.js';
 import { runNodeUntilGate, type NodeRunResult, type TurnExecutor, type TurnInput } from './nodeRunner.js';
 import {
   renderConflictPrompt, renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderReplanPrompt, renderWake, tag,
@@ -383,18 +383,24 @@ class GraphRun {
     return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
   }
 
-  /** The master finished as done: with approval, merge its branch into the unchanged target, then clean up. */
+  /**
+   * The master finished as done: its own uncommitted edits are committed to its branch, then, with approval, the
+   * branch is merged into the unchanged target and everything is cleaned up.
+   */
   private async finishDone(summary: string): Promise<GraphRunResult> {
     const { db, input } = this;
     updateNode(db, this.masterId, { summary });
     transitionNode(db, this.masterId, 'verifying');
     const target = this.repo.branch;
-    const approved = await requestApproval(db, this.taskId, input.human, 'final_merge',
+    let problem = await this.commitMasterEdits();
+    const approved = problem === null && await requestApproval(db, this.taskId, input.human, 'final_merge',
       `Merge ${this.masterBranch} into ${target} in ${input.repoPath}`);
     if (this.stopReason) return this.conclude({ kind: 'stop', reason: this.stopReason });
-    const problem = approved
-      ? await mergeIntoTarget(input.repoPath, this.masterBranch, this.repo, `trellis: ${input.taskTitle}`)
-      : 'the final merge was not approved';
+    if (problem === null) {
+      problem = approved
+        ? await mergeIntoTarget(input.repoPath, this.masterBranch, this.repo, `trellis: ${input.taskTitle}`)
+        : 'the final merge was not approved';
+    }
     if (problem) {
       this.notice(`The task finished, but Trellis did not merge it into ${target}: ${problem}. The result is on branch ${this.masterBranch}; to merge it yourself, run in ${input.repoPath}: git merge ${this.masterBranch}`);
     } else {
@@ -404,6 +410,22 @@ class GraphRun {
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
     return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });
+  }
+
+  /**
+   * Commits what the master wrote since the last merge into its worktree (or at all, with no writing child), so
+   * the final merge takes it along. Returns why that is not possible, or null.
+   */
+  private async commitMasterEdits(): Promise<string | null> {
+    const master = getNode(this.db, this.masterId)!;
+    try {
+      if (await mergeInProgress(master.cwd)) return 'the master worktree has an unfinished merge';
+      const { skipped } = await commitParentEdits(master);
+      if (skipped.length > 0) this.notice(`Trellis did not commit build artefacts of the master: ${cappedList(skipped).join(', ')}`);
+      return null;
+    } catch (e) {
+      return `could not commit the master's edits: ${errText(e)}`;
+    }
   }
 
   /** Every node not yet terminal ends: children are canceled, the master moves to `masterTo` when it can. */
