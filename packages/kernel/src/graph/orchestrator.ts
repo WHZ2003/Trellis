@@ -7,16 +7,19 @@ import {
   createNode, createTask, getNode, listEdges, listNodes, recordMetric, setNodeSession, setTaskGitInfo, setTaskStatus,
   transitionNode, updateNode,
 } from '../store/repo.js';
+import { ControlIntake, type GraphControl, type Submitted } from './control.js';
 import { requestApproval, TurnScopes, type HumanChannel, type HumanContext } from './human.js';
+import { HumanFlow, type HumanEvent } from './humanFlow.js';
 import { ChildMerges, commitParentEdits, mergeIntoTarget, targetMergeProblem } from './merge.js';
-import { runNodeUntilGate, type NodeRunResult, type TurnExecutor, type TurnInput } from './nodeRunner.js';
+import { PAUSE, runNodeUntilGate, type NodeRunResult, type TurnExecutor, type TurnInput } from './nodeRunner.js';
 import {
   renderConflictPrompt, renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderReplanPrompt, renderWake, tag,
 } from './prompts.js';
 import { readyToStart, wakeReason, type GraphLimits, type SchedNode } from './scheduler.js';
 import { StallWatch } from './stall.js';
+import { StepIn, type StepInHost } from './stepIn.js';
 import { buildChildReport, cappedList, type ChildReport } from './summary.js';
-import { createToolHandlers, supersededIds, type RunState } from './toolHandlers.js';
+import { createToolHandlers, supersededIds, type HandlerContext, type RunState } from './toolHandlers.js';
 import { TaskWorkspace } from './workspace.js';
 
 export interface GraphRunInput {
@@ -24,6 +27,8 @@ export interface GraphRunInput {
   vendors: Vendor[]; models: Partial<Record<Vendor, string>>; autonomy: Exclude<Autonomy, 'read'>;
   exec: TurnExecutor; startTools: StartTools; human: HumanChannel; limits: GraphLimits;
   turnTimeoutMs: number; taskTimeoutMs: number; signal: AbortSignal; onNotice?: (text: string) => void;
+  /** Receives the user's step-in controls once the task exists; they work until the run ends. */
+  onControl?: (c: GraphControl) => void;
 }
 
 export interface GraphRunResult {
@@ -31,10 +36,12 @@ export interface GraphRunResult {
   mergedToTarget: boolean; keptWorktrees: boolean;
 }
 
-/** What settled promises report to the loop. Nothing else may change run state outside the loop. */
+/** What settled promises, the user and the human channel report to the loop. Nothing else may change run state. */
 type LoopEvent =
   | { kind: 'master'; outcome: TurnOutcome }
   | { kind: 'node'; nodeId: string; result: NodeRunResult }
+  | ({ kind: 'control' } & Submitted)
+  | HumanEvent
   | { kind: 'stop' };
 
 type Ending =
@@ -42,8 +49,11 @@ type Ending =
   | { kind: 'fail'; error: string }
   | { kind: 'stop'; reason: 'canceled' | 'timeout' };
 
-/** Why a master turn runs; only a wake-up turn closes a stall-check round. */
-type TurnKind = 'plan' | 'wake' | 'nudge' | 'replan' | 'conflict';
+/**
+ * Why a master turn runs; only a wake-up turn closes a stall-check round. `user`: the user's message; `human`: the
+ * user's decisions on the master's requests (R9).
+ */
+type TurnKind = 'plan' | 'wake' | 'nudge' | 'replan' | 'conflict' | 'user' | 'human';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** setTimeout fires at once for delays above 2^31-1 ms. */
@@ -67,7 +77,8 @@ class EventQueue {
 /**
  * Runs a task as a graph: the master plans, children work in their own worktrees until their done gate passes,
  * get merged into the master branch, the master is woken with their reports, and the master branch is finally
- * merged into the user's branch. Never rejects; a repository that is not ready fails before a task is created.
+ * merged into the user's branch. The user can step in on any node meanwhile (`onControl`). Never rejects; a
+ * repository that is not ready fails before a task is created.
  */
 export async function runGraphTask(input: GraphRunInput): Promise<GraphRunResult> {
   let repo: { branch: string; head: string };
@@ -79,55 +90,78 @@ export async function runGraphTask(input: GraphRunInput): Promise<GraphRunResult
   return new GraphRun(input, repo).execute();
 }
 
-class GraphRun {
+class GraphRun implements StepInHost {
   private readonly queue = new EventQueue();
   /** Aborts every turn and gate: linked to the caller's signal, the task timeout, and our own shutdown. */
   private readonly ac = new AbortController();
   private stopReason: 'canceled' | 'timeout' | null = null;
   private readonly state: RunState = { planAccepted: false, finish: null, fresh: new Set(), reopens: new Map(), round: 0, looping: false };
   private readonly runs = new Map<string, Promise<void>>();
+  /** Each child run's own abort: aborting it with reason PAUSE pauses that child. */
+  private readonly runAcs = new Map<string, AbortController>();
   private masterTurn: Promise<void> | null = null;
   private turnKind: TurnKind | null = null;
+  /** The master turn in flight's own abort; `interrupted` once the user's message cut it short. */
+  private masterAc: AbortController | null = null;
+  private interrupted = false;
   /** Children reopened in a master turn that has ended: they start at the next step. */
   private readonly reopenQueue: [string, string][] = [];
-  private readonly reports: ChildReport[] = [];
-  private ws: TaskWorkspace | null = null;
+  readonly reports: ChildReport[] = [];
+  ws: TaskWorkspace | null = null;
   private merges: ChildMerges | null = null;
   private stall: StallWatch | null = null;
   private rounds = 0;
   private planNudges = 0;
   private finishNudges = 0;
-  private taskId = '';
-  private masterId = '';
+  taskId = '';
+  masterId = '';
   private masterBranch = '';
   private host: ToolHost | null = null;
   private plannerEndpoint: McpEndpoint | null = null;
-  /** Every turn runs through here, so the requests a node makes to the human end with its turn. */
+  /** Every turn runs through here, so the requests a node makes to the human end with its turn (R9: most don't). */
   private readonly turns: TurnScopes;
+  /** R9: the nodes' requests that do not hold up their turns; only in an interactive run. */
+  flow: HumanFlow | null = null;
+  handlers: HandlerContext | null = null;
+  /** What the user says to nodes, and how it reaches them. */
+  private readonly steps = new StepIn(this);
+  /** Takes the user's controls while the loop runs. */
+  private readonly intake = new ControlIntake((s) => this.queue.push({ kind: 'control', ...s }),
+    (a) => recordMetric(this.db, { taskId: this.taskId, nodeId: a.nodeId, kind: 'user_intervention', detail: { action: a.kind } }));
 
   constructor(private readonly input: GraphRunInput, private readonly repo: { branch: string; head: string }) {
-    this.turns = new TurnScopes(input.db, input.exec);
+    this.turns = new TurnScopes(input.db, input.exec, { keep: (r) => this.flow?.keeps(r) ?? false });
   }
-  private get db(): Db { return this.input.db; }
+  get db(): Db { return this.input.db; }
+  get models(): Partial<Record<Vendor, string>> { return this.input.models; }
+  get finishing(): boolean { return this.state.finish !== null; }
+  get masterBusy(): boolean { return this.masterTurn !== null; }
+  inFlight(nodeId: string): boolean { return this.runs.has(nodeId); }
+  pauseRun(nodeId: string): void { this.runAcs.get(nodeId)?.abort(PAUSE); }
+  interruptMaster(): void {
+    if (this.interrupted) return;
+    this.interrupted = true;
+    this.masterAc?.abort('interrupted');
+  }
   private get limits(): GraphLimits { return this.input.limits; }
   /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
   private get kernelAsks(): HumanContext { return { taskId: this.taskId, nodeId: null, signal: this.ac.signal }; }
 
   async execute(): Promise<GraphRunResult> {
-    const stop = (reason: 'canceled' | 'timeout'): void => {
-      if (this.stopReason) return;
-      this.stopReason = reason;
-      this.ac.abort();
-      this.queue.push({ kind: 'stop' });
-    };
-    const onAbort = (): void => stop('canceled');
-    const timer = setTimeout(() => stop('timeout'), Math.min(this.input.taskTimeoutMs, MAX_TIMER_MS));
+    const onAbort = (): void => this.stop('canceled');
+    const timer = setTimeout(() => this.stop('timeout'), Math.min(this.input.taskTimeoutMs, MAX_TIMER_MS));
     this.input.signal.addEventListener('abort', onAbort, { once: true });
     if (this.input.signal.aborted) onAbort();
     try {
       await this.setup();
-      return await this.conclude(await this.loop());
+      try {
+        this.input.onControl?.(this.intake.open(() => this.stop('canceled'), this.input.vendors));
+      } catch { /* a failing control sink must not break the run */ }
+      const ending = await this.loop();
+      this.closeControls();
+      return await this.conclude(ending);
     } catch (e) {
+      this.closeControls();
       const error = `internal error: ${errText(e)}`;
       try {
         return await this.conclude({ kind: 'fail', error });
@@ -139,6 +173,13 @@ class GraphRun {
       this.input.signal.removeEventListener('abort', onAbort);
       await this.host?.close().catch(() => undefined);
     }
+  }
+
+  private stop(reason: 'canceled' | 'timeout'): void {
+    if (this.stopReason) return;
+    this.stopReason = reason;
+    this.ac.abort();
+    this.queue.push({ kind: 'stop' });
   }
 
   /** Task, master node on its own branch and worktree, planner tools; the master ends up `running`. */
@@ -159,13 +200,21 @@ class GraphRun {
     updateNode(db, master.id, { branch: this.masterBranch, baseCommit: repo.head });
     this.stall = new StallWatch(db, task.id, master.id, this.limits);
     this.merges = new ChildMerges({ db, taskId: task.id }, (child, report) => this.childMerged(child, report));
-    this.host = await input.startTools(createToolHandlers({
+    this.flow = input.human.headless ? null : new HumanFlow(db, task.id, this.ac.signal, (e) => this.queue.push(e));
+    this.handlers = {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
       masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, state: this.state,
-      signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), notice: (t) => this.notice(t),
-    }));
+      signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
+    };
+    this.host = await input.startTools(createToolHandlers(this.handlers));
     this.plannerEndpoint = this.host.register(master.id, 'planner');
     for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, master.id, s);
+  }
+
+  /** The loop is over: controls still pending are refused, and so is every later one; node requests expire. */
+  private closeControls(): void {
+    this.intake.close('the task is ending');
+    this.flow?.withdraw();
   }
 
   private async loop(): Promise<Ending> {
@@ -178,33 +227,51 @@ class GraphRun {
     for (;;) {
       if (this.stopReason) return { kind: 'stop', reason: this.stopReason };
       if (ending) return ending;
-      if (!this.masterTurn && this.runs.size === 0) return { kind: 'fail', error: 'internal error: the graph is stuck with nothing running' };
+      if (!this.masterTurn && this.runs.size === 0 && !this.waitingForUser()) {
+        return { kind: 'fail', error: 'internal error: the graph is stuck with nothing running' };
+      }
       const ev = await this.queue.next();
       if (ev.kind === 'master') ending = await this.afterMasterTurn(ev.outcome);
-      else if (ev.kind === 'node') this.afterNodeRun(ev.nodeId, ev.result);
+      else if (ev.kind === 'node') await this.afterNodeRun(ev.nodeId, ev.result);
+      else if (ev.kind === 'control') await this.steps.receive(ev.action, ev.reply);
+      else if (ev.kind === 'human') this.steps.heard(ev);
       if (!ending && !this.stopReason) ending = await this.step();
     }
   }
 
-  /** The master's turn ended: what it decided takes effect now (new and reopened nodes may start). */
+  /** Nothing runs, but the user has something to do: a node's request is open, or a child is paused or waits for an answer. */
+  private waitingForUser(): boolean {
+    return (this.flow?.pending() ?? false)
+      || listNodes(this.db, this.taskId).some((n) => n.status === 'paused' || n.status === 'waiting_input');
+  }
+
+  /**
+   * The master's turn ended: what it decided takes effect now (new and reopened nodes may start). A turn the user
+   * interrupted is not a failure. While the user's word is pending (a message, a decision, or an open request of the
+   * master), the master is neither nudged nor stall-counted (R9).
+   */
   private async afterMasterTurn(outcome: TurnOutcome): Promise<Ending | null> {
     const kind = this.turnKind;
+    const interrupted = this.interrupted;
     this.masterTurn = null;
+    this.masterAc = null;
+    this.interrupted = false;
     this.turnKind = null;
     this.state.fresh.clear();
     this.reopenQueue.push(...this.state.reopens);
     this.state.reopens.clear();
     if (outcome.sessionId) setNodeSession(this.db, this.masterId, outcome.sessionId);
     if (this.state.finish) return { kind: 'finish', ...this.state.finish };
-    if (!outcome.ok) {
+    if (!outcome.ok && !(interrupted && outcome.canceled)) {
       const why = outcome.error ?? (outcome.timedOut ? 'turn timed out' : outcome.canceled ? 'turn canceled' : 'turn failed');
       return { kind: 'fail', error: `master turn failed: ${why}` };
     }
+    if (this.steps.masterMail || this.flow?.pending(this.masterId)) return null;
     if (!this.state.planAccepted) {
       if (this.planNudges >= this.limits.planNudges) return { kind: 'fail', error: 'master produced no plan' };
       return this.nudge('plan', renderPlanNudge());
     }
-    return kind === 'wake' ? this.checkStall() : null;
+    return kind === 'wake' && !interrupted ? this.checkStall() : null;
   }
 
   /**
@@ -230,27 +297,33 @@ class GraphRun {
     return this.startMaster(tag('kernel', renderReplanPrompt(count, left)), 'replan');
   }
 
-  private afterNodeRun(nodeId: string, result: NodeRunResult): void {
+  /**
+   * A child's run settled. Passed: on to its merge. Failed or canceled: reported. Paused, or waiting for an answer
+   * (R9): it waits for the user. Then the user's controls that stopped the run are applied.
+   */
+  private async afterNodeRun(nodeId: string, result: NodeRunResult): Promise<void> {
     this.runs.delete(nodeId);
+    this.runAcs.delete(nodeId);
     this.host?.unregister(nodeId);
+    const node = getNode(this.db, nodeId)!;
     if (result.status === 'passed') {
       if (result.skipped.length > 0) {
-        const key = getNode(this.db, nodeId)?.key ?? nodeId.slice(0, 8);
-        this.notice(`Trellis did not commit build artefacts of node ${key}: ${cappedList(result.skipped).join(', ')}`);
+        this.notice(`Trellis did not commit build artefacts of node ${node.key ?? nodeId.slice(0, 8)}: ${cappedList(result.skipped).join(', ')}`);
       }
       this.stall!.childPassed(result.commit !== null);
       this.merges!.push({ nodeId, result });
-      return;
+    } else if (result.status === 'failed' || result.status === 'canceled') {
+      this.reports.push(result.status === 'canceled'
+        ? buildChildReport({ node, changedFiles: [], gate: null, status: 'canceled' })
+        : buildChildReport({ node, finalText: result.finalText, changedFiles: [], gate: result.gate, error: result.error, status: 'failed' }));
     }
-    const node = getNode(this.db, nodeId)!;
-    this.reports.push(result.status === 'canceled'
-      ? buildChildReport({ node, changedFiles: [], gate: null, status: 'canceled' })
-      : buildChildReport({ node, finalText: result.finalText, changedFiles: [], gate: result.gate, error: result.error, status: 'failed' }));
+    await this.steps.settled(nodeId, result);
   }
 
   /**
    * After each event, while the master is idle: merge passed children; a conflict is handed to the master for one
-   * turn (the merge waits in its worktree). Then start reopened and ready nodes, and wake the master.
+   * turn (the merge waits in its worktree). Then start reopened and ready nodes, and wake the master: with the user's
+   * word first (whatever the barrier), else with the reports, else nudge it to finish unless it waits for the user.
    */
   private async step(): Promise<Ending | null> {
     if (!this.masterTurn) {
@@ -264,22 +337,35 @@ class GraphRun {
       for (const [id, message] of this.reopenQueue.splice(0)) this.reopen(id, message);
       for (const id of readyToStart(this.schedNodes(), this.limits.maxParallel)) await this.startNode(id);
     }
-    if (this.masterTurn || !this.state.planAccepted || this.ac.signal.aborted) return null;
+    if (this.masterTurn || this.ac.signal.aborted) return null;
+    const mail = this.steps.masterMail;
+    if (mail) {
+      const ending = this.startMaster(mail.prompt, mail.fromUser ? 'user' : 'human');
+      if (this.masterTurn) {
+        this.steps.mailSent();
+        this.finishNudges = 0;
+      }
+      return ending;
+    }
+    if (!this.state.planAccepted) return null;
     const reason = wakeReason(this.masterId, this.schedNodes(), this.reports.length, this.limits.barrier);
     if (reason === 'reports') {
       const nodes = listNodes(this.db, this.taskId);
       const superseded = supersededIds(nodes);
       const children = nodes.filter((n) => n.parentId === this.masterId && !superseded.has(n.id));
+      const note = this.steps.chatNote;
       const ending = this.startMaster(renderWake({
         reports: this.reports, nodes: children.map((n) => ({ key: n.key ?? n.id, title: n.title, status: n.status })),
+        ...(note === undefined ? {} : { note }),
       }), 'wake');
       if (this.masterTurn) {
         this.reports.length = 0;
+        this.steps.chatSent();
         this.finishNudges = 0;
       }
       return ending;
     }
-    if (reason === 'idle') {
+    if (reason === 'idle' && !this.flow?.pending(this.masterId)) {
       if (this.finishNudges >= this.limits.finishNudges) return { kind: 'fail', error: 'master did not finish' };
       return this.nudge('finish', renderFinishNudge());
     }
@@ -310,9 +396,10 @@ class GraphRun {
     this.state.round = this.rounds;
     this.turnKind = kind;
     const node = getNode(this.db, this.masterId)!;
+    const ac = this.masterAc = new AbortController();
     const turn: TurnInput = {
       node, prompt, resume: node.sessionId !== null, autonomy: 'edits', mcp: this.plannerEndpoint!, allowCommands: [],
-      noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: this.ac.signal,
+      noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: AbortSignal.any([this.ac.signal, ac.signal]),
     };
     this.masterTurn = this.turns.executor.run(turn)
       .catch((e: unknown): TurnOutcome => ({ ok: false, error: errText(e), exitCode: null, timedOut: false, canceled: false }))
@@ -359,19 +446,24 @@ class GraphRun {
     if (node.status === 'running') this.launch(node, { prompt: tag('parent', message), resume: true });
   }
 
-  private launch(node: NodeRecord, first: { prompt: string; resume: boolean }): void {
+  launch(node: NodeRecord, first: { prompt: string; resume: boolean }): void {
     const { input } = this;
     const mcp = this.host!.register(node.id, 'worker');
+    const ac = new AbortController();
+    this.runAcs.set(node.id, ac);
     this.runs.set(node.id, runNodeUntilGate({ db: this.db, exec: this.turns.executor }, node, first, {
       autonomy: input.autonomy, mcp, noSubagents: true, gateFixMax: this.limits.gateFixMax,
-      checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: input.turnTimeoutMs, signal: this.ac.signal,
+      checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: input.turnTimeoutMs,
+      signal: AbortSignal.any([this.ac.signal, ac.signal]),
+      awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
   }
 
-  /** A merge is over: its report goes to the next wake-up. */
+  /** A merge is over: its report goes to the next wake-up; a message the user left meanwhile reopens the child. */
   private async childMerged(child: NodeRecord, report: ChildReport): Promise<void> {
     this.reports.push(report);
     if (report.status === 'done' && child.readOnly) await this.ws!.drop(child.id);
+    this.steps.merged(getNode(this.db, child.id)!);
   }
 
   private async conclude(ending: Ending): Promise<GraphRunResult> {
@@ -449,7 +541,7 @@ class GraphRun {
     }
   }
 
-  private notice(text: string): void {
+  notice(text: string): void {
     try { this.input.onNotice?.(text); } catch { /* a failing notice sink must not break the run */ }
   }
 

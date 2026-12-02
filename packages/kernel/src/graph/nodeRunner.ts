@@ -57,20 +57,34 @@ export function createCliExecutor(deps: {
   };
 }
 
-/** `commit`: the kernel's commit, null when nothing was left to commit; `skipped`: build artefacts it left out. */
+/**
+ * `commit`: the kernel's commit, null when nothing was left to commit; `skipped`: build artefacts it left out.
+ * `paused`: the user paused the node (it is `paused` and resumes in the same session). `waiting`: the turn ended
+ * with a question to the user open (R9): the node is `waiting_input`, its gate has not run.
+ */
 export type NodeRunResult =
   | { status: 'passed'; finalText: string; gate: GateResult; commit: string | null; skipped: string[] }
   | { status: 'failed'; finalText?: string; gate: GateResult | null; error: string }
-  | { status: 'canceled' };
+  | { status: 'canceled' }
+  | { status: 'paused' }
+  | { status: 'waiting' };
+
+/** The abort reason that pauses a node instead of canceling it. */
+export const PAUSE = 'pause';
 
 type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFixMax: number;
-  checkTimeoutMs: number; turnTimeoutMs: number; signal: AbortSignal };
-type Finish = (to: 'canceled' | 'failed', error: string, gate: GateResult | null, finalText?: string) => NodeRunResult;
+  checkTimeoutMs: number; turnTimeoutMs: number;
+  /** Aborting it cancels the node, or pauses it when the reason is PAUSE. */
+  signal: AbortSignal;
+  /** R9: true while the node's question to the user is unanswered (or its answer not yet delivered). */
+  awaitingAnswer?: () => boolean };
+type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string) => NodeRunResult;
 
 /**
  * Runs the node's turn(s) until its done gate passes, sending gate evidence back to the same session to fix.
  * NEVER rejects: every failure (git, database, executor) becomes a `failed` result and a best-effort `failed`
  * node. A node already in a terminal state is not transitioned again; the result matches the stored status.
+ * An abort with reason PAUSE before the gate passed stops the turn or the checks and leaves the node `paused`.
  */
 export async function runNodeUntilGate(
   deps: { db: Db; exec: TurnExecutor },
@@ -89,7 +103,7 @@ export async function runNodeUntilGate(
     if (cur?.status === 'canceled') return { status: 'canceled' };
     if (cur?.status === 'failed' || cur?.status === 'done') return failedResult(cur.error ?? error);
     transitionNode(db, node.id, to, to === 'failed' ? { error } : undefined);
-    return to === 'canceled' ? { status: 'canceled' } : failedResult(error);
+    return to === 'failed' ? failedResult(error) : { status: to };
   };
 
   try {
@@ -115,9 +129,12 @@ async function loop(
   const { db, exec } = deps;
   let prompt = first.prompt;
   let resume = first.resume;
+  /** Stopped from outside: paused by the user, or canceled with the run. */
+  const stopped = (gate: GateResult | null): NodeRunResult =>
+    finish(cfg.signal.reason === PAUSE ? 'paused' : 'canceled', '', gate);
   for (;;) {
     const current = getNode(db, node.id) ?? node;
-    if (cfg.signal.aborted) return finish('canceled', '', state.gate);
+    if (cfg.signal.aborted) return stopped(state.gate);
     const input: TurnInput = {
       node: current, prompt, resume, autonomy: current.readOnly ? 'read' : cfg.autonomy,
       allowCommands: current.doneCommands, noSubagents: cfg.noSubagents,
@@ -126,15 +143,19 @@ async function loop(
     if (cfg.mcp) input.mcp = cfg.mcp;
     const outcome = await exec.run(input);
     if (outcome.sessionId && outcome.sessionId !== current.sessionId) setNodeSession(db, node.id, outcome.sessionId);
-    if (outcome.canceled || cfg.signal.aborted) return finish('canceled', '', state.gate);
+    if (outcome.canceled || cfg.signal.aborted) return stopped(state.gate);
     if (!outcome.ok) {
       return finish('failed', outcome.error ?? (outcome.timedOut ? 'turn timed out' : 'turn failed'), null, outcome.finalText);
+    }
+    if (cfg.awaitingAnswer?.()) {
+      transitionNode(db, node.id, 'waiting_input');
+      return { status: 'waiting' };
     }
 
     transitionNode(db, node.id, 'verifying');
     const gate = await runGate(current.doneCommands, current.cwd, { timeoutMs: cfg.checkTimeoutMs, signal: cfg.signal });
     state.gate = gate;
-    if (cfg.signal.aborted || gate.checks.some((c) => c.canceled)) return finish('canceled', '', gate);
+    if (cfg.signal.aborted || gate.checks.some((c) => c.canceled)) return stopped(gate);
     if (gate.passed) {
       let committed: { commit: string | null; skipped: string[] } = { commit: null, skipped: [] };
       if (!current.readOnly) {

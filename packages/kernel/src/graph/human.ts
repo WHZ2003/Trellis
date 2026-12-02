@@ -1,7 +1,9 @@
 import type { TurnOutcome } from '../core/types.js';
 import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
-import { expireHumanRequest, getNode, listHumanRequests, recordMetric, transitionNode } from '../store/repo.js';
+import {
+  expireHumanRequest, getNode, listHumanRequests, recordMetric, transitionNode, type HumanRequestRecord,
+} from '../store/repo.js';
 import type { TurnExecutor, TurnInput } from './nodeRunner.js';
 import type { PlanSpec } from './plan.js';
 import { HEADLESS_ANSWER } from './prompts.js';
@@ -74,15 +76,18 @@ export async function requestPlanReview(
 /**
  * Binds human requests to node turns. `executor` wraps `exec`: while a node's turn runs, `signal(nodeId)` is that
  * turn's own signal (aborted with the turn's input signal, or with reason 'turn-ended' once the turn settles).
- * When a turn settles, before its outcome reaches the caller, the node's open requests are expired and a node left
- * in `waiting_input` or `needs_attention` is moved back to `running`, so the runner can carry on from `running`.
+ * When a turn settles, before its outcome reaches the caller, the node's open requests are expired (except those
+ * `keep` says belong to the run, R9) and a node left in `waiting_input` or `needs_attention` is moved back to
+ * `running`, so the runner can carry on from `running`.
  */
 export class TurnScopes {
   private readonly turns = new Map<string, AbortController>();
   readonly executor: TurnExecutor;
+  private readonly keep: (r: HumanRequestRecord) => boolean;
 
-  constructor(private readonly db: Db, exec: TurnExecutor) {
+  constructor(private readonly db: Db, exec: TurnExecutor, opts: { keep?: (r: HumanRequestRecord) => boolean } = {}) {
     this.executor = { run: (input) => this.run(exec, input) };
+    this.keep = opts.keep ?? (() => false);
   }
 
   /** The signal of the node's turn in flight; an aborted signal when it has none. */
@@ -105,7 +110,9 @@ export class TurnScopes {
       // One transaction, so nobody sees the requests expired while the node still waits.
       inTransaction(this.db, () => {
         turn.abort('turn-ended'); // channels expire the requests they wait for
-        for (const r of listHumanRequests(this.db, taskId, 'open')) if (r.nodeId === id) expireHumanRequest(this.db, r.id);
+        for (const r of listHumanRequests(this.db, taskId, 'open')) {
+          if (r.nodeId === id && !this.keep(r)) expireHumanRequest(this.db, r.id);
+        }
         const status = getNode(this.db, id)?.status;
         if (status === 'waiting_input' || status === 'needs_attention') transitionNode(this.db, id, 'running');
       });

@@ -91,6 +91,23 @@ export function renderWake(input: {
   return tag('kernel', parts.join('\n'));
 }
 
+/** The user's decision on a request the node made (R9): the decision tagged as the user's, the rest as the kernel's. */
+export function renderDecision(intro: string, decision: string, after?: string): string {
+  return tag('kernel', [intro, tag('user', decision), ...(after ? ['', after] : [])].join('\n'));
+}
+
+/** What the user and the parent's children said to each other, for the parent's next wake-up (§7.5). */
+export function renderChatNote(lines: string[]): string {
+  return ['The user talked to your child nodes directly since your last wake-up:', ...lines].join('\n\n');
+}
+
+/** A chat line: the user's message to child `key`. */
+export const chatMessage = (key: string, text: string): string => `To ${key}:\n${tag('user', text)}`;
+
+/** A chat line: child `key`'s question and the user's answer. */
+export const chatAnswer = (key: string, question: string, answer: string): string =>
+  `${key} asked the user:\n${tag({ node: key }, question)}\nThe user answered:\n${tag('user', answer)}`;
+
 export function renderFixPrompt(evidence: string, attempt: number, max: number): string {
   return [
     `Your done checks failed (attempt ${attempt} of ${max}). Here is the evidence:`,

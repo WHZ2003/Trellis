@@ -2,16 +2,18 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { GraphControl } from '../../src/graph/control.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
+import { tag } from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
 import { createUiHumanChannel, type HumanResponse, type UiHumanChannel } from '../../src/human/uiChannel.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
 import { onStoreChange } from '../../src/store/changes.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import {
-  countMetrics, getHumanRequest, getNode, getTask, listEdges, listHumanRequests, listNodes,
+  countMetrics, getHumanRequest, getNode, getTask, listEdges, listHumanRequests, listLedger, listNodes,
   type HumanRequestKind, type HumanRequestRecord,
 } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
@@ -47,8 +49,10 @@ const spec = (key: string, over: Partial<PlanNodeSpec> = {}): PlanNodeSpec => ({
 });
 // R1: the master is scripted by prompt content, never by call index.
 const isPlanning = (p: string): boolean => p.startsWith('[from: kernel]\nYou are the master agent');
-const isPlanNudge = (p: string): boolean => p.startsWith('[from: kernel]\nYou ended your turn without submitting a plan');
 const isWake = (p: string): boolean => p.startsWith('[from: kernel]\nChild nodes have finished');
+/** R9: the user's decision on the master's plan, delivered as a turn of its own. */
+const isPlanDecision = (p: string): boolean => p.startsWith('[from: kernel]\nThe user reviewed your plan');
+const isUser = (p: string): boolean => p.startsWith('[from: user]\n');
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 10_000): Promise<void> => {
   for (const end = Date.now() + ms; !cond() && Date.now() < end;) await sleep(10);
@@ -56,21 +60,38 @@ const until = async (cond: () => boolean, ms = 10_000): Promise<void> => {
 const writeOwnFile = async (i: TurnInput): Promise<ScriptResult> =>
   ({ writes: { [`${i.node.key}.txt`]: `${i.node.key}\n` }, finalText: `wrote ${i.node.key}.txt` });
 
+/** R9: the immediate tool replies of an interactive run. */
+const SUBMITTED = "Submitted for the user's review. End your turn now; you will be woken with the decision.";
+const QUESTION_SENT = 'Your question was sent to the user. End your turn now; you will be resumed with the answer.';
+const APPROVAL_NEEDED = "This needs the user's approval. End your turn now; you will be woken with the decision.";
+
 type Script = (i: TurnInput, tools: ToolHandlers) => Promise<ScriptResult>;
 
 /** A graph run whose human channel is the web-backed one (`ch`); every node gets the tool handlers. */
 function harness(master: Script, child: Script,
   over: Partial<Omit<GraphRunInput, 'limits'>> & { limits?: Partial<GraphLimits> } = {}) {
   const host = memoryToolHost();
+  let control: GraphControl | undefined;
   const exec = scriptedExecutor((i) => (i.node.key === 'master' ? master : child)(i, host.handlers()));
   const { limits, ...rest } = over;
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
     vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', exec, startTools: host.start, human: ch,
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000, ...limits },
-    turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal, ...rest,
+    turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal,
+    onControl: (c) => { control = c; }, ...rest,
   };
-  return { host, exec, input };
+  /** The task's id, once its first turn has started. */
+  const taskId = async (): Promise<string> => {
+    await until(() => exec.calls.length > 0);
+    return exec.calls[0]!.node.taskId;
+  };
+  return {
+    host, exec, input, taskId,
+    control: (): GraphControl => control!,
+    masterCalls: () => exec.calls.filter((c) => c.node.key === 'master'),
+    childCalls: (key: string) => exec.calls.filter((c) => c.node.key === key),
+  };
 }
 
 /** Master that submits `plan` when asked to plan and finishes with `outcome` when woken. */
@@ -85,10 +106,11 @@ const childByKey = (taskId: string, key: string) => listNodes(db, taskId).filter
 const statuses = (taskId: string): [string | null, string][] => listNodes(db, taskId).map((n) => [n.key, n.status]);
 const planOf = (r: HumanRequestRecord): PlanSpec => (r.detail as { plan: PlanSpec }).plan;
 
-/** The open request of `kind` in the task, once there is one. */
-async function openRequest(taskId: string, kind: HumanRequestKind): Promise<HumanRequestRecord> {
+/** The open request of `kind` (and matching `which`) in the task, once there is one. */
+async function openRequest(taskId: string, kind: HumanRequestKind,
+  which: (r: HumanRequestRecord) => boolean = () => true): Promise<HumanRequestRecord> {
   let found: HumanRequestRecord | undefined;
-  await until(() => (found = listHumanRequests(db, taskId, 'open').find((r) => r.kind === kind)) !== undefined);
+  await until(() => (found = listHumanRequests(db, taskId, 'open').find((r) => r.kind === kind && which(r))) !== undefined);
   if (!found) throw new Error(`no open ${kind} request`);
   return found;
 }
@@ -131,28 +153,29 @@ test('plan review: edited plan is re-validated before nodes exist', async () => 
   const submitted: PlanSpec = { nodes: [spec('a'), spec('b', { dependsOn: ['a'], doneCommands: [exists('a.txt', 'b.txt')] })] };
   // The user drops b's dependency on a and its check on a.txt.
   const edited: PlanSpec = { nodes: [spec('a'), spec('b', { doneCommands: [exists('b.txt')] })] };
-  let review: HumanRequestRecord | undefined;
-  let childrenAtReview = -1;
   let reply: ToolReply | undefined;
+  const decisions: string[] = [];
   webUser(approveFinalMerge);
   const h = harness(async (i, tools) => {
-    if (isPlanning(i.prompt)) {
-      const pending = tools.planSubmit(i.node.id, submitted);
-      review = await openRequest(i.node.taskId, 'plan_review');
-      childrenAtReview = children(i.node.taskId).length;
-      ch.respond(review.id, { decision: 'approve', plan: edited });
-      reply = await pending;
-    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    if (isPlanning(i.prompt)) reply = await tools.planSubmit(i.node.id, submitted);
+    else if (isPlanDecision(i.prompt)) decisions.push(i.prompt);
+    else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
     return {};
   }, writeOwnFile);
 
-  const r = await runGraphTask(h.input);
+  const run = runGraphTask(h.input);
+  const review = await openRequest(await h.taskId(), 'plan_review');
+  const childrenAtReview = children(review.taskId).length;
+  ch.respond(review.id, { decision: 'approve', plan: edited });
+  const r = await run;
 
   expect(review).toMatchObject({ nodeId: r.masterNodeId, detail: { plan: submitted, estimateUsd: null } });
   expect(childrenAtReview).toBe(0);
-  expect(reply!.ok).toBe(true);
-  expect(reply!.text).toContain('The user changed your plan before approving it');
-  expect(reply!.text).toContain('- b: Title b (writes code)');
+  expect(reply).toEqual({ ok: true, text: SUBMITTED });
+  expect(decisions).toHaveLength(1);
+  expect(decisions[0]).toContain(tag('user', 'Approved.'));
+  expect(decisions[0]).toContain('The user changed your plan before approving it');
+  expect(decisions[0]).toContain('- b: Title b (writes code)');
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
   expect(statuses(r.taskId)).toEqual([['master', 'done'], ['a', 'done'], ['b', 'done']]);
   expect(childByKey(r.taskId, 'b')[0]!.doneCommands).toEqual([exists('b.txt')]);
@@ -165,64 +188,62 @@ test('plan review: edited plan is re-validated before nodes exist', async () => 
 test('plan review: an invalid edited plan is refused and nothing is created', async () => {
   const submitted: PlanSpec = { nodes: [spec('a'), spec('b', { dependsOn: ['a'], doneCommands: [exists('a.txt', 'b.txt')] })] };
   const invalid: PlanSpec = { nodes: [spec('a', { doneCommands: [] }), spec('b', { dependsOn: ['ghost'] })] };
-  let first: HumanRequestRecord | undefined;
-  let second: HumanRequestRecord | undefined;
-  let afterInvalid: { children: number; first: string | undefined; settled: boolean } | undefined;
-  let reply: ToolReply | undefined;
+  const decisions: string[] = [];
   webUser(approveFinalMerge);
   const h = harness(async (i, tools) => {
-    if (isPlanning(i.prompt)) {
-      let settled = false;
-      const pending = tools.planSubmit(i.node.id, submitted).finally(() => { settled = true; });
-      first = await openRequest(i.node.taskId, 'plan_review');
-      ch.respond(first.id, { decision: 'approve', plan: invalid });
-      second = await openRequest(i.node.taskId, 'plan_review');
-      afterInvalid = { children: children(i.node.taskId).length, first: getHumanRequest(db, first.id)?.status, settled };
-      ch.respond(second.id, { decision: 'approve', plan: submitted });
-      reply = await pending;
-    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, submitted);
+    else if (isPlanDecision(i.prompt)) decisions.push(i.prompt);
+    else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
     return {};
   }, writeOwnFile);
 
-  const r = await runGraphTask(h.input);
+  const run = runGraphTask(h.input);
+  const taskId = await h.taskId();
+  const first = await openRequest(taskId, 'plan_review');
+  ch.respond(first.id, { decision: 'approve', plan: invalid });
+  const second = await openRequest(taskId, 'plan_review', (x) => x.id !== first.id);
+  await sleep(100);
+  const afterInvalid = { children: children(taskId).length, first: getHumanRequest(db, first.id)?.status, masterTurns: h.masterCalls().length };
+  ch.respond(second.id, { decision: 'approve', plan: submitted });
+  const r = await run;
 
-  expect(second!.id).not.toBe(first!.id);
   expect(second).toMatchObject({ nodeId: r.masterNodeId, kind: 'plan_review', detail: { plan: invalid, estimateUsd: null } });
-  expect((second!.detail as { errors: string[] }).errors).toEqual([
+  expect((second.detail as { errors: string[] }).errors).toEqual([
     expect.stringContaining('Node "a" writes code, so it needs at least one command in doneCommands'),
     expect.stringContaining('Node "b" has unknown dependency "ghost"'),
   ]);
-  expect(afterInvalid).toEqual({ children: 0, first: 'answered', settled: false });
-  expect(reply!.ok).toBe(true);
-  expect(reply!.text).not.toContain('changed');
+  expect(afterInvalid).toEqual({ children: 0, first: 'answered', masterTurns: 1 }); // no wake for the invalid edit
+  expect(decisions).toHaveLength(1);
+  expect(decisions[0]).not.toContain('changed');
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
   const [a, b] = [childByKey(r.taskId, 'a')[0]!, childByKey(r.taskId, 'b')[0]!];
   expect(listEdges(db, r.taskId).filter((e) => e.kind === 'depends_on')).toEqual([{ from: b.id, to: a.id, kind: 'depends_on' }]);
 }, T);
 
-test('plan review: revise returns the feedback to the master tagged as user', async () => {
+test('plan review: revise wakes the master with the feedback tagged as user', async () => {
   const replies: ToolReply[] = [];
+  const revisions: string[] = [];
   let childrenAfterRevise = -1;
-  webUser(approveFinalMerge);
+  let reviewed = 0;
+  webUser((x) => (x.kind === 'plan_review'
+    ? (reviewed++ === 0 ? { decision: 'revise', feedback: 'Split it into a and b.' } : { decision: 'approve', plan: planOf(x) })
+    : approveFinalMerge(x)));
   const h = harness(async (i, tools) => {
-    if (isPlanning(i.prompt)) {
-      const first = tools.planSubmit(i.node.id, { nodes: [spec('ab')] });
-      ch.respond((await openRequest(i.node.taskId, 'plan_review')).id, { decision: 'revise', feedback: 'Split it into a and b.' });
-      replies.push(await first);
+    if (isPlanning(i.prompt)) replies.push(await tools.planSubmit(i.node.id, { nodes: [spec('ab')] }));
+    else if (isPlanDecision(i.prompt) && i.prompt.includes('revise')) {
+      revisions.push(i.prompt);
       childrenAfterRevise = children(i.node.taskId).length;
-      const second = tools.planSubmit(i.node.id, { nodes: [spec('a'), spec('b')] });
-      const review = await openRequest(i.node.taskId, 'plan_review');
-      ch.respond(review.id, { decision: 'approve', plan: planOf(review) });
-      replies.push(await second);
+      replies.push(await tools.planSubmit(i.node.id, { nodes: [spec('a'), spec('b')] }));
     } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
     return {};
   }, writeOwnFile);
 
   const r = await runGraphTask(h.input);
 
-  expect(replies[0]).toEqual({ ok: false, text: '[from: user]\nSplit it into a and b.' });
+  expect(replies).toEqual([{ ok: true, text: SUBMITTED }, { ok: true, text: SUBMITTED }]);
+  expect(revisions).toHaveLength(1);
+  expect(revisions[0]).toContain('[from: user]\nSplit it into a and b.');
   expect(childrenAfterRevise).toBe(0);
-  expect(replies[1]!.ok).toBe(true);
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
   expect(statuses(r.taskId)).toEqual([['master', 'done'], ['a', 'done'], ['b', 'done']]);
   const reviews = listHumanRequests(db, r.taskId).filter((x) => x.kind === 'plan_review');
@@ -232,30 +253,114 @@ test('plan review: revise returns the feedback to the master tagged as user', as
   ]);
 }, T);
 
-test('ask_human expiring at turn end leaves the node running, not waiting_input', async () => {
+test('R9: plan_submit replies at once; the review outlives the master turn; the approval starts the plan and wakes the master once', async () => {
+  let reply: ToolReply | undefined;
+  const decisions: string[] = [];
+  const kinds: string[] = [];
+  webUser(approveFinalMerge);
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) {
+      kinds.push('plan');
+      reply = await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    } else if (isPlanDecision(i.prompt)) {
+      kinds.push('decision');
+      decisions.push(i.prompt);
+    } else if (isWake(i.prompt)) {
+      kinds.push('wake');
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    } else kinds.push('other');
+    return {}; // every turn ends at once
+  }, writeOwnFile);
+
+  const run = runGraphTask(h.input);
+  const taskId = await h.taskId();
+  const review = await openRequest(taskId, 'plan_review');
+  await sleep(300); // the master's turn is long over: the user takes their time
+  const meanwhile = {
+    review: getHumanRequest(db, review.id)!.status, children: children(taskId).length, masterTurns: h.masterCalls().length,
+    nudges: countMetrics(db, taskId).kernel_nudge,
+  };
+  ch.respond(review.id, { decision: 'approve', plan: planOf(review) });
+  const r = await run;
+
+  expect(reply).toEqual({ ok: true, text: SUBMITTED });
+  expect(meanwhile).toEqual({ review: 'open', children: 0, masterTurns: 1, nudges: 0 });
+  expect(kinds).toEqual(['plan', 'decision', 'wake']);
+  expect(decisions[0]).toBe(tag('kernel', [
+    'The user reviewed your plan:', tag('user', 'Approved.'), '',
+    'Plan accepted with 1 node(s): alpha. The nodes start now. End your turn; you will be woken when they have results.',
+  ].join('\n')));
+  expect(h.masterCalls()[1]!.resume).toBe(true);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(statuses(r.taskId)).toEqual([['master', 'done'], ['alpha', 'done']]);
+  expect(countMetrics(db, r.taskId)).toMatchObject({ kernel_nudge: 0, auto_approval: 0 });
+}, T);
+
+test('R9: ask_human does not block; the child waits without its gate and resumes with the answer', async () => {
   const trail = statusTrail();
-  let reply: Promise<ToolReply> | undefined;
+  let reply: ToolReply | undefined;
+  let wake = '';
   webUser(approveAll);
-  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
-    reply = tools.askHuman(i.node.id, { question: 'Which colour?' });
-    await openRequest(i.node.taskId, 'question');
-    return writeOwnFile(i); // the turn ends with the question unanswered
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt)) {
+      wake = i.prompt;
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, async (i, tools) => {
+    if (isUser(i.prompt)) return writeOwnFile(i);
+    reply = await tools.askHuman(i.node.id, { question: 'Which colour?' });
+    return { finalText: 'asked about the colour' }; // the turn ends; the gate would fail now
   });
 
-  const r = await runGraphTask(h.input);
+  const run = runGraphTask(h.input);
+  const taskId = await h.taskId();
+  const question = await openRequest(taskId, 'question');
+  await until(() => getNode(db, question.nodeId!)!.status === 'waiting_input');
+  await sleep(200);
+  const before = [...(trail.get(question.nodeId!) ?? [])];
+  ch.respond(question.id, { answer: 'Blue.' });
+  const r = await run;
 
-  expect(await reply!).toEqual({ ok: false, text: 'the question expired because your turn ended' });
-  const alpha = childByKey(r.taskId, 'alpha')[0]!;
-  expect(listHumanRequests(db, r.taskId).find((x) => x.kind === 'question'))
-    .toMatchObject({ nodeId: alpha.id, status: 'expired', detail: { question: 'Which colour?' } });
+  expect(reply).toEqual({ ok: true, text: QUESTION_SENT });
+  expect(before).toEqual(['queued', 'running', 'waiting_input']); // no gate ran
+  const calls = h.childCalls('alpha');
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ resume: true, prompt: tag('user', 'Blue.') });
+  expect(calls[1]!.node).toMatchObject({ id: calls[0]!.node.id, cwd: calls[0]!.node.cwd, sessionId: 's-alpha' });
+  expect(trail.get(question.nodeId!)).toEqual(['queued', 'running', 'waiting_input', 'running', 'verifying', 'done']);
+  expect(getHumanRequest(db, question.id)).toMatchObject({ status: 'answered', response: { answer: 'Blue.' } });
+  expect(wake).toContain('alpha asked the user:\n[from: node alpha]\nWhich colour?\nThe user answered:\n[from: user]\nBlue.');
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
-  expect(trail.get(alpha.id)).toEqual(['queued', 'running', 'waiting_input', 'running', 'verifying', 'done']);
   expect(countMetrics(db, r.taskId).ask_human).toBe(0); // a person was asked
 }, T);
 
-test('a question pending when the turn times out expires; the node runs again before the runner fails it', async () => {
+test('R9: a message to a child waiting for an answer answers its question', async () => {
+  let reply: { ok: boolean; text: string } | undefined;
+  webUser(approveAll);
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
+    if (isUser(i.prompt)) return writeOwnFile(i);
+    await tools.askHuman(i.node.id, { question: 'Which colour?' });
+    return {};
+  });
+
+  const run = runGraphTask(h.input);
+  const question = await openRequest(await h.taskId(), 'question');
+  await until(() => getNode(db, question.nodeId!)!.status === 'waiting_input');
+  reply = await h.control().message(question.nodeId!, 'Green.');
+  const r = await run;
+
+  expect(reply).toEqual({ ok: true, text: 'Node alpha continues with your message.' });
+  expect(getHumanRequest(db, question.id)).toMatchObject({ status: 'answered', response: { answer: 'Green.' } });
+  expect(h.childCalls('alpha').map((c) => c.prompt)).toEqual([expect.stringMatching(/^\[from: parent\]/), tag('user', 'Green.')]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(countMetrics(db, r.taskId).user_intervention).toBe(1);
+}, T);
+
+test('R9: a turn that fails with a question open fails the node and expires the question', async () => {
   const trail = statusTrail();
-  let reply: Promise<ToolReply> | undefined;
+  let reply: ToolReply | undefined;
   let wake = '';
   webUser(approveAll);
   const h = harness(async (i, tools) => {
@@ -266,50 +371,106 @@ test('a question pending when the turn times out expires; the node runs again be
     }
     return {};
   }, async (i, tools) => {
-    reply = tools.askHuman(i.node.id, { question: 'Which colour?' });
-    await openRequest(i.node.taskId, 'question');
+    reply = await tools.askHuman(i.node.id, { question: 'Which colour?' });
     return { ok: false, timedOut: true, error: 'turn timed out', exitCode: null };
   });
 
   const r = await runGraphTask(h.input);
 
-  expect(await reply!).toEqual({ ok: false, text: 'the question expired because your turn ended' });
+  expect(reply).toEqual({ ok: true, text: QUESTION_SENT });
   const alpha = childByKey(r.taskId, 'alpha')[0]!;
-  expect(listHumanRequests(db, r.taskId).find((x) => x.kind === 'question')!.status).toBe('expired');
-  expect(alpha).toMatchObject({ status: 'failed', error: 'turn timed out' }); // no illegal waiting_input -> failed
-  expect(trail.get(alpha.id)).toEqual(['queued', 'running', 'waiting_input', 'running', 'failed']);
+  expect(listHumanRequests(db, r.taskId).find((x) => x.kind === 'question')).toMatchObject({ nodeId: alpha.id, status: 'expired' });
+  expect(alpha).toMatchObject({ status: 'failed', error: 'turn timed out' });
+  expect(trail.get(alpha.id)).toEqual(['queued', 'running', 'failed']);
   expect(wake).toContain('Error: turn timed out');
   expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
   expect(listHumanRequests(db, r.taskId, 'open')).toEqual([]);
 }, T);
 
-test('a plan review still open when the master turn ends expires; the plan can be submitted again', async () => {
-  let first: Promise<ToolReply> | undefined;
-  let firstReply: ToolReply | undefined;
-  webUser(approveFinalMerge);
+test('R9: canceling the run while a question is open expires it and cancels the task cleanly', async () => {
+  const ac = new AbortController();
+  webUser(approveAll);
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
+    await tools.askHuman(i.node.id, { question: 'Which colour?' });
+    return { writes: { 'alpha.txt': 'half\n' } };
+  }, { signal: ac.signal });
+
+  const run = runGraphTask(h.input);
+  const question = await openRequest(await h.taskId(), 'question');
+  await until(() => getNode(db, question.nodeId!)!.status === 'waiting_input');
+  ac.abort();
+  const r = await run;
+
+  expect(r).toMatchObject({ status: 'canceled', mergedToTarget: false });
+  expect(getHumanRequest(db, question.id)!.status).toBe('expired');
+  expect(listHumanRequests(db, r.taskId, 'open')).toEqual([]);
+  expect(statuses(r.taskId)).toEqual([['master', 'canceled'], ['alpha', 'canceled']]);
+  expect(h.childCalls('alpha')).toHaveLength(1);
+  expect(fs.existsSync(path.join(repo.dir, 'alpha.txt'))).toBe(false);
+}, T);
+
+test('R9: a master waiting for the decision on its own request is neither nudged nor stall-counted', async () => {
+  let rerunReply: ToolReply | undefined;
+  const decisions: string[] = [];
+  let wakes = 0;
+  webUser((x) => (x.approvalKind === 'rerun' ? undefined : approveAll(x)));
   const h = harness(async (i, tools) => {
-    if (isPlanning(i.prompt)) {
-      first = tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
-      await openRequest(i.node.taskId, 'plan_review');
-      return {}; // the turn ends while the user is still looking at the plan
-    }
-    if (isPlanNudge(i.prompt)) {
-      firstReply = await first;
-      const second = tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
-      const review = await openRequest(i.node.taskId, 'plan_review');
-      ch.respond(review.id, { decision: 'approve', plan: planOf(review) });
-      await second;
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha', { doneCommands: [exists('ok.txt')] })] });
+    else if (isWake(i.prompt) && wakes++ === 0) {
+      rerunReply = await tools.nodeRerun(i.node.id, { key: 'alpha', doneCommands: [exists('alpha.txt')] });
     } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    else if (!isPlanDecision(i.prompt)) decisions.push(i.prompt);
     return {};
-  }, writeOwnFile);
+  }, writeOwnFile, { limits: { stallThreshold: 1 } });
+
+  const run = runGraphTask(h.input);
+  const taskId = await h.taskId();
+  const approval = await openRequest(taskId, 'approval', (x) => x.approvalKind === 'rerun');
+  await sleep(300); // the master's wake-up turn is over; without R9 it would be nudged and counted as stalled
+  const meanwhile = {
+    metrics: countMetrics(db, taskId), master: getNode(db, approval.nodeId!)!.status,
+    otherRequests: listHumanRequests(db, taskId, 'open').filter((x) => x.id !== approval.id).length,
+    kernelLedger: listLedger(db, taskId, approval.nodeId!).filter((e) => e.source === 'kernel').length,
+  };
+  ch.respond(approval.id, { approved: true });
+  const r = await run;
+
+  expect(rerunReply).toEqual({ ok: true, text: APPROVAL_NEEDED });
+  expect(meanwhile).toMatchObject({ master: 'running', otherRequests: 0, kernelLedger: 0 });
+  expect(meanwhile.metrics).toMatchObject({ kernel_nudge: 0, stall: 0 });
+  expect(decisions).toHaveLength(1);
+  expect(decisions[0]).toContain(tag('user', 'Approved.'));
+  expect(decisions[0]).toContain('Node alpha runs again as version 2');
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(childByKey(r.taskId, 'alpha').map((n) => [n.version, n.status])).toEqual([[1, 'failed'], [2, 'done']]);
+  expect(countMetrics(db, r.taskId)).toMatchObject({ kernel_nudge: 0, stall: 0, rerun: 1 });
+}, T);
+
+test('R9: node_add beyond the auto limits waits for the user; a refusal reaches the master as their decision', async () => {
+  let addReply: ToolReply | undefined;
+  const decisions: string[] = [];
+  let wakes = 0;
+  webUser((x) => (x.approvalKind === 'node_add' ? { approved: false } : approveAll(x)));
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt) && wakes++ === 0) addReply = await tools.nodeAdd(i.node.id, { nodes: [spec('beta')] });
+    else if (isWake(i.prompt)) decisions.push('unexpected wake');
+    else if (!isPlanDecision(i.prompt)) {
+      decisions.push(i.prompt);
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'alpha is enough' });
+    }
+    return {};
+  }, writeOwnFile, { limits: { autoMaxFanout: 1 } });
 
   const r = await runGraphTask(h.input);
 
-  expect(firstReply).toEqual({ ok: false, text: 'the plan review expired because your turn ended' });
-  expect(listHumanRequests(db, r.taskId).filter((x) => x.kind === 'plan_review').map((x) => x.status)).toEqual(['expired', 'answered']);
-  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(addReply).toEqual({ ok: true, text: APPROVAL_NEEDED });
+  expect(decisions).toEqual([tag('kernel', [
+    'The user decided on the nodes you asked to add:', tag('user', 'Not approved.'), '',
+    'Continue with the nodes you have, or revise the addition.',
+  ].join('\n'))]);
   expect(statuses(r.taskId)).toEqual([['master', 'done'], ['alpha', 'done']]);
-  expect(countMetrics(db, r.taskId).kernel_nudge).toBe(1);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
 }, T);
 
 test('canceling the run while the final merge waits for approval expires it and leaves the target alone', async () => {

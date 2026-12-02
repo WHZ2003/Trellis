@@ -631,13 +631,19 @@ test('ask_human in headless mode returns the fixed answer and counts it', async 
   expect(countMetrics(db, r.taskId).ask_human).toBe(1);
 }, T);
 
-test('an ask_human still waiting when the run is canceled returns ok:false and the node ends canceled', async () => {
+test('an ask_human still waiting when the run is canceled leaves the node waiting until it ends canceled', async () => {
   const ac = new AbortController();
-  let pending: Promise<ToolReply> | undefined;
+  let reply: ToolReply | undefined;
+  let waiting: string | undefined;
   const human: HumanChannel = {
     headless: false, approve: async () => true, reviewPlan: async (_ctx, plan) => ({ decision: 'approve', plan }),
-    ask: () => {
-      setTimeout(() => ac.abort(), 20);
+    ask: (ctx) => {
+      // Once the turn is over and the node waits for its answer, the run is canceled.
+      void (async () => {
+        for (let i = 0; i < 500 && getNode(db, ctx.nodeId!)!.status !== 'waiting_input'; i++) await sleep(10);
+        waiting = getNode(db, ctx.nodeId!)!.status;
+        ac.abort();
+      })();
       return new Promise<string>(() => {}); // nobody ever answers, and this channel ignores the signal
     },
   };
@@ -645,16 +651,15 @@ test('an ask_human still waiting when the run is canceled returns ok:false and t
     if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
     return {};
   }, async (i, tools) => {
-    pending = tools.askHuman(i.node.id, { question: 'Which colour?' });
-    await pending;
+    reply = await tools.askHuman(i.node.id, { question: 'Which colour?' }); // R9: replies at once
     return writeOwnFile(i);
   }, { human, signal: ac.signal });
 
   const r = await runGraphTask(h.input);
 
   expect(r.status).toBe('canceled');
-  const reply = await pending!;
-  expect(reply.ok).toBe(false);
+  expect(reply).toEqual({ ok: true, text: 'Your question was sent to the user. End your turn now; you will be resumed with the answer.' });
+  expect(waiting).toBe('waiting_input');
   expect(statuses(r.taskId)).toEqual([['master', 'canceled'], ['alpha', 'canceled']]);
   expect(countMetrics(db, r.taskId).ask_human).toBe(0); // a person was asked
 }, T);

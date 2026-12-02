@@ -46,6 +46,28 @@ export class TaskWorkspace {
     }
   }
 
+  /**
+   * Discards one node's work (the user reverted it): removes its worktree, then deletes its branch. Returns what
+   * could not be removed; each failure is also reported.
+   */
+  async discard(nodeId: string, branch: string | null): Promise<string[]> {
+    const problems: string[] = [];
+    const dir = this.dirs.get(nodeId);
+    await this.drop(nodeId);
+    if (dir && this.dirs.has(nodeId)) problems.push(`the worktree ${dir}`);
+    if (branch) {
+      try {
+        await deleteBranch(this.repoPath, branch);
+        const i = this.branches.indexOf(branch);
+        if (i >= 0) this.branches.splice(i, 1);
+      } catch (e) {
+        this.notice(`Trellis could not delete branch ${branch}: ${errText(e)}`);
+        problems.push(`the branch ${branch}`);
+      }
+    }
+    return problems;
+  }
+
   /** Removes every worktree, then deletes every branch of the task (after the final merge). */
   async removeAll(): Promise<void> {
     for (const id of [...this.dirs.keys()]) await this.drop(id);

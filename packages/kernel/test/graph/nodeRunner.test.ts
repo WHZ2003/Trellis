@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { NodeRecord } from '../../src/core/types.js';
-import { runNodeUntilGate } from '../../src/graph/nodeRunner.js';
+import { PAUSE, runNodeUntilGate } from '../../src/graph/nodeRunner.js';
 import { addWorktree } from '../../src/git/git.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { countMetrics, createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
@@ -173,4 +173,39 @@ test('a read-only node runs with read autonomy, passes a gate of kind none and c
   expect(r).toMatchObject({ status: 'passed', commit: null, gate: { kind: 'none' }, skipped: [] });
   expect(exec.calls[0]!.autonomy).toBe('read');
   expect(fs.existsSync(path.join(node.cwd, 'notes.txt'))).toBe(true);
+});
+
+test('an abort with reason pause during the turn leaves the node paused, not canceled', async () => {
+  const node = await mkNode();
+  const ac = new AbortController();
+  const exec = scriptedExecutor(async () => { ac.abort(PAUSE); return {}; });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ signal: ac.signal }));
+  expect(r).toEqual({ status: 'paused' });
+  expect(getNode(db, node.id)!.status).toBe('paused');
+});
+
+test('an abort with reason pause during the gate pauses the node from verifying without a gate failure', async () => {
+  const node = await mkNode({ doneCommands: [`node -e "setTimeout(()=>{},20000)"`] });
+  const ac = new AbortController();
+  const exec = scriptedExecutor(async () => { setTimeout(() => ac.abort(PAUSE), 500); return {}; });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ signal: ac.signal }));
+  expect(r).toEqual({ status: 'paused' });
+  expect(getNode(db, node.id)!.status).toBe('paused');
+  expect(countMetrics(db, taskId).gate_fail).toBe(0);
+});
+
+test('a turn that ends while the node awaits an answer leaves it waiting_input without running the gate', async () => {
+  const node = await mkNode({ doneCommands: [`node -e "process.exit(1)"`] });
+  let awaiting = true;
+  const exec = scriptedExecutor(async () => ({}));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false },
+    cfg({ awaitingAnswer: () => awaiting }));
+  expect(r).toEqual({ status: 'waiting' });
+  expect(getNode(db, node.id)!.status).toBe('waiting_input');
+  expect(countMetrics(db, taskId).gate_fail).toBe(0);
+  awaiting = false;
+  transitionNode(db, node.id, 'running');
+  const again = await runNodeUntilGate({ db, exec }, getNode(db, node.id)!, { prompt: 'answer', resume: true },
+    cfg({ awaitingAnswer: () => awaiting }));
+  expect(again.status).toBe('failed'); // now the gate runs
 });

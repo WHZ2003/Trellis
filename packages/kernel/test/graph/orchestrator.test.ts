@@ -224,10 +224,13 @@ test('a refused plan creates nothing and the same plan can be resubmitted', asyn
   };
   const plan: PlanSpec = { nodes: [spec('alpha')] };
   const replies: ToolReply[] = [];
+  let refusal = '';
   let afterRefusal: { keys: (string | null)[]; edges: number } | undefined;
+  // R9: with a person reviewing, plan_submit replies at once and the decision comes as the master's next turn.
   const h = harness(async (i, tools) => {
-    if (isPlanning(i.prompt)) {
-      replies.push(await tools.planSubmit(i.node.id, plan));
+    if (isPlanning(i.prompt)) replies.push(await tools.planSubmit(i.node.id, plan));
+    else if (i.prompt.startsWith('[from: kernel]\nThe user reviewed your plan and asked you to revise it')) {
+      refusal = i.prompt;
       afterRefusal = { keys: listNodes(db, i.node.taskId).map((n) => n.key), edges: listEdges(db, i.node.taskId).length };
       replies.push(await tools.planSubmit(i.node.id, plan));
     } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
@@ -236,9 +239,9 @@ test('a refused plan creates nothing and the same plan can be resubmitted', asyn
 
   const r = await runGraphTask(h.input);
 
-  expect(replies[0]).toEqual({ ok: false, text: '[from: user]\nNot like this.' });
+  expect(replies.map((x) => x.ok)).toEqual([true, true]);
+  expect(refusal).toContain('[from: user]\nNot like this.');
   expect(afterRefusal).toEqual({ keys: ['master'], edges: 0 });
-  expect(replies[1]!.ok).toBe(true);
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
   expect(statuses(r.taskId)).toEqual([['master', 'done'], ['alpha', 'done']]);
   expect(asked).toEqual(['plan', 'plan', 'final_merge']);

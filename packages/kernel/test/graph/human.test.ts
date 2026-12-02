@@ -106,6 +106,24 @@ test('a node turn has its own signal; when the turn ends its requests expire and
   expect(scopes.signal(node.id).aborted).toBe(true);
 });
 
+test('R9: requests the run keeps outlive the turn; the rest of the node\'s requests still expire with it', async () => {
+  const node = runningNode();
+  let kept: string | undefined;
+  const inner: TurnExecutor = {
+    async run(input) {
+      kept = createHumanRequest(db, { taskId, nodeId: input.node.id, kind: 'question', detail: { question: 'q' } }).id;
+      createHumanRequest(db, { taskId, nodeId: input.node.id, kind: 'approval', approvalKind: 'permission', detail: { text: 'Bash: ls' } });
+      return OK;
+    },
+  };
+  const scopes = new TurnScopes(db, inner, { keep: (r) => r.kind === 'question' });
+
+  await scopes.executor.run(turn(node, new AbortController().signal));
+
+  expect(listHumanRequests(db, taskId).map((r) => [r.kind, r.status])).toEqual([['question', 'open'], ['approval', 'expired']]);
+  expect(listHumanRequests(db, taskId, 'open').map((r) => r.id)).toEqual([kept]);
+});
+
 test('aborting the run aborts the turn signal; a node in needs_attention runs again; other nodes\' requests stay open', async () => {
   const node = runningNode();
   const other = runningNode();
