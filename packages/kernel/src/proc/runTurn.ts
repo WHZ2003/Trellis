@@ -1,8 +1,7 @@
 import { spawn } from 'cross-spawn';
 import treeKill from 'tree-kill';
-import { StringDecoder } from 'node:string_decoder';
-import { existsSync } from 'node:fs';
 import { buildChildEnv } from './childEnv.js';
+import { createLineSplitter, spawnFailureText } from './lineReader.js';
 import type { AgentEvent, CommandSpec, TurnOutcome } from '../core/types.js';
 
 const STDERR_TAIL_BYTES = 8 * 1024;
@@ -146,27 +145,13 @@ export function runTurn(
     opts.signal?.addEventListener('abort', onAbort, { once: true });
 
     // stdout: split into lines, tolerating CRLF, multi-byte characters and lines split across chunks.
-    const decoder = new StringDecoder('utf8');
-    let buffer = '';
-    child.stdout?.on('data', (chunk: Buffer) => {
-      buffer += decoder.write(chunk);
-      let idx: number;
-      while ((idx = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 1);
-        handleLine(line);
-      }
-    });
+    const splitter = createLineSplitter(handleLine);
+    child.stdout?.on('data', (chunk: Buffer) => splitter.write(chunk));
     child.stdout?.on('error', () => undefined);
 
     const flushAndFinish = (code: number | null) => {
       if (settled) return;
-      buffer += decoder.end();
-      if (buffer.length > 0) {
-        const rest = buffer;
-        buffer = '';
-        handleLine(rest);
-      }
+      splitter.end();
       finish(buildOutcome(code));
     };
 
@@ -199,12 +184,5 @@ export function runTurn(
 }
 
 function spawnFailure(spec: CommandSpec, cwd: string, err: unknown): TurnOutcome {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  let error: string;
-  if (code === 'ENOENT') {
-    error = existsSync(cwd) ? `CLI not found: ${spec.file}` : `working directory not found: ${cwd}`;
-  } else {
-    error = `failed to start ${spec.file}: ${(err as Error)?.message ?? String(err)}`;
-  }
-  return { ok: false, error, exitCode: null, timedOut: false, canceled: false };
+  return { ok: false, error: spawnFailureText(spec.file, cwd, err), exitCode: null, timedOut: false, canceled: false };
 }
