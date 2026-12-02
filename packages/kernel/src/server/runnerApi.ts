@@ -8,7 +8,7 @@ export interface TaskRunnerApi {
   /** Stops a task running in this process; false when it is not running here. */
   cancel(taskId: string): boolean;
   control(taskId: string): GraphControl | null;
-  respond(requestId: string, response: HumanResponse): void;
+  respond(requestId: string, response: HumanResponse): void | Promise<void>;
   /** Ids of the tasks running in this process. */
   running(): string[];
 }

@@ -20,6 +20,8 @@ const TYPES: Record<string, string> = {
 export interface HttpServerOptions {
   /** The database the task runs use; the service never opens its own connection. */
   db: Db; repoPath: string; webRoot: string | null; port?: number; runner: TaskRunnerApi;
+  /** How long a reply to the page may wait for the running task (default 5 s); the page is told it is queued after that. */
+  replyTimeoutMs?: number;
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
@@ -81,7 +83,8 @@ export async function startHttpServer(opts: HttpServerOptions):
   const token = newToken();
   const serverId = crypto.randomUUID();
   let port = 0;
-  const routes = createApiRoutes({ db: opts.db, repoPath: opts.repoPath, runner: opts.runner, serverId });
+  const routes = createApiRoutes({ db: opts.db, repoPath: opts.repoPath, runner: opts.runner, serverId,
+    ...(opts.replyTimeoutMs !== undefined ? { replyTimeoutMs: opts.replyTimeoutMs } : {}) });
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const problem = originProblem(req.headers, port);

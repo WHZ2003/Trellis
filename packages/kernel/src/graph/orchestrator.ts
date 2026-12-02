@@ -28,7 +28,7 @@ export interface GraphRunInput {
   exec: TurnExecutor; startTools: StartTools; human: HumanChannel; limits: GraphLimits;
   turnTimeoutMs: number; taskTimeoutMs: number; signal: AbortSignal; onNotice?: (text: string) => void;
   /** Receives the user's step-in controls once the task exists; they work until the run ends. */
-  onControl?: (c: GraphControl) => void;
+  onControl?: (c: GraphControl, taskId: string) => void;
 }
 
 export interface GraphRunResult {
@@ -151,7 +151,7 @@ class GraphRun implements StepInHost {
     try {
       await this.setup();
       try {
-        this.input.onControl?.(this.intake.open(() => this.stop('canceled'), this.input.vendors));
+        this.input.onControl?.(this.intake.open(() => this.stop('canceled'), this.input.vendors), this.taskId);
       } catch { /* a failing control sink must not break the run */ }
       const ending = await this.loop();
       this.closeControls();

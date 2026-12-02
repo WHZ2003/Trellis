@@ -1,0 +1,288 @@
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { GraphControl } from '../../src/graph/control.js';
+import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
+import { startHttpServer } from '../../src/server/http.js';
+import { createTaskRunner } from '../../src/server/taskRunner.js';
+import type { TaskRunnerApi } from '../../src/server/runnerApi.js';
+import type { TaskSnapshot } from '../../src/server/apiTypes.js';
+import type { ToolHandlers } from '../../src/mcp/toolServer.js';
+import { openDb, type Db } from '../../src/store/db.js';
+import { getHumanRequest, getTask, listHumanRequests, listNodes } from '../../src/store/repo.js';
+import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
+import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
+import type { TurnInput } from '../../src/graph/nodeRunner.js';
+
+const T = 30_000;
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const until = async <V>(get: () => Promise<V | undefined | false> | V | undefined | false, ms = 10_000): Promise<V> => {
+  for (const end = Date.now() + ms; ; await sleep(15)) {
+    const v = await get();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('timed out waiting');
+  }
+};
+
+const exists = (...files: string[]): string =>
+  `node -e "process.exit(${files.map((f) => `require('fs').existsSync('${f}')`).join('&&')}?0:1)"`;
+const spec = (key: string, over: Partial<PlanNodeSpec> = {}): PlanNodeSpec => ({
+  key, title: `Title ${key}`, goal: `Goal of ${key}`, deliverables: `${key}.txt`, doneCommands: [exists(`${key}.txt`)], ...over,
+});
+const isPlanning = (p: string): boolean => p.startsWith('[from: kernel]\nYou are the master agent');
+const isWake = (p: string): boolean => p.startsWith('[from: kernel]\nChild nodes have finished');
+
+type Script = (i: TurnInput, tools: ToolHandlers) => Promise<ScriptResult>;
+interface Env {
+  db: Db; repo: { dir: string; head: string }; url: string; token: string; runner: ReturnType<typeof createTaskRunner>;
+  host: ReturnType<typeof memoryToolHost>; stop(): Promise<void>;
+}
+
+let envs: Env[] = [];
+let dbs: Db[] = [];
+afterEach(async () => {
+  for (const e of envs.splice(0)) { await e.runner.closeAll(); await e.stop(); }
+  for (const d of dbs.splice(0)) d.close();
+  cleanupTempRepos();
+});
+beforeEach(() => { envs = []; dbs = []; });
+
+async function setup(master: Script, child: Script, opts: { replyTimeoutMs?: number; runner?: (r: TaskRunnerApi) => TaskRunnerApi } = {}): Promise<Env> {
+  const r = await makeTempRepo();
+  const repo = { dir: r.dir, head: r.head! };
+  const dataDir = path.join(path.dirname(r.dir), 'data 数据');
+  const db = openDb(path.join(dataDir, 'trellis.db'));
+  dbs.push(db);
+  const host = memoryToolHost();
+  const exec = scriptedExecutor((i) => (i.node.key === 'master' ? master : child)(i, host.handlers()));
+  const runner = createTaskRunner({
+    db, repoPath: repo.dir, dataDir, exec, startTools: host.start,
+    limits: { checkTimeoutMs: 20_000 }, turnTimeoutMs: 20_000, taskTimeoutMs: 60_000,
+  });
+  const srv = await startHttpServer({
+    db, repoPath: repo.dir, webRoot: null, runner: opts.runner ? opts.runner(runner) : runner,
+    ...(opts.replyTimeoutMs !== undefined ? { replyTimeoutMs: opts.replyTimeoutMs } : {}),
+  });
+  const env: Env = { db, repo, url: srv.url, token: srv.token, runner, host, stop: () => srv.close() };
+  envs.push(env);
+  return env;
+}
+
+async function call(e: Env, method: string, p: string, body?: unknown): Promise<{ status: number; json: any }> {
+  const r = await fetch(`${e.url}${p}`, {
+    method, headers: { 'X-Trellis-Token': e.token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+  });
+  return { status: r.status, json: await r.json() };
+}
+const snapshot = async (e: Env, taskId: string): Promise<TaskSnapshot> => (await call(e, 'GET', `/api/tasks/${taskId}`)).json as TaskSnapshot;
+const openOf = (e: Env, taskId: string, kind: string, which: (d: any) => boolean = () => true) =>
+  until(async () => (await snapshot(e, taskId)).requests.find((r) => r.kind === kind && which(r.detail)));
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const writeOwn = async (i: TurnInput): Promise<ScriptResult> => ({ writes: { [`${i.node.key}.txt`]: `${i.node.key}\n` } });
+const masterPlans = (plan: PlanSpec): Script => async (i, tools) => {
+  if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, plan);
+  else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+  return {};
+};
+const NEW = { text: 'Build the demo.\nMore.', masterVendor: 'claude', vendors: ['claude', 'codex'] };
+const statusOf = async (e: Env, taskId: string): Promise<string> => (await snapshot(e, taskId)).task.status;
+
+test('a full run over HTTP: create, review plan, answer a question, approve final merge', async () => {
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  const e = await setup(masterPlans(plan), async (i, tools) => {
+    if (i.prompt.includes('blue')) return writeOwn(i);
+    await tools.askHuman(i.node.id, { question: 'Which colour?' });
+    return {};
+  });
+  const created = await call(e, 'POST', '/api/tasks', NEW);
+  expect(created.status).toBe(200);
+  const taskId = created.json.taskId as string;
+  expect(getTask(e.db, taskId)).toMatchObject({ title: 'Build the demo.', description: 'Build the demo.\nMore.' });
+  expect((await call(e, 'GET', '/api/session')).json.running).toEqual([taskId]);
+
+  const review = await openOf(e, taskId, 'plan_review');
+  expect((await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'approve', plan })).status).toBe(200);
+  const question = await openOf(e, taskId, 'question');
+  expect(question.detail).toMatchObject({ question: 'Which colour?' });
+  expect((await call(e, 'POST', `/api/requests/${question.id}`, { answer: 'blue' })).status).toBe(200);
+  const merge = await openOf(e, taskId, 'approval', () => true);
+  expect(merge.approvalKind).toBe('final_merge');
+  expect((await call(e, 'POST', `/api/requests/${merge.id}`, { approved: true })).status).toBe(200);
+
+  await until(async () => (await statusOf(e, taskId)) === 'done');
+  const snap = await snapshot(e, taskId);
+  expect(snap.task.mergedToTarget).toBe(true);
+  expect(git(e.repo.dir, 'show', 'main:a.txt')).toBe('a');
+  expect((await call(e, 'GET', '/api/session')).json.running).toEqual([]);
+  expect(e.host.closed()).toBe(true);
+}, T);
+
+test('answering an expired request is 409 and changes nothing', async () => {
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  const e = await setup(masterPlans(plan), writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const review = await openOf(e, taskId, 'plan_review');
+  expect((await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'approve', plan })).status).toBe(200);
+  const before = JSON.stringify(getHumanRequest(e.db, review.id));
+  const again = await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'revise', feedback: 'no' });
+  expect(again).toEqual({ status: 409, json: { error: 'request expired' } });
+  expect(JSON.stringify(getHumanRequest(e.db, review.id))).toBe(before);
+  expect((await call(e, 'POST', '/api/requests/nope', { answer: 'x' })).status).toBe(404);
+}, T);
+
+test('a reply of the wrong shape is 400 and the request stays open', async () => {
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  const e = await setup(masterPlans(plan), writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const review = await openOf(e, taskId, 'plan_review');
+  const bad = await call(e, 'POST', `/api/requests/${review.id}`, { approved: true });
+  expect(bad.status).toBe(400);
+  expect(bad.json.error).toContain('plan_review');
+  expect(JSON.stringify(bad.json)).not.toMatch(/\bat \w.*:\d+/); // no stack trace
+  expect(getHumanRequest(e.db, review.id)!.status).toBe('open');
+  expect((await call(e, 'POST', `/api/requests/${review.id}`, 'not json')).status).toBe(400);
+  expect((await call(e, 'POST', `/api/requests/${review.id}`, [1])).status).toBe(400);
+}, T);
+
+test('an invalid edited plan: 200, then a new plan_review with errors; a valid plan then runs', async () => {
+  const submitted: PlanSpec = { nodes: [spec('a')] };
+  const invalid: PlanSpec = { nodes: [spec('a', { doneCommands: [] }), spec('b', { dependsOn: ['ghost'] })] };
+  const e = await setup(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, submitted);
+    else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    return {};
+  }, writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const first = await openOf(e, taskId, 'plan_review');
+  expect((await call(e, 'POST', `/api/requests/${first.id}`, { decision: 'approve', plan: invalid })).status).toBe(200);
+  const second = await openOf(e, taskId, 'plan_review', (d) => Array.isArray(d.errors));
+  expect(second.id).not.toBe(first.id);
+  expect((second.detail as { errors: unknown[] }).errors.length).toBeGreaterThan(0);
+  expect(listNodes(e.db, taskId).filter((n) => n.key !== 'master')).toHaveLength(0);
+  expect((await call(e, 'POST', `/api/requests/${second.id}`, { decision: 'approve', plan: submitted })).status).toBe(200);
+  const merge = await openOf(e, taskId, 'approval');
+  await call(e, 'POST', `/api/requests/${merge.id}`, { approved: true });
+  await until(async () => (await statusOf(e, taskId)) === 'done');
+  expect(listNodes(e.db, taskId).filter((n) => n.key === 'a')).toHaveLength(1);
+}, T);
+
+test('node actions call GraphControl and return its reply; no running task -> 409', async () => {
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  let release = (): void => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const e = await setup(masterPlans(plan), async (i) => { await gate; return writeOwn(i); });
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const review = await openOf(e, taskId, 'plan_review');
+  await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'approve', plan });
+  const node = await until(() => listNodes(e.db, taskId).find((n) => n.key === 'a' && n.status === 'running'));
+
+  const paused = await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'pause' });
+  expect(paused.status).toBe(200);
+  expect(paused.json).toEqual({ ok: true, text: expect.any(String) });
+  const msg = await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'message', text: 'hello' });
+  expect(msg.status).toBe(200);
+  const refused = await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'rerun', edits: { vendor: 'nope' } });
+  expect(refused.status).toBe(200);
+  expect(refused.json.ok).toBe(false);
+  expect((await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'dance' })).status).toBe(400);
+  expect((await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'message' })).status).toBe(400);
+  expect((await call(e, 'POST', '/api/nodes/nope/actions', { action: 'pause' })).status).toBe(404);
+
+  release();
+  expect((await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'resume' })).status).toBe(200);
+  const merge = await openOf(e, taskId, 'approval');
+  await call(e, 'POST', `/api/requests/${merge.id}`, { approved: true });
+  await until(async () => (await statusOf(e, taskId)) === 'done');
+  const late = await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'pause' });
+  expect(late).toEqual({ status: 409, json: { error: 'the task is not running' } });
+}, T);
+
+test('a node action that the task does not answer within the cap is 202 queued', async () => {
+  const never = new Promise<{ ok: boolean; text: string }>(() => {});
+  const control: GraphControl = {
+    pause: () => never, resume: () => never, message: () => never, rerun: () => never, revert: () => never, cancel: () => {},
+  };
+  const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn, {
+    replyTimeoutMs: 80, runner: (r) => ({ ...r, control: () => control }),
+  });
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const nodeId = listNodes(e.db, taskId)[0]!.id;
+  const started = Date.now();
+  const r = await call(e, 'POST', `/api/nodes/${nodeId}/actions`, { action: 'pause' });
+  expect(r).toEqual({ status: 202, json: { ok: true, queued: true, text: 'queued — the node will act on it when its current step ends' } });
+  expect(Date.now() - started).toBeLessThan(3000);
+}, T);
+
+test('a reply that blocks past the cap is 202 queued', async () => {
+  const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn, {
+    replyTimeoutMs: 80, runner: (r) => ({ ...r, respond: () => new Promise<void>(() => {}) }),
+  });
+  const r = await call(e, 'POST', '/api/requests/whatever', { answer: 'x' });
+  expect(r.status).toBe(202);
+  expect(r.json).toMatchObject({ ok: true, queued: true });
+}, T);
+
+test('a second task while one is running is 409; bad new-task bodies are 400', async () => {
+  const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn);
+  const bad: [unknown, RegExp][] = [
+    [{}, /text/], [{ ...NEW, masterVendor: 'gpt' }, /master/], [{ ...NEW, vendors: ['codex'] }, /include the master/],
+    [{ ...NEW, vendors: ['claude'], models: { codex: 'x' } }, /codex model needs codex/], [{ ...NEW, maxParallel: 9 }, /maxParallel/],
+    [{ ...NEW, gateFixMax: -1 }, /gateFixMax/], [{ ...NEW, autonomy: 'read' }, /autonomy/], [{ ...NEW, extra: 1 }, /unknown field/],
+  ];
+  for (const [body, re] of bad) {
+    const r = await call(e, 'POST', '/api/tasks', body);
+    expect(r.status).toBe(400);
+    expect(r.json.error).toMatch(re);
+  }
+  expect((await call(e, 'GET', '/api/tasks')).json).toEqual([]);
+  const first = await call(e, 'POST', '/api/tasks', NEW);
+  expect(first.status).toBe(200);
+  expect(await call(e, 'POST', '/api/tasks', NEW)).toEqual({ status: 409, json: { error: 'a task is already running' } });
+  expect((await call(e, 'GET', '/api/tasks')).json).toHaveLength(1);
+}, T);
+
+test('starting on a repository that is not ready is 400 and nothing stays running', async () => {
+  const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn);
+  const bare = await makeTempRepo({ commit: false });
+  const srv = await startHttpServer({
+    db: e.db, repoPath: bare.dir, webRoot: null,
+    runner: createTaskRunner({ db: e.db, repoPath: bare.dir, dataDir: path.join(bare.dir, '..', 'd'), exec: scriptedExecutor(async () => ({})), startTools: e.host.start }),
+  });
+  try {
+    const r = await fetch(`${srv.url}/api/tasks`, { method: 'POST', headers: { 'X-Trellis-Token': srv.token, 'Content-Type': 'application/json' }, body: JSON.stringify(NEW) });
+    expect(r.status).toBe(400);
+    expect(typeof ((await r.json()) as { error: string }).error).toBe('string');
+  } finally { await srv.close(); }
+}, T);
+
+test('cancel: stops the running task; a task that is not running is 409', async () => {
+  const e = await setup(async () => { await sleep(60_000); return {}; }, writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  expect((await call(e, 'POST', '/api/tasks/nope/cancel')).status).toBe(404);
+  expect((await call(e, 'POST', `/api/tasks/${taskId}/cancel`)).json).toEqual({ ok: true });
+  await until(async () => (await statusOf(e, taskId)) === 'canceled');
+  await until(() => e.runner.running().length === 0);
+  expect((await call(e, 'POST', `/api/tasks/${taskId}/cancel`)).status).toBe(409);
+  expect((await call(e, 'GET', `/api/tasks/${taskId}/cancel`)).status).toBe(405);
+}, T);
+
+test('closeAll cancels the running task and leaves the target branch untouched', async () => {
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  const e = await setup(masterPlans(plan), writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const review = await openOf(e, taskId, 'plan_review');
+  await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'approve', plan });
+  await openOf(e, taskId, 'approval'); // the final merge waits for a person
+  const mainBefore = git(e.repo.dir, 'rev-parse', 'main');
+
+  await e.runner.closeAll();
+
+  expect(git(e.repo.dir, 'rev-parse', 'main')).toBe(mainBefore);
+  expect(getTask(e.db, taskId)!.status).toBe('canceled');
+  expect(e.runner.running()).toEqual([]);
+  expect(e.host.closed()).toBe(true);
+  expect(listHumanRequests(e.db, taskId, 'open')).toEqual([]);
+  await expect(e.runner.start(NEW as never)).rejects.toThrow(/shutting down/);
+}, T);

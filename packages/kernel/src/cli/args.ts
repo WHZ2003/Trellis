@@ -34,7 +34,7 @@ Exit codes (trellis run):
 /** setTimeout's maximum delay is 2^31-1 ms. */
 const MAX_TIMEOUT_MIN = 35791;
 const MODES: readonly RunMode[] = ['single-claude', 'single-codex', 'graph'];
-const VENDORS: readonly Vendor[] = ['claude', 'codex'];
+export const VENDORS: readonly Vendor[] = ['claude', 'codex'];
 const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min'] as const;
 
 type Values = Record<string, string | boolean | undefined>;
@@ -42,7 +42,7 @@ const str = (values: Values, name: string): string | undefined => {
   const v = values[name];
   return typeof v === 'string' ? v : undefined;
 };
-const isVendor = (v: string): v is Vendor => (VENDORS as readonly string[]).includes(v);
+export const isVendor = (v: string): v is Vendor => (VENDORS as readonly string[]).includes(v);
 
 function intFlag(values: Values, name: string, min: number, max: number, dflt: number): number {
   const raw = str(values, name);

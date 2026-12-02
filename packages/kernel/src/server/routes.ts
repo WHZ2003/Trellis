@@ -1,15 +1,71 @@
+import type { ControlReply, GraphControl, RerunEdits } from '../graph/control.js';
 import { computeGraphMetricsForTask } from '../graph/metrics.js';
 import type { Db } from '../store/db.js';
-import { getNode, listEventsPage } from '../store/repo.js';
-import type { EventsPage, SessionInfo } from './apiTypes.js';
+import { getNode, getTask, listEventsPage, RequestClosedError } from '../store/repo.js';
+import type { HumanResponse } from '../human/uiChannel.js';
+import type { EventsPage, NewTaskRequest, SessionInfo } from './apiTypes.js';
 import { nodeDiff } from './diff.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 import { listTaskSummaries, taskSnapshot } from './snapshot.js';
+import { BadRequestError, ConflictError } from './taskRunner.js';
 
 export interface RouteRequest { method: string; pathname: string; query: URLSearchParams; body: Buffer }
 export interface RouteResponse { status: number; body: unknown }
 
-export interface RouteDeps { db: Db; repoPath: string; runner: TaskRunnerApi; serverId: string }
+export interface RouteDeps {
+  db: Db; repoPath: string; runner: TaskRunnerApi; serverId: string;
+  /** How long a request waits for the running task to answer before it is told the answer is queued. */
+  replyTimeoutMs?: number;
+}
+
+export const DEFAULT_REPLY_TIMEOUT_MS = 5000;
+const QUEUED_TEXT = 'queued — the node will act on it when its current step ends';
+const ACTIONS = ['pause', 'resume', 'message', 'rerun', 'revert'] as const;
+type NodeAction = (typeof ACTIONS)[number];
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The JSON object in a request body; a BadRequestError otherwise. */
+function jsonBody(body: Buffer): Record<string, unknown> {
+  let parsed: unknown;
+  try { parsed = JSON.parse(body.toString('utf8')); } catch { throw new BadRequestError('the body is not valid JSON'); }
+  if (!isObject(parsed)) throw new BadRequestError('the body must be a JSON object');
+  return parsed;
+}
+
+/** The call on the task's control that a node action body asks for. */
+function nodeAction(body: Record<string, unknown>): (c: GraphControl, nodeId: string) => Promise<ControlReply> {
+  const action = body.action;
+  if (typeof action !== 'string' || !(ACTIONS as readonly string[]).includes(action)) {
+    throw new BadRequestError(`action must be one of ${ACTIONS.join(', ')}`);
+  }
+  switch (action as NodeAction) {
+    case 'pause': return (c, id) => c.pause(id);
+    case 'resume': return (c, id) => c.resume(id);
+    case 'revert': return (c, id) => c.revert(id);
+    case 'message': {
+      const text = body.text;
+      if (typeof text !== 'string' || text.trim() === '') throw new BadRequestError('message needs a non-empty text');
+      return (c, id) => c.message(id, text);
+    }
+    case 'rerun': {
+      const edits = body.edits ?? {};
+      if (!isObject(edits)) throw new BadRequestError('edits must be an object');
+      return (c, id) => c.rerun(id, edits as RerunEdits);
+    }
+  }
+}
+
+/** `work`'s result, or null when it has not settled within `ms`; the work carries on in the background. */
+async function within<T>(work: Promise<T>, ms: number): Promise<{ value: T } | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  try {
+    return await Promise.race([work.then((value) => ({ value })), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const DEFAULT_EVENTS_LIMIT = 200;
 export const MAX_EVENTS_LIMIT = 1000;
@@ -29,7 +85,8 @@ function intParam(q: URLSearchParams, name: string, min: number): number | undef
 /** The API: every `/api/*` request, already authenticated, ends here. */
 export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise<RouteResponse> {
   const { db } = deps;
-  return async (req) => {
+  const replyMs = deps.replyTimeoutMs ?? DEFAULT_REPLY_TIMEOUT_MS;
+  const route = async (req: RouteRequest): Promise<RouteResponse> => {
     const parts = req.pathname.split('/').filter((p) => p !== '');
     let seg: string[];
     try { seg = parts.map(decodeURIComponent); } catch { return fail(400, 'bad path'); }
@@ -44,8 +101,37 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
       return ok(info);
     }
     if (a === 'tasks' && id === undefined) {
+      if (method === 'POST') {
+        const started = await deps.runner.start(jsonBody(req.body) as unknown as NewTaskRequest);
+        return ok(started);
+      }
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
       return ok(listTaskSummaries(db));
+    }
+    if (a === 'tasks' && id !== undefined && b === 'cancel' && seg.length === 4) {
+      if (method !== 'POST') return fail(405, 'method not allowed');
+      if (!getTask(db, id)) return fail(404, 'task not found');
+      return deps.runner.cancel(id) ? ok({ ok: true }) : fail(409, 'the task is not running');
+    }
+    if (a === 'requests' && id !== undefined && seg.length === 3) {
+      if (method !== 'POST') return fail(405, 'method not allowed');
+      const response = jsonBody(req.body) as unknown as HumanResponse;
+      // A reply of the wrong shape is the page's mistake (TypeError); anything else keeps its own course.
+      const work = Promise.resolve().then(() => deps.runner.respond(id, response)).catch((e: unknown) => {
+        throw e instanceof TypeError ? new BadRequestError(e.message) : e;
+      });
+      const done = await within(work, replyMs);
+      return done ? ok({ ok: true }) : { status: 202, body: { ok: true, queued: true, text: QUEUED_TEXT } };
+    }
+    if (a === 'nodes' && id !== undefined && b === 'actions' && seg.length === 4) {
+      if (method !== 'POST') return fail(405, 'method not allowed');
+      const node = getNode(db, id);
+      if (!node) return fail(404, 'node not found');
+      const call = nodeAction(jsonBody(req.body));
+      const control = deps.runner.control(node.taskId);
+      if (!control) return fail(409, 'the task is not running');
+      const reply = await within(call(control, id), replyMs);
+      return reply ? ok(reply.value) : { status: 202, body: { ok: true, queued: true, text: QUEUED_TEXT } };
     }
     if (a === 'tasks' && id !== undefined && b === undefined && seg.length === 3) {
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
@@ -76,5 +162,16 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
       return d ? ok(d) : fail(404, 'node not found');
     }
     return fail(404, 'not found');
+  };
+  return async (req) => {
+    try {
+      return await route(req);
+    } catch (e) {
+      if (e instanceof BadRequestError) return fail(400, e.message);
+      if (e instanceof ConflictError) return fail(409, e.message);
+      if (e instanceof RequestClosedError) return fail(409, 'request expired');
+      if (e instanceof Error && e.message.startsWith('Request not found')) return fail(404, 'request not found');
+      throw e;
+    }
   };
 }

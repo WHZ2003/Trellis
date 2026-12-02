@@ -1,0 +1,138 @@
+import { VENDORS, isVendor } from '../cli/args.js';
+import type { Vendor } from '../core/types.js';
+import type { GraphControl } from '../graph/control.js';
+import { createCliExecutor, type TurnExecutor } from '../graph/nodeRunner.js';
+import { runGraphTask } from '../graph/orchestrator.js';
+import { DEFAULT_LIMITS, type GraphLimits } from '../graph/scheduler.js';
+import { createUiHumanChannel, type HumanResponse } from '../human/uiChannel.js';
+import { startToolServer, type StartTools } from '../mcp/toolServer.js';
+import type { Db } from '../store/db.js';
+import type { NewTaskRequest } from './apiTypes.js';
+import type { TaskRunnerApi } from './runnerApi.js';
+
+/** The page sent something the service cannot use: the HTTP layer answers 400 with the message. */
+export class BadRequestError extends Error {
+  constructor(message: string) { super(message); this.name = 'BadRequestError'; }
+}
+/** The request is fine but the service's state refuses it: 409. */
+export class ConflictError extends Error {
+  constructor(message: string) { super(message); this.name = 'ConflictError'; }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'autonomy', 'maxParallel', 'gateFixMax']);
+const vendorList = VENDORS.join(', ');
+
+function intField(v: unknown, name: string, min: number, max: number, dflt: number): number {
+  if (v === undefined) return dflt;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+    throw new BadRequestError(`${name} must be an integer from ${min} to ${max}`);
+  }
+  return v;
+}
+
+/** A new-task body checked by the command line's graph-mode rules, with the defaults filled in. */
+export function parseNewTask(body: unknown): Required<NewTaskRequest> {
+  if (!isObject(body)) throw new BadRequestError('the body must be a JSON object');
+  const unknown = Object.keys(body).filter((k) => !FIELDS.has(k));
+  if (unknown.length > 0) throw new BadRequestError(`unknown field(s): ${unknown.join(', ')}`);
+  const text = body.text;
+  if (typeof text !== 'string' || text.trim() === '') throw new BadRequestError('text must be a non-empty text');
+  if (body.title !== undefined && (typeof body.title !== 'string' || body.title.trim() === '')) {
+    throw new BadRequestError('title must be a non-empty text');
+  }
+  const title = typeof body.title === 'string' ? body.title.trim() : ((text.split(/\r?\n/, 1)[0] ?? '').trim().slice(0, 120) || 'Task');
+  const master = body.masterVendor ?? 'claude';
+  if (typeof master !== 'string' || !isVendor(master)) throw new BadRequestError(`master must be one of ${vendorList}`);
+  let vendors: Vendor[] = [...VENDORS];
+  if (body.vendors !== undefined) {
+    const list = body.vendors;
+    if (!Array.isArray(list) || list.length === 0 || !list.every((v) => typeof v === 'string' && isVendor(v))) {
+      throw new BadRequestError(`vendors must be a list of ${vendorList}`);
+    }
+    vendors = [...new Set(list as Vendor[])];
+  }
+  if (!vendors.includes(master)) throw new BadRequestError(`vendors must include the master vendor (${master})`);
+  const models: Partial<Record<Vendor, string>> = {};
+  if (body.models !== undefined) {
+    if (!isObject(body.models)) throw new BadRequestError('models must be an object');
+    for (const [k, m] of Object.entries(body.models)) {
+      if (!isVendor(k)) throw new BadRequestError(`models: unknown vendor "${k}"; use ${vendorList}`);
+      if (typeof m !== 'string' || m.trim() === '') throw new BadRequestError(`${k} model must be a non-empty text`);
+      if (!vendors.includes(k)) throw new BadRequestError(`a ${k} model needs ${k} in vendors`);
+      models[k] = m;
+    }
+  }
+  const autonomy = body.autonomy ?? 'edits';
+  if (autonomy !== 'edits' && autonomy !== 'full') throw new BadRequestError('autonomy must be one of edits, full');
+  return {
+    title, text, masterVendor: master, vendors, models, autonomy,
+    maxParallel: intField(body.maxParallel, 'maxParallel', 1, 8, 2),
+    gateFixMax: intField(body.gateFixMax, 'gateFixMax', 0, 5, 2),
+  };
+}
+
+export interface TaskRunnerDeps {
+  db: Db; repoPath: string; dataDir: string; exec?: TurnExecutor; startTools?: StartTools; limits?: Partial<GraphLimits>;
+  /** Per-turn and whole-task timeouts; the command line's defaults when left out. */
+  turnTimeoutMs?: number; taskTimeoutMs?: number;
+}
+
+interface Active {
+  ac: AbortController; taskId: string | null; control: GraphControl | null; done: Promise<void>;
+}
+
+/**
+ * Runs graph tasks for the web service, one at a time, with the web human channel. Every task and request goes
+ * through the one Db it is given.
+ */
+export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & { closeAll(): Promise<void> } {
+  const { db } = deps;
+  const human = createUiHumanChannel(db);
+  const exec = deps.exec ?? createCliExecutor({ db });
+  let active: Active | null = null;
+  let closed = false;
+
+  return {
+    start(req) {
+      if (closed) return Promise.reject(new ConflictError('the service is shutting down'));
+      let v: Required<NewTaskRequest>;
+      try { v = parseNewTask(req); } catch (e) { return Promise.reject(e instanceof Error ? e : new Error(String(e))); }
+      if (active) return Promise.reject(new ConflictError('a task is already running'));
+      const ac = new AbortController();
+      const me: Active = { ac, taskId: null, control: null, done: Promise.resolve() };
+      active = me;
+      return new Promise<{ taskId: string }>((resolve, reject) => {
+        me.done = runGraphTask({
+          db, repoPath: deps.repoPath, dataDir: deps.dataDir, taskTitle: v.title, taskText: v.text,
+          masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, autonomy: v.autonomy, exec,
+          startTools: deps.startTools ?? startToolServer, human,
+          limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax },
+          turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
+          signal: ac.signal,
+          onControl: (control, taskId) => { me.control = control; me.taskId = taskId; resolve({ taskId }); },
+        }).then((result) => {
+          // A run that ended before it had a task (the repository is not ready) never reported a control.
+          if (me.taskId === null) reject(new BadRequestError(result.error ?? 'the task could not start'));
+        }, (e: unknown) => {
+          if (me.taskId === null) reject(e instanceof Error ? e : new Error(String(e)));
+        }).finally(() => { if (active === me) active = null; });
+      });
+    },
+    cancel(taskId) {
+      if (!active || active.taskId !== taskId) return false;
+      active.ac.abort();
+      return true;
+    },
+    control: (taskId) => (active && active.taskId === taskId ? active.control : null),
+    respond: (requestId: string, response: HumanResponse) => human.respond(requestId, response),
+    running: () => (active && active.taskId !== null ? [active.taskId] : []),
+    async closeAll() {
+      closed = true;
+      const a = active;
+      if (!a) return;
+      a.ac.abort();
+      await a.done;
+    },
+  };
+}
