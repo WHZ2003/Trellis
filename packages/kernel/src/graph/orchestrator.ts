@@ -1,7 +1,6 @@
-import path from 'node:path';
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
-import { addWorktree, branchName, changedFiles, deleteBranch, headCommit, inspectRepo, removeWorktree } from '../git/git.js';
+import { branchName, changedFiles, headCommit, inspectRepo } from '../git/git.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import {
@@ -15,6 +14,7 @@ import { renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderWake, ta
 import { readyToStart, wakeReason, type GraphLimits, type SchedNode } from './scheduler.js';
 import { buildChildReport, type ChildReport } from './summary.js';
 import { createToolHandlers, supersededIds, type RunState } from './toolHandlers.js';
+import { TaskWorkspace } from './workspace.js';
 
 export interface GraphRunInput {
   db: Db; repoPath: string; dataDir: string; taskTitle: string; taskText: string; masterVendor: Vendor;
@@ -85,9 +85,7 @@ class GraphRun {
   private masterTurn: Promise<void> | null = null;
   private readonly merges: { nodeId: string; result: Passed }[] = [];
   private readonly reports: ChildReport[] = [];
-  /** Worktrees still on disk, by node id; branches this task created. */
-  private readonly worktrees = new Map<string, string>();
-  private readonly branches: string[] = [];
+  private ws: TaskWorkspace | null = null;
   private rounds = 0;
   private planNudges = 0;
   private finishNudges = 0;
@@ -120,7 +118,7 @@ class GraphRun {
       try {
         return await this.conclude({ kind: 'fail', error });
       } catch {
-        return this.result('failed', { error, mergedToTarget: false, keptWorktrees: this.worktrees.size > 0 });
+        return this.result('failed', { error, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
       }
     } finally {
       clearTimeout(timer);
@@ -135,16 +133,15 @@ class GraphRun {
     const task = createTask(db, { title: input.taskTitle, description: input.taskText, repoPath: input.repoPath, mode: 'graph' });
     this.taskId = task.id;
     setTaskGitInfo(db, task.id, { targetBranch: repo.branch, baseCommit: repo.head });
-    const dir = this.worktreeDir('master', 1);
+    const ws = this.ws = new TaskWorkspace(input.repoPath, input.dataDir, task.id, (t) => this.notice(t));
+    const dir = ws.dirFor('master', 1);
     const master = createNode(db, {
       taskId: task.id, parentId: null, role: 'orchestrator', vendor: input.masterVendor,
       model: input.models[input.masterVendor] ?? null, brief: input.taskText, cwd: dir, key: 'master', title: input.taskTitle, depth: 0,
     });
     this.masterId = master.id;
     this.masterBranch = branchName(task.id, 'master', 1);
-    await addWorktree(input.repoPath, dir, { branch: this.masterBranch, base: repo.head });
-    this.worktrees.set(master.id, dir);
-    this.branches.push(this.masterBranch);
+    await ws.create(master.id, dir, this.masterBranch, repo.head);
     updateNode(db, master.id, { branch: this.masterBranch, baseCommit: repo.head });
     this.host = await input.startTools(createToolHandlers({
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
@@ -156,10 +153,10 @@ class GraphRun {
 
   private async loop(): Promise<Ending> {
     const { limits, input } = this;
-    let ending = this.startMaster(renderPlannerPrompt({
+    let ending = this.startMaster(tag('kernel', renderPlannerPrompt({
       taskText: input.taskText,
       limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: input.vendors },
-    }));
+    })));
     for (;;) {
       if (this.stopReason) return { kind: 'stop', reason: this.stopReason };
       if (ending) return ending;
@@ -226,13 +223,17 @@ class GraphRun {
     return null;
   }
 
-  /** Scheduler view of the task; nodes created during the master turn in flight are hidden until it ends. */
+  /**
+   * Scheduler view of the task, built from processed events only: a node whose run has settled but whose event
+   * the loop has not handled yet still counts as running (the runner already wrote its terminal status), and
+   * nodes created during the master turn in flight are hidden until it ends.
+   */
   private schedNodes(): SchedNode[] {
     const nodes = listNodes(this.db, this.taskId);
     const edges = listEdges(this.db, this.taskId);
     const superseded = supersededIds(nodes);
     return nodes.filter((n) => !this.state.fresh.has(n.id)).map((n) => ({
-      id: n.id, parentId: n.parentId, status: n.status, superseded: superseded.has(n.id),
+      id: n.id, parentId: n.parentId, status: this.runs.has(n.id) ? 'running' : n.status, superseded: superseded.has(n.id),
       dependsOn: edges.filter((e) => e.kind === 'depends_on' && e.from === n.id).map((e) => e.to),
     }));
   }
@@ -269,14 +270,12 @@ class GraphRun {
     const node = getNode(db, id)!;
     const parent = getNode(db, node.parentId!)!;
     const key = node.key ?? node.id.slice(0, 8);
-    const dir = this.worktreeDir(key, node.version);
+    const dir = this.ws!.dirFor(key, node.version);
     let started: NodeRecord;
     try {
       const base = await headCommit(parent.cwd);
       const branch = node.readOnly ? null : branchName(this.taskId, key, node.version);
-      await addWorktree(input.repoPath, dir, branch ? { branch, base } : { detachedAt: base });
-      this.worktrees.set(id, dir);
-      if (branch) this.branches.push(branch);
+      await this.ws!.create(id, dir, branch, base);
       updateNode(db, id, { cwd: dir, branch, baseCommit: base });
       started = transitionNode(db, id, 'running');
     } catch (e) {
@@ -293,13 +292,16 @@ class GraphRun {
     }).then((result) => this.queue.push({ kind: 'node', nodeId: id, result })));
   }
 
-  /** A passed child is merged into its parent (read-only or unchanged children skip the merge) and reported. */
+  /**
+   * A passed child is merged into its parent and reported. Every writing child goes through the merge, even when
+   * the kernel had nothing left to commit (the agent may have committed itself); only read-only children skip it.
+   */
   private async mergeIntoParent(nodeId: string, result: Passed): Promise<void> {
     const { db } = this;
     const child = getNode(db, nodeId)!;
     if (child.status !== 'verifying') return;
     let error: string | null = null;
-    if (child.branch && result.commit !== null) {
+    if (child.branch) {
       try {
         const merged = await mergeChild({ db, taskId: this.taskId }, getNode(db, child.parentId!)!, child);
         if (!merged.ok) error = `merge conflict: ${merged.conflicts.join(', ')}`;
@@ -316,7 +318,7 @@ class GraphRun {
     const report = buildChildReport({ node: transitionNode(db, nodeId, 'done'), finalText: result.finalText, changedFiles: files, gate: result.gate, status: 'done' });
     updateNode(db, nodeId, { summary: report.summary });
     this.reports.push(report);
-    if (child.readOnly) await this.dropWorktree(nodeId);
+    if (child.readOnly) await this.ws!.drop(nodeId);
   }
 
   private async conclude(ending: Ending): Promise<GraphRunResult> {
@@ -331,7 +333,7 @@ class GraphRun {
     this.closeOpenNodes(ending.kind === 'stop' ? 'canceled' : 'failed', error);
     const status = ending.kind === 'stop' && ending.reason === 'canceled' ? 'canceled' : 'failed';
     setTaskStatus(this.db, this.taskId, status, error);
-    return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.worktrees.size > 0 });
+    return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
   }
 
   /** The master finished as done: with approval, merge its branch into the unchanged target, then clean up. */
@@ -349,34 +351,12 @@ class GraphRun {
     if (problem) {
       this.notice(`The task finished, but Trellis did not merge it into ${target}: ${problem}. The result is on branch ${this.masterBranch}; to merge it yourself, run in ${input.repoPath}: git merge ${this.masterBranch}`);
     } else {
-      await this.removeTaskGitState();
+      await this.ws!.removeAll();
     }
     transitionNode(db, this.masterId, 'done');
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
-    return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.worktrees.size > 0 });
-  }
-
-  private async removeTaskGitState(): Promise<void> {
-    for (const id of [...this.worktrees.keys()]) await this.dropWorktree(id);
-    for (const b of this.branches) {
-      try {
-        await deleteBranch(this.input.repoPath, b);
-      } catch (e) {
-        this.notice(`Trellis could not delete branch ${b}: ${errText(e)}`);
-      }
-    }
-  }
-
-  private async dropWorktree(nodeId: string): Promise<void> {
-    const dir = this.worktrees.get(nodeId);
-    if (!dir) return;
-    try {
-      await removeWorktree(this.input.repoPath, dir);
-      this.worktrees.delete(nodeId);
-    } catch (e) {
-      this.notice(`Trellis could not remove the worktree ${dir}: ${errText(e)}`);
-    }
+    return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });
   }
 
   /** Every node not yet terminal ends: children are canceled, the master moves to `masterTo` when it can. */
@@ -387,10 +367,6 @@ class GraphRun {
       const to = n.id === this.masterId && canTransition(n.status, masterTo) ? masterTo : 'canceled';
       transitionNode(this.db, n.id, to, to === 'failed' && error !== undefined ? { error } : undefined);
     }
-  }
-
-  private worktreeDir(key: string, version: number): string {
-    return path.join(this.input.dataDir, 'wt', this.taskId.slice(0, 8), `${key}-v${version}`);
   }
 
   private notice(text: string): void {

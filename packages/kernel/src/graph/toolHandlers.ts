@@ -74,26 +74,23 @@ async function planSubmit(ctx: HandlerContext, nodeId: string, plan: PlanSpec): 
     };
   }
 
-  const ids = createChildren(ctx, plan, existing);
+  // Approval comes first: a refused plan leaves nothing behind and can be resubmitted as is.
   if (!(await requestApproval(db, taskId, ctx.human, 'plan', describePlan(plan)))) {
-    return { ok: false, text: 'The plan was not approved.' };
+    return { ok: false, text: 'The plan was not approved. Revise it and call plan_submit again.' };
   }
-  for (const id of ids) {
-    transitionNode(db, id, 'approved');
-    transitionNode(db, id, 'queued');
-  }
+  createQueuedChildren(ctx, plan, existing);
   setTaskPlan(db, taskId, JSON.stringify(plan));
   state.planAccepted = true;
   return {
     ok: true,
-    text: `Plan accepted with ${ids.length} node(s): ${plan.nodes.map((n) => n.key).join(', ')}. End your turn now; you will be woken when the nodes have results.`,
+    text: `Plan accepted with ${plan.nodes.length} node(s): ${plan.nodes.map((n) => n.key).join(', ')}. End your turn now; you will be woken when the nodes have results.`,
   };
 }
 
-/** Creates the plan's nodes as `pending` children of the master, with dispatch and depends_on edges. */
-function createChildren(ctx: HandlerContext, plan: PlanSpec, existing: NodeRecord[]): string[] {
+/** Creates the approved plan's nodes as queued children of the master, with dispatch and depends_on edges. */
+function createQueuedChildren(ctx: HandlerContext, plan: PlanSpec, existing: NodeRecord[]): void {
   const { db, taskId, masterId } = ctx;
-  return db.transaction((): string[] => {
+  db.transaction((): void => {
     const idByKey = new Map<string, string>(existing.flatMap((n) => (n.key ? [[n.key, n.id] as [string, string]] : [])));
     const created = plan.nodes.map((spec) => {
       const vendor = spec.vendor ?? ctx.masterVendor;
@@ -114,7 +111,10 @@ function createChildren(ctx: HandlerContext, plan: PlanSpec, existing: NodeRecor
         if (to) addEdge(db, { taskId, from: created[i]!.id, to, kind: 'depends_on' });
       }
     });
-    return created.map((n) => n.id);
+    for (const n of created) {
+      transitionNode(db, n.id, 'approved');
+      transitionNode(db, n.id, 'queued');
+    }
   })();
 }
 

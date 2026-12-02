@@ -2,14 +2,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { headlessHuman } from '../../src/graph/human.js';
+import { headlessHuman, type HumanChannel } from '../../src/graph/human.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { countMetrics, getNode, getTask, listNodes } from '../../src/store/repo.js';
+import { countMetrics, getNode, getTask, listEdges, listNodes } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 
@@ -36,7 +36,7 @@ const exists = (...files: string[]): string =>
 const spec = (key: string, over: Partial<PlanNodeSpec> = {}): PlanNodeSpec => ({
   key, title: `Title ${key}`, goal: `Goal of ${key}`, deliverables: `${key}.txt`, doneCommands: [exists(`${key}.txt`)], ...over,
 });
-const isPlanning = (p: string): boolean => p.startsWith('You are the master agent');
+const isPlanning = (p: string): boolean => p.startsWith('[from: kernel]\nYou are the master agent');
 const isWake = (p: string): boolean => p.startsWith('[from: kernel]\nChild nodes have finished');
 const untilAborted = (s: AbortSignal): Promise<ScriptResult> => new Promise((resolve) => {
   const done = (): void => resolve({ ok: false, canceled: true, exitCode: null });
@@ -99,6 +99,8 @@ test('happy path: plan, two dependent children, one barrier wake, finish, merged
   expect(master[0]).toMatchObject({
     resume: false, autonomy: 'edits', allowCommands: [], noSubagents: false, mcp: { url: `memory://${r.masterNodeId}` },
   });
+  expect(master[0]!.prompt.startsWith('[from: kernel]\n')).toBe(true);
+  expect(master[0]!.prompt).toContain('[from: user]\nBuild the demo.');
   const wake = master[1]!;
   expect(wake.resume).toBe(true);
   expect(wake.prompt.startsWith('[from: kernel]\n')).toBe(true);
@@ -128,9 +130,10 @@ test('never runs more than maxParallel children at once', async () => {
   const h = harness(planThenFinish({ nodes: [spec('one'), spec('two'), spec('three')] }), async (i) => {
     active++;
     peak = Math.max(peak, active);
-    // Hold the slot until a second child runs alongside (bounded), so a third start would be observed.
+    // Wait (bounded) until a second child runs alongside, then keep both slots busy for much longer than one node
+    // start takes (~150 ms: commit lookup + worktree), so a third start beyond the cap would be observed.
     for (const until = Date.now() + 3000; peak < 2 && Date.now() < until;) await sleep(20);
-    await sleep(50);
+    await sleep(500);
     active--;
     return writeOwnFile(i);
   }, { limits: { maxParallel: 2 } });
@@ -172,6 +175,88 @@ test('a child that fails its gate wakes the master with the evidence; finishing 
   expect(fs.existsSync(alpha.cwd) && fs.existsSync(getNode(db, r.masterNodeId)!.cwd)).toBe(true);
   expect(gitBranches(repo.dir, 'trellis/*')).toHaveLength(2);
   expect(countMetrics(db, r.taskId).gate_fail).toBe(2);
+}, T);
+
+test('barrier: a child that fails while another is being merged is reported in the same single wake', async () => {
+  const wakes: string[] = [];
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha'), spec('beta')] });
+    else if (isWake(i.prompt)) {
+      wakes.push(i.prompt);
+      await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'beta broke' });
+    }
+    return {};
+  }, async (i) => {
+    if (i.node.key === 'alpha') return writeOwnFile(i);
+    // The loop releases alpha's endpoint when it processes alpha's event, right before merging alpha (many git
+    // calls). beta fails at that moment, so the runner writes beta's `failed` status while the loop is still busy
+    // with alpha and has not processed beta's event yet.
+    const alphaId = listNodes(db, i.node.taskId).find((n) => n.key === 'alpha')!.id;
+    for (const until = Date.now() + 10_000; h.host.registered().has(alphaId) && Date.now() < until;) await sleep(5);
+    return { ok: false, error: 'beta broke', exitCode: 1 };
+  });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain('### alpha: Title alpha [done]');
+  expect(wakes[0]).toContain('### beta: Title beta [failed]');
+  expect(wakes[0]).toContain('Error: beta broke');
+  expect(h.masterCalls()).toHaveLength(2);
+  expect(countMetrics(db, r.taskId).kernel_nudge).toBe(0);
+}, T);
+
+test('a refused plan creates nothing and the same plan can be resubmitted', async () => {
+  const asked: string[] = [];
+  let refusals = 0;
+  const human: HumanChannel = {
+    headless: false,
+    ask: async () => 'unused',
+    approve: async (kind) => {
+      asked.push(kind);
+      return !(kind === 'plan' && refusals++ === 0);
+    },
+  };
+  const plan: PlanSpec = { nodes: [spec('alpha')] };
+  const replies: ToolReply[] = [];
+  let afterRefusal: { keys: (string | null)[]; edges: number } | undefined;
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) {
+      replies.push(await tools.planSubmit(i.node.id, plan));
+      afterRefusal = { keys: listNodes(db, i.node.taskId).map((n) => n.key), edges: listEdges(db, i.node.taskId).length };
+      replies.push(await tools.planSubmit(i.node.id, plan));
+    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    return {};
+  }, writeOwnFile, { human });
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies[0]!.ok).toBe(false);
+  expect(replies[0]!.text).toContain('not approved');
+  expect(afterRefusal).toEqual({ keys: ['master'], edges: 0 });
+  expect(replies[1]!.ok).toBe(true);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(statuses(r.taskId)).toEqual([['master', 'done'], ['alpha', 'done']]);
+  expect(asked).toEqual(['plan', 'plan', 'final_merge']);
+  expect(countMetrics(db, r.taskId).auto_approval).toBe(0); // a person answered: nothing automatic to record
+}, T);
+
+test('a child that commits its own work still has it merged into the target', async () => {
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i) => {
+    fs.writeFileSync(path.join(i.node.cwd, 'alpha.txt'), 'alpha\n');
+    git(i.node.cwd, 'add', 'alpha.txt');
+    git(i.node.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'agent committed alpha');
+    return { finalText: 'committed it myself' };
+  });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(fs.existsSync(path.join(repo.dir, 'alpha.txt'))).toBe(true);
+  expect(git(repo.dir, 'log', '--format=%s', 'main')).toContain('agent committed alpha');
+  const alpha = listNodes(db, r.taskId).find((n) => n.key === 'alpha')!;
+  expect(alpha).toMatchObject({ status: 'done', summary: 'committed it myself' });
 }, T);
 
 test('task_finish done is refused while a child is not done', async () => {
