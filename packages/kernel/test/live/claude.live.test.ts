@@ -5,7 +5,7 @@ import { test } from 'vitest';
 import { claudeAdapter } from '../../src/adapters/claude/index.js';
 import { LIVE_TIMEOUT_MS, notLoggedInCase, pongAndResumeCase, removeDir } from './sharedCases.js';
 
-// Real Claude Code CLI; runs only with GA_LIVE=1. Uses the user's default (logged-in) config for the first test.
+// Real Claude Code CLI; runs only with TRELLIS_LIVE=1. Uses the user's default (logged-in) config for the first test.
 test('live: PONG, then resume the same session', async () => {
   await pongAndResumeCase(claudeAdapter);
 }, LIVE_TIMEOUT_MS);

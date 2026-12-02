@@ -2,24 +2,24 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 搭好编排内核的地基：能用官方 `claude` 或 `codex` 跑一个单节点任务，把事件流统一、存进 SQLite，算出指标，并通过无头命令行 `graph-agent run --mode single-claude|single-codex` 驱动——这正是设计文档 §15.2 的"单 agent 基线"。
+**Goal:** 搭好编排内核的地基：能用官方 `claude` 或 `codex` 跑一个单节点任务，把事件流统一、存进 SQLite，算出指标，并通过无头命令行 `trellis run --mode single-claude|single-codex` 驱动——这正是设计文档 §15.2 的"单 agent 基线"。
 
 **Architecture:** npm workspaces 单仓库，第一个包 `packages/kernel`（TypeScript、ESM、Node ≥ 22）。每一轮对话 = 启动一次官方 CLI 进程（提示词走 stdin，用会话 id 续接），通用的进程运行器负责逐行读 JSONL、超时、取消、杀进程树；每个厂商只提供"拼命令"和"解析一行"两个函数。节点状态机在第一个任务里就按设计文档的完整状态集实现，后续计划直接复用。
 
 **Tech Stack:** Node.js ≥ 22、TypeScript 5（strict）、Vitest、better-sqlite3、cross-spawn、tree-kill、`node:util` 的 `parseArgs`。
 
-**Spec:** `docs/superpowers/specs/2026-12-01-graph-agent-design.md`（执行者需同时阅读）
+**Spec:** `docs/superpowers/specs/2026-12-01-trellis-design.md`（执行者需同时阅读）
 
 ## Global Constraints
 
 - Node.js `>=22`；TypeScript `strict: true`；ESM（`"type": "module"`，`module: NodeNext`）。
 - 必须在 Windows 11 原生和 Linux（WSL2）上都能运行；路径一律用 `node:path` / `node:os`，不写死分隔符或盘符（设计文档 §3.1）。
 - 只启动官方、未修改的 `claude` / `codex` 可执行文件；**绝不读取、复制、记录凭据文件或令牌**；API key 只在启动子进程时通过环境变量传入，不写进数据库、事件、日志或指标（§1.3、§13）。
-- 不往用户仓库里写本系统的文件（不写 CLAUDE.md / AGENTS.md / 数据库）；内核数据放在 `~/.graph-agent/` 下（§8.4）。
+- 不往用户仓库里写本系统的文件（不写 CLAUDE.md / AGENTS.md / 数据库）；内核数据放在 `~/.trellis/` 下（§8.4）。
 - 依赖只能是 MIT / Apache-2.0 / BSD / ISC 许可（§1.3）。
-- 产品和命令名用 `graph-agent`，不含任何厂商名（§1.3）。
+- 产品和命令名用 `trellis`，不含任何厂商名（§1.3）。
 - 提示词一律通过 stdin 传给 CLI，绝不放进命令行参数（Windows 命令行有约 32k 字符上限）。
-- 调用真实 CLI 的测试只在环境变量 `GA_LIVE=1` 时运行；默认测试不联网、不花额度。
+- 调用真实 CLI 的测试只在环境变量 `TRELLIS_LIVE=1` 时运行；默认测试不联网、不花额度。
 - `full` 自主级别（跳过权限确认）只用于 WSL2 跑分；在 Windows 上使用时打印警告。
 
 ## Review Focus
@@ -39,7 +39,7 @@ package.json                      # npm workspaces 根，private
 tsconfig.base.json
 .gitattributes                    # *.jsonl 保持 LF（夹具逐行解析）
 packages/kernel/
-  package.json                    # name @graph-agent/kernel，bin graph-agent
+  package.json                    # name @trellis/kernel，bin trellis
   tsconfig.json  tsconfig.build.json  vitest.config.ts
   src/
     core/types.ts                 # 所有共享类型（状态、事件、适配器接口、记录）
@@ -144,7 +144,7 @@ export interface NodeMetrics { durationMs: number; turns: number; inputTokens: n
 
 - [ ] **Step 1：建脚手架**
 
-根 `package.json`：`private: true`、`workspaces: ["packages/*"]`、`engines.node: ">=22"`、脚本 `build` / `test` / `typecheck` 分别转发给 `-w @graph-agent/kernel`。`packages/kernel/package.json`：`type: module`、`bin: { "graph-agent": "dist/cli/main.js" }`、脚本 `build: tsc -p tsconfig.build.json`、`test: vitest run`、`typecheck: tsc --noEmit`。开发依赖：`typescript`、`vitest`、`@types/node`、`@types/better-sqlite3`、`@types/cross-spawn`；运行依赖：`better-sqlite3`、`cross-spawn`、`tree-kill`。`vitest.config.ts`：只有当 `process.env.GA_LIVE === '1'` 时才包含 `test/live/**`，否则排除。`.gitattributes`：`*.jsonl text eol=lf`。运行 `npm install`。
+根 `package.json`：`private: true`、`workspaces: ["packages/*"]`、`engines.node: ">=22"`、脚本 `build` / `test` / `typecheck` 分别转发给 `-w @trellis/kernel`。`packages/kernel/package.json`：`type: module`、`bin: { "trellis": "dist/cli/main.js" }`、脚本 `build: tsc -p tsconfig.build.json`、`test: vitest run`、`typecheck: tsc --noEmit`。开发依赖：`typescript`、`vitest`、`@types/node`、`@types/better-sqlite3`、`@types/cross-spawn`；运行依赖：`better-sqlite3`、`cross-spawn`、`tree-kill`。`vitest.config.ts`：只有当 `process.env.TRELLIS_LIVE === '1'` 时才包含 `test/live/**`，否则排除。`.gitattributes`：`*.jsonl text eol=lf`。运行 `npm install`。
 
 - [ ] **Step 2：写失败的测试** `test/core/stateMachine.test.ts`
 
@@ -172,14 +172,14 @@ test('done only via verifying', () => expect(canTransition('running','done')).to
 
 - [ ] **Step 3：运行确认失败**
 
-Run: `npm test -w @graph-agent/kernel -- test/core`
+Run: `npm test -w @trellis/kernel -- test/core`
 Expected: FAIL（模块不存在）
 
 - [ ] **Step 4：实现 `types.ts` 和 `stateMachine.ts`**（迁移表写成 `Record<NodeStatus, readonly NodeStatus[]>` 常量）
 
 - [ ] **Step 5：运行测试和类型检查**
 
-Run: `npm test -w @graph-agent/kernel -- test/core` 和 `npm run typecheck`
+Run: `npm test -w @trellis/kernel -- test/core` 和 `npm run typecheck`
 Expected: 6 个测试 PASS；类型检查无错误
 
 - [ ] **Step 6：提交**
@@ -253,14 +253,14 @@ test('appendEvent assigns per-node seq starting at 1', () => {
 
 - [ ] **Step 2：运行确认失败**
 
-Run: `npm test -w @graph-agent/kernel -- test/store`
+Run: `npm test -w @trellis/kernel -- test/store`
 Expected: FAIL
 
 - [ ] **Step 3：实现 `db.ts` 和 `repo.ts`**
 
 - [ ] **Step 4：运行确认通过**
 
-Run: `npm test -w @graph-agent/kernel -- test/store`
+Run: `npm test -w @trellis/kernel -- test/store`
 Expected: 6 个测试 PASS
 
 - [ ] **Step 5：提交**
@@ -353,14 +353,14 @@ test('works when cwd has spaces and Chinese characters', async () => {
 
 - [ ] **Step 2：运行确认失败**
 
-Run: `npm test -w @graph-agent/kernel -- test/proc`
+Run: `npm test -w @trellis/kernel -- test/proc`
 Expected: FAIL
 
 - [ ] **Step 3：实现 `fake-cli.mjs` 和 `runTurn.ts`**
 
 - [ ] **Step 4：运行确认通过**（Windows 上运行一次；如果手边有 WSL2，再在 WSL2 里运行一次）
 
-Run: `npm test -w @graph-agent/kernel -- test/proc`
+Run: `npm test -w @trellis/kernel -- test/proc`
 Expected: 8 个测试 PASS
 
 - [ ] **Step 5：提交**
@@ -471,14 +471,14 @@ test('never throws on junk', () => {
 
 - [ ] **Step 3：运行确认失败**
 
-Run: `npm test -w @graph-agent/kernel -- test/adapters/claude`
+Run: `npm test -w @trellis/kernel -- test/adapters/claude`
 Expected: FAIL
 
 - [ ] **Step 4：实现 `command.ts`、`parse.ts`、`index.ts`**
 
 - [ ] **Step 5：运行确认通过**
 
-Run: `npm test -w @graph-agent/kernel -- test/adapters/claude`
+Run: `npm test -w @trellis/kernel -- test/adapters/claude`
 Expected: 10 个测试 PASS
 
 - [ ] **Step 6：写 live 测试** `test/live/claude.live.test.ts`（每个测试超时 120 秒，`cwd` 为新建的临时 git 目录）
@@ -499,7 +499,7 @@ test('not logged in fails fast instead of hanging', async () => {
 
 - [ ] **Step 7：运行 live 测试**
 
-Run（PowerShell）：`$env:GA_LIVE='1'; npm test -w @graph-agent/kernel -- test/live/claude.live.test.ts`
+Run（PowerShell）：`$env:TRELLIS_LIVE='1'; npm test -w @trellis/kernel -- test/live/claude.live.test.ts`
 Expected: 2 个测试 PASS。第二个测试会用空配置目录启动，不会动到用户的登录。
 
 - [ ] **Step 8：提交**
@@ -612,14 +612,14 @@ test('never throws on junk', () => {
 
 - [ ] **Step 3：运行确认失败**
 
-Run: `npm test -w @graph-agent/kernel -- test/adapters/codex`
+Run: `npm test -w @trellis/kernel -- test/adapters/codex`
 Expected: FAIL
 
 - [ ] **Step 4：实现 `command.ts`、`parse.ts`、`index.ts`**
 
 - [ ] **Step 5：运行确认通过**
 
-Run: `npm test -w @graph-agent/kernel -- test/adapters/codex`
+Run: `npm test -w @trellis/kernel -- test/adapters/codex`
 Expected: 9 个测试 PASS
 
 - [ ] **Step 6：写 live 测试** `test/live/codex.live.test.ts`
@@ -628,7 +628,7 @@ Expected: 9 个测试 PASS
 
 - [ ] **Step 7：运行 live 测试**
 
-Run（PowerShell）：`$env:GA_LIVE='1'; npm test -w @graph-agent/kernel -- test/live/codex.live.test.ts`
+Run（PowerShell）：`$env:TRELLIS_LIVE='1'; npm test -w @trellis/kernel -- test/live/codex.live.test.ts`
 Expected: 2 个测试 PASS
 
 - [ ] **Step 8：提交**
@@ -724,14 +724,14 @@ test('abort ends canceled for node and task', async () => {
 
 - [ ] **Step 2：运行确认失败**
 
-Run: `npm test -w @graph-agent/kernel -- test/run`
+Run: `npm test -w @trellis/kernel -- test/run`
 Expected: FAIL
 
 - [ ] **Step 3：实现 `metrics.ts`、`registry.ts`、`singleNode.ts` 和 `test/helpers/fakeAdapter.ts`**
 
 - [ ] **Step 4：运行确认通过**
 
-Run: `npm test -w @graph-agent/kernel -- test/run`
+Run: `npm test -w @trellis/kernel -- test/run`
 Expected: 6 个测试 PASS
 
 - [ ] **Step 5：提交**
@@ -743,7 +743,7 @@ git commit -m "feat(kernel): single-node run with event persistence and metrics"
 
 ---
 
-### Task 7：无头命令行 `graph-agent`
+### Task 7：无头命令行 `trellis`
 
 **Files:**
 - Create: `packages/kernel/src/cli/args.ts`, `packages/kernel/src/cli/dataDir.ts`, `packages/kernel/src/cli/output.ts`, `packages/kernel/src/cli/main.ts`
@@ -761,7 +761,7 @@ export function parseRunArgs(argv: string[]): RunArgs;   // 参数不合法时�
 export class UsageError extends Error {}
 // dataDir.ts
 export function projectDataDir(repoPath: string, home?: string): string;
-// = <home>/.graph-agent/projects/<sha256(规范化后的绝对路径).slice(0,12)>
+// = <home>/.trellis/projects/<sha256(规范化后的绝对路径).slice(0,12)>
 // 规范化：path.resolve，去掉末尾分隔符；Windows 上统一转小写
 // output.ts
 export interface MetricsJson { taskId: string; nodeId: string; mode: RunMode; status: 'done'|'failed'|'canceled';
@@ -773,8 +773,8 @@ export function autonomyWarning(a: Autonomy, platform: NodeJS.Platform): string 
 ```
 
 `main.ts` 的命令：
-- `graph-agent run --task <文件> --repo <目录> --mode single-claude|single-codex [--model M] [--autonomy edits|full] [--config-dir D] [--timeout-min N] [--data-dir D] [--out 文件]`：读任务文件（UTF-8），任务标题取文件的第一行。数据库路径为 `<data-dir 或 projectDataDir(repo)>/graph-agent.db`。收到 `SIGINT` 时中止运行。事件以一行一个的简短文本打印到 stderr。结束时把 `MetricsJson` 写到 `--out` 指定的文件（没有指定就打印到 stdout），再按 `exitCodeFor` 退出。`UsageError` 打印用法，退出码 2。
-- `graph-agent doctor`：对两个适配器各跑一次 `versionCommand()`，每行打印 `claude: <版本>` 或 `claude: not found`；两个都找到时退出码为 0，否则为 1。
+- `trellis run --task <文件> --repo <目录> --mode single-claude|single-codex [--model M] [--autonomy edits|full] [--config-dir D] [--timeout-min N] [--data-dir D] [--out 文件]`：读任务文件（UTF-8），任务标题取文件的第一行。数据库路径为 `<data-dir 或 projectDataDir(repo)>/trellis.db`。收到 `SIGINT` 时中止运行。事件以一行一个的简短文本打印到 stderr。结束时把 `MetricsJson` 写到 `--out` 指定的文件（没有指定就打印到 stdout），再按 `exitCodeFor` 退出。`UsageError` 打印用法，退出码 2。
+- `trellis doctor`：对两个适配器各跑一次 `versionCommand()`，每行打印 `claude: <版本>` 或 `claude: not found`；两个都找到时退出码为 0，否则为 1。
 
 - [ ] **Step 1：写失败的测试**
 
@@ -795,7 +795,7 @@ test('parses numbers and autonomy', () => {
 // dataDir.test.ts
 test('same repo, different spelling → same dir under home', () => {
   const a = projectDataDir('/tmp/仓库/', '/home/u'); const b = projectDataDir('/tmp/仓库', '/home/u');
-  expect(a).toBe(b); expect(a).toMatch(/[\\/]\.graph-agent[\\/]projects[\\/][0-9a-f]{12}$/);
+  expect(a).toBe(b); expect(a).toMatch(/[\\/]\.trellis[\\/]projects[\\/][0-9a-f]{12}$/);
 });
 // output.test.ts
 test('metrics json shape', () => {
@@ -811,7 +811,7 @@ test('full autonomy warns on Windows only', () => {
 
 - [ ] **Step 2：运行确认失败**
 
-Run: `npm test -w @graph-agent/kernel -- test/cli`
+Run: `npm test -w @trellis/kernel -- test/cli`
 Expected: FAIL
 
 - [ ] **Step 3：实现 `args.ts`（用 `node:util` 的 `parseArgs`）、`dataDir.ts`、`output.ts`、`main.ts`**
@@ -831,13 +831,13 @@ node packages/kernel/dist/cli/main.js run --task "C:\Temp\ga 冒烟\task.md" --r
 node packages/kernel/dist/cli/main.js run --task "C:\Temp\ga 冒烟\task.md" --repo "C:\Temp\ga 冒烟\仓库" --mode single-codex --out "C:\Temp\ga 冒烟\codex.json"
 ```
 
-Expected：`doctor` 打印两个版本号，退出码 0；两次 `run` 退出码均为 0；两个 JSON 文件里 `status` 都是 `"done"`，`toolCalls > 0`；`claude.json` 的 `costUsd` 是数字，`codex.json` 的是 `null`；仓库里出现 `add.py`，且没有出现任何 `graph-agent` 自己的文件。再运行一次 `run`，在它跑到一半时按 Ctrl+C：退出码为 130，任务管理器里没有残留的 `claude` 或 `node` 子进程。
+Expected：`doctor` 打印两个版本号，退出码 0；两次 `run` 退出码均为 0；两个 JSON 文件里 `status` 都是 `"done"`，`toolCalls > 0`；`claude.json` 的 `costUsd` 是数字，`codex.json` 的是 `null`；仓库里出现 `add.py`，且没有出现任何 `trellis` 自己的文件。再运行一次 `run`，在它跑到一半时按 Ctrl+C：退出码为 130，任务管理器里没有残留的 `claude` 或 `node` 子进程。
 
 - [ ] **Step 6：提交**
 
 ```bash
 git add packages/kernel/src/cli packages/kernel/test/cli
-git commit -m "feat(kernel): headless graph-agent CLI (run, doctor) with metrics output"
+git commit -m "feat(kernel): headless trellis CLI (run, doctor) with metrics output"
 ```
 
 ---

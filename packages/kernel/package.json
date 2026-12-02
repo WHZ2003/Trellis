@@ -1,10 +1,10 @@
 {
-  "name": "@graph-agent/kernel",
+  "name": "@trellis/kernel",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "bin": {
-    "graph-agent": "dist/cli/main.js"
+    "trellis": "dist/cli/main.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

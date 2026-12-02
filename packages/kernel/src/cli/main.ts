@@ -37,7 +37,7 @@ async function cmdRun(argv: string[]): Promise<number> {
   const { openDb } = await import('../store/db.js');
   const { runSingleNode } = await import('../run/singleNode.js');
   const dataDir = args.dataDir ?? projectDataDir(args.repo);
-  const db = openDb(path.join(dataDir, 'graph-agent.db'));
+  const db = openDb(path.join(dataDir, 'trellis.db'));
   const ac = new AbortController();
   const onSignal = (): void => ac.abort();
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];

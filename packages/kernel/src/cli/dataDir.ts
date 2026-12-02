@@ -8,5 +8,5 @@ export function projectDataDir(repoPath: string, home: string = os.homedir()): s
   while (p.length > root.length && (p.endsWith('/') || p.endsWith('\\'))) p = p.slice(0, -1);
   if (process.platform === 'win32') p = p.toLowerCase();
   const hash = createHash('sha256').update(p, 'utf8').digest('hex').slice(0, 12);
-  return path.join(home, '.graph-agent', 'projects', hash);
+  return path.join(home, '.trellis', 'projects', hash);
 }

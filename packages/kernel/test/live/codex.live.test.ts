@@ -5,7 +5,7 @@ import { test } from 'vitest';
 import { codexAdapter } from '../../src/adapters/codex/index.js';
 import { LIVE_TIMEOUT_MS, notLoggedInCase, pongAndResumeCase, removeDir } from './sharedCases.js';
 
-// Real Codex CLI; runs only with GA_LIVE=1. Uses the user's default (logged-in) config for the first test.
+// Real Codex CLI; runs only with TRELLIS_LIVE=1. Uses the user's default (logged-in) config for the first test.
 test('live: PONG, then resume the same session', async () => {
   await pongAndResumeCase(codexAdapter);
 }, LIVE_TIMEOUT_MS);

@@ -10,10 +10,10 @@ export interface RunArgs { task: string; repo: string; mode: RunMode; model?: st
   configDir?: string; timeoutMin: number; dataDir?: string; out?: string }
 
 export const USAGE = `Usage:
-  graph-agent run --task <file> --repo <dir> --mode single-claude|single-codex
+  trellis run --task <file> --repo <dir> --mode single-claude|single-codex
                   [--model M] [--autonomy edits|full] [--config-dir D]
                   [--timeout-min N] [--data-dir D] [--out <file>] [--no-human]
-  graph-agent doctor`;
+  trellis doctor`;
 
 /** setTimeout's maximum delay is 2^31-1 ms. */
 const MAX_TIMEOUT_MIN = 35791;
