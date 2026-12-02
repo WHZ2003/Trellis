@@ -4,7 +4,7 @@ import path from 'node:path';
 
 export type Db = Database.Database;
 
-const MIGRATIONS: readonly string[] = [
+export const MIGRATIONS: readonly string[] = [
   `
   CREATE TABLE tasks (
     id TEXT PRIMARY KEY,
@@ -43,6 +43,48 @@ const MIGRATIONS: readonly string[] = [
     payload_json TEXT NOT NULL,
     UNIQUE(node_id, seq)
   );
+  `,
+  `
+  ALTER TABLE tasks ADD COLUMN target_branch TEXT;
+  ALTER TABLE tasks ADD COLUMN base_commit TEXT;
+  ALTER TABLE tasks ADD COLUMN plan_json TEXT;
+  ALTER TABLE nodes ADD COLUMN node_key TEXT;
+  ALTER TABLE nodes ADD COLUMN title TEXT NOT NULL DEFAULT '';
+  ALTER TABLE nodes ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE nodes ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE nodes ADD COLUMN done_commands_json TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE nodes ADD COLUMN branch TEXT;
+  ALTER TABLE nodes ADD COLUMN base_commit TEXT;
+  ALTER TABLE nodes ADD COLUMN gate_attempts INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE nodes ADD COLUMN summary TEXT;
+  ALTER TABLE nodes ADD COLUMN supersedes TEXT;
+  CREATE TABLE edges (
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    from_node TEXT NOT NULL REFERENCES nodes(id),
+    to_node TEXT NOT NULL REFERENCES nodes(id),
+    kind TEXT NOT NULL,
+    UNIQUE(from_node, to_node, kind)
+  );
+  CREATE INDEX idx_edges_task ON edges(task_id);
+  CREATE TABLE ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    parent_node_id TEXT NOT NULL REFERENCES nodes(id),
+    round INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    at TEXT NOT NULL
+  );
+  CREATE INDEX idx_ledger_parent ON ledger(task_id, parent_node_id);
+  CREATE TABLE metric_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    node_id TEXT REFERENCES nodes(id),
+    kind TEXT NOT NULL,
+    detail_json TEXT,
+    at TEXT NOT NULL
+  );
+  CREATE INDEX idx_metric_task ON metric_events(task_id);
   `,
 ];
 

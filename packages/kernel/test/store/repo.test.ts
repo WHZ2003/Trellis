@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { openDb, type Db } from '../../src/store/db.js';
-import { appendEvent, createNode, createTask, getNode, getTask, listEvents, setTaskStatus, transitionNode } from '../../src/store/repo.js';
+import { addEdge, appendEvent, appendLedger, countMetrics, createNode, createTask, getNode, getTask, listEdges, listEvents,
+  listLedger, listNodes, recordMetric, repointDependencies, setTaskGitInfo, setTaskPlan, setTaskStatus, transitionNode, updateNode } from '../../src/store/repo.js';
 import { IllegalTransitionError } from '../../src/core/stateMachine.js';
 
 let tmp: string;
@@ -72,4 +73,74 @@ test('appendEvent assigns per-node seq starting at 1', () => {
   expect(appendEvent(d, n.id, { kind: 'assistant_text', text: 'b' })).toBe(2);
   expect(appendEvent(d, other.id, { kind: 'assistant_text', text: 'c' })).toBe(1);
   expect(listEvents(d, n.id).map(e => e.event)).toEqual([{ kind: 'assistant_text', text: 'a' }, { kind: 'assistant_text', text: 'b' }]);
+});
+
+function graphSetup() {
+  db = openDb(f);
+  const d = db;
+  const t = createTask(d, { title: 't', description: 'd', repoPath: 'D:/仓库', mode: 'graph' });
+  const m = createNode(d, { taskId: t.id, parentId: null, role: 'manager', vendor: 'claude', model: null, brief: 'm', cwd: tmp });
+  const n = createNode(d, { taskId: t.id, parentId: m.id, role: 'general-engineer', vendor: 'codex', model: null,
+    brief: 'b', cwd: tmp, key: 'api', title: 'API', depth: 1, doneCommands: ['npm test'] });
+  return { d, t, m, n };
+}
+
+test('graph nodes round-trip plan fields', () => {
+  const { d, n } = graphSetup();
+  expect(getNode(d, n.id)).toMatchObject({ key: 'api', title: 'API', depth: 1, readOnly: false,
+    doneCommands: ['npm test'], gateAttempts: 0, branch: null, supersedes: null, version: 1, summary: null, baseCommit: null });
+});
+test('plain createNode reproduces Plan 1 defaults; listNodes is in creation order', () => {
+  const { d, t, m, n } = graphSetup();
+  expect(m).toMatchObject({ key: null, title: '', depth: 0, readOnly: false, doneCommands: [], version: 1 });
+  expect(listNodes(d, t.id).map(x => x.id)).toEqual([m.id, n.id]);
+});
+test('updateNode patches only the given fields', () => {
+  const { d, n } = graphSetup();
+  const u = updateNode(d, n.id, { branch: 'trellis/x/api-v1', gateAttempts: 2 });
+  expect(u).toMatchObject({ branch: 'trellis/x/api-v1', gateAttempts: 2, brief: 'b', key: 'api' });
+});
+test('updateNode can clear an error with null', () => {
+  const { d, n } = graphSetup();
+  transitionNode(d, n.id, 'needs_attention', { error: 'boom' });
+  expect(getNode(d, n.id)!.error).toBe('boom');
+  expect(updateNode(d, n.id, { error: null }).error).toBeNull();
+});
+test('edges, ledger and metrics are stored per task', () => {
+  const { d, t, m, n: a } = graphSetup();
+  const b = createNode(d, { taskId: t.id, parentId: m.id, role: 'r', vendor: 'claude', model: null, brief: 'b', cwd: tmp });
+  addEdge(d, { taskId: t.id, from: b.id, to: a.id, kind: 'depends_on' });
+  expect(listEdges(d, t.id)).toEqual([{ from: b.id, to: a.id, kind: 'depends_on' }]);
+  recordMetric(d, { taskId: t.id, kind: 'gate_fail' });
+  recordMetric(d, { taskId: t.id, nodeId: a.id, kind: 'gate_fail', detail: { n: 1 } });
+  const c = countMetrics(d, t.id);
+  expect(c.gate_fail).toBe(2); expect(c.stall).toBe(0);
+  appendLedger(d, { taskId: t.id, parentNodeId: m.id, round: 1, source: 'kernel',
+    entry: { satisfied: false, looping: false, progressing: true, next: 'wait' } });
+  expect(listLedger(d, t.id, m.id)).toHaveLength(1);
+  expect(listLedger(d, t.id, m.id)[0]).toMatchObject({ round: 1, source: 'kernel', entry: { next: 'wait' } });
+});
+test('repointDependencies only moves edges of nodes that have not started', () => {
+  const { d, t, m, n: a } = graphSetup();
+  const mk = () => createNode(d, { taskId: t.id, parentId: m.id, role: 'r', vendor: 'claude', model: null, brief: 'b', cwd: tmp });
+  const queued = mk(), running = mk(), a2 = mk();
+  transitionNode(d, queued.id, 'approved'); transitionNode(d, queued.id, 'queued');
+  transitionNode(d, running.id, 'approved'); transitionNode(d, running.id, 'queued'); transitionNode(d, running.id, 'running');
+  addEdge(d, { taskId: t.id, from: queued.id, to: a.id, kind: 'depends_on' });
+  addEdge(d, { taskId: t.id, from: running.id, to: a.id, kind: 'depends_on' });
+  addEdge(d, { taskId: t.id, from: m.id, to: a.id, kind: 'dispatch' });
+  expect(repointDependencies(d, a.id, a2.id)).toBe(1);
+  expect(listEdges(d, t.id)).toEqual(expect.arrayContaining([
+    { from: queued.id, to: a2.id, kind: 'depends_on' },
+    { from: running.id, to: a.id, kind: 'depends_on' },
+    { from: m.id, to: a.id, kind: 'dispatch' },
+  ]));
+});
+test('createTask accepts graph mode; git info and plan are stored', () => {
+  const { d, t } = graphSetup();
+  expect(t.mode).toBe('graph');
+  expect(t).toMatchObject({ targetBranch: null, baseCommit: null, planJson: null });
+  setTaskGitInfo(d, t.id, { targetBranch: 'main', baseCommit: 'abc' });
+  setTaskPlan(d, t.id, '{"nodes":[]}');
+  expect(getTask(d, t.id)).toMatchObject({ targetBranch: 'main', baseCommit: 'abc', planJson: '{"nodes":[]}' });
 });

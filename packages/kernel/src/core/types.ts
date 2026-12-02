@@ -1,6 +1,10 @@
 export type Vendor = 'claude' | 'codex';
 export type Autonomy = 'edits' | 'full';
-export type RunMode = 'single-claude' | 'single-codex';
+export type RunMode = 'single-claude' | 'single-codex' | 'graph';
+export interface McpEndpoint { name: string; url: string }
+export const METRIC_KINDS = ['auto_approval','ask_human','kernel_nudge','gate_fail','merge_conflict','stall','replan',
+  'rerun','reopen','node_added'] as const;
+export type MetricKind = typeof METRIC_KINDS[number];
 
 export const NODE_STATUSES = ['pending','approved','queued','running','paused','waiting_input',
   'stalled','verifying','needs_attention','done','failed','canceled'] as const;
@@ -34,10 +38,16 @@ export interface TurnOutcome {
   exitCode: number | null; timedOut: boolean; canceled: boolean;
 }
 export interface TaskRecord { id: string; title: string; description: string; repoPath: string; mode: RunMode;
-  status: TaskStatus; error: string | null; createdAt: string; finishedAt: string | null }
+  status: TaskStatus; error: string | null; createdAt: string; finishedAt: string | null;
+  targetBranch: string | null; baseCommit: string | null; planJson: string | null }
 export interface NodeRecord { id: string; taskId: string; parentId: string | null; version: number; role: string;
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
-  sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null }
+  sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null;
+  key: string | null; title: string; depth: number; readOnly: boolean; doneCommands: string[]; branch: string | null;
+  baseCommit: string | null; gateAttempts: number; summary: string | null; supersedes: string | null }
+/** Progress ledger entry (§7.7) plus the task-ledger extras. */
+export interface LedgerEntry { satisfied: boolean; looping: boolean; progressing: boolean; next: string;
+  knownFacts?: string[]; openQuestions?: string[]; note?: string }
 export interface StoredEvent { seq: number; at: string; event: AgentEvent }
 /** Token fields use the same vendor-neutral semantics as the usage event: inputTokens is total prompt tokens,
  *  cachedInputTokens the cache-read subset. */

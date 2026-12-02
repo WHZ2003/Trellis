@@ -11,7 +11,7 @@ const TRANSITIONS: Record<NodeStatus, readonly NodeStatus[]> = {
   verifying: ['done', 'running', 'failed', 'canceled', 'needs_attention'],
   needs_attention: ['running', 'failed', 'canceled'],
   done: [],
-  failed: [],
+  failed: ['running'],
   canceled: [],
 };
 
@@ -31,5 +31,5 @@ export function assertTransition(from: NodeStatus, to: NodeStatus): void {
 }
 
 export function isTerminal(s: NodeStatus): boolean {
-  return TRANSITIONS[s].length === 0;
+  return s === 'done' || s === 'failed' || s === 'canceled';
 }
