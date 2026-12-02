@@ -1,0 +1,120 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { NodeRecord } from '../../src/core/types.js';
+import { runNodeUntilGate } from '../../src/graph/nodeRunner.js';
+import { addWorktree } from '../../src/git/git.js';
+import { openDb, type Db } from '../../src/store/db.js';
+import { countMetrics, createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
+import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
+import { scriptedExecutor } from '../helpers/graphHarness.js';
+
+const GATE = `node -e "process.exit(require('fs').existsSync('ok.txt')?0:1)"`;
+let db: Db;
+let repoDir: string;
+let taskId: string;
+let n = 0;
+
+beforeEach(async () => {
+  const { dir } = await makeTempRepo();
+  repoDir = dir;
+  db = openDb(path.join(path.dirname(dir), 'ga.sqlite'));
+  taskId = createTask(db, { title: 't', description: 'd', repoPath: dir, mode: 'graph' }).id;
+});
+afterEach(() => { db.close(); cleanupTempRepos(); });
+
+async function mkNode(opts: { readOnly?: boolean; doneCommands?: string[] } = {}): Promise<NodeRecord> {
+  const wt = tempWorktreePath(repoDir, `wt-${n++}`);
+  await addWorktree(repoDir, wt, { branch: `b-${n}`, base: 'main' });
+  const rec = createNode(db, {
+    taskId, parentId: null, role: 'worker', vendor: 'fake', model: null, brief: 'b', cwd: wt,
+    key: 'k1', title: 'Do it', readOnly: opts.readOnly ?? false,
+    doneCommands: opts.readOnly ? [] : (opts.doneCommands ?? [GATE]),
+  });
+  for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, rec.id, s);
+  return getNode(db, rec.id)!;
+}
+const cfg = (over: Partial<Parameters<typeof runNodeUntilGate>[3]> = {}): Parameters<typeof runNodeUntilGate>[3] => ({
+  autonomy: 'edits', noSubagents: true, gateFixMax: 2, checkTimeoutMs: 30000, turnTimeoutMs: 30000,
+  signal: new AbortController().signal, ...over,
+});
+
+test('passes the gate on the first try and commits', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r).toMatchObject({ status: 'passed', commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
+  expect(getNode(db, node.id)!.status).toBe('verifying');
+  expect(exec.calls[0]!.allowCommands).toEqual(node.doneCommands);
+});
+
+test('a failed gate sends the evidence back to the same session and passes on the fix', async () => {
+  const node = await mkNode();
+  let i = 0;
+  const exec = scriptedExecutor(async () => (i++ === 0 ? {} : { writes: { 'ok.txt': 'ok' } }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r.status).toBe('passed');
+  expect(exec.calls).toHaveLength(2);
+  expect(exec.calls[0]!.resume).toBe(false);
+  expect(exec.calls[1]!.resume).toBe(true);
+  expect(exec.calls[1]!.node.sessionId).toBe('s-k1');
+  expect(exec.calls[1]!.prompt.startsWith('[from: kernel]')).toBe(true);
+  expect(exec.calls[1]!.prompt).toContain('process.exit');
+  expect(getNode(db, node.id)!.gateAttempts).toBe(1);
+  expect(countMetrics(db, taskId).gate_fail).toBe(1);
+});
+
+test('fails after gateFixMax fix attempts', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({}));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts' });
+  expect(exec.calls).toHaveLength(3);
+  const rec = getNode(db, node.id)!;
+  expect(rec.status).toBe('failed');
+  expect(rec.error).toBe('gate failed after 2 fix attempts');
+  expect(rec.gateAttempts).toBe(2);
+  expect(countMetrics(db, taskId).gate_fail).toBe(3);
+});
+
+test('a failed turn fails the node with the CLI error', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({ ok: false, error: 'boom', exitCode: 1 }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r).toMatchObject({ status: 'failed', error: 'boom', gate: null });
+  expect(getNode(db, node.id)).toMatchObject({ status: 'failed', error: 'boom' });
+});
+
+test('a timed-out turn without an error text says so', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({ ok: false, timedOut: true, exitCode: null }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r).toMatchObject({ status: 'failed', error: 'turn timed out' });
+});
+
+test('abort cancels the node', async () => {
+  const node = await mkNode();
+  const ac = new AbortController();
+  const exec = scriptedExecutor(async () => { ac.abort(); return { ok: false, canceled: true, exitCode: null }; });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ signal: ac.signal }));
+  expect(r).toEqual({ status: 'canceled' });
+  expect(getNode(db, node.id)!.status).toBe('canceled');
+});
+
+test('abort during the gate cancels the node', async () => {
+  const node = await mkNode({ doneCommands: [`node -e "setTimeout(()=>{},20000)"`] });
+  const ac = new AbortController();
+  const exec = scriptedExecutor(async () => { setTimeout(() => ac.abort(), 500); return {}; });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ signal: ac.signal }));
+  expect(r).toEqual({ status: 'canceled' });
+  expect(getNode(db, node.id)!.status).toBe('canceled');
+});
+
+test('a read-only node runs with read autonomy, passes a gate of kind none and commits nothing', async () => {
+  const node = await mkNode({ readOnly: true });
+  const exec = scriptedExecutor(async () => ({ writes: { 'notes.txt': 'x' } }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'look', resume: false }, cfg());
+  expect(r).toMatchObject({ status: 'passed', commit: null, gate: { kind: 'none' } });
+  expect(exec.calls[0]!.autonomy).toBe('read');
+  expect(fs.existsSync(path.join(node.cwd, 'notes.txt'))).toBe(true);
+});
