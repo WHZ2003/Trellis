@@ -110,6 +110,41 @@ test('abort during the gate cancels the node', async () => {
   expect(getNode(db, node.id)!.status).toBe('canceled');
 });
 
+test('a commit failure fails the node with the git error and the promise resolves', async () => {
+  const node = await mkNode();
+  const hook = path.join(repoDir, '.git', 'hooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r.status).toBe('failed');
+  expect(r.status === 'failed' && r.error.startsWith('commit failed:')).toBe(true);
+  expect(r.status === 'failed' && r.gate?.passed).toBe(true);
+  expect(getNode(db, node.id)!.status).toBe('failed');
+  expect(getNode(db, node.id)!.error).toMatch(/^commit failed:/);
+});
+
+test('a node already canceled by someone else yields canceled without throwing', async () => {
+  const node = await mkNode();
+  const ac = new AbortController();
+  const exec = scriptedExecutor(async () => {
+    transitionNode(db, node.id, 'canceled');
+    ac.abort();
+    return { ok: false, canceled: true, exitCode: null };
+  });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ signal: ac.signal }));
+  expect(r).toEqual({ status: 'canceled' });
+  expect(getNode(db, node.id)!.status).toBe('canceled');
+});
+
+test('an executor that throws yields an internal-error failure and the promise resolves', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => { throw new Error('exec exploded'); });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r).toMatchObject({ status: 'failed', error: 'internal error: exec exploded', gate: null });
+  expect(getNode(db, node.id)).toMatchObject({ status: 'failed', error: 'internal error: exec exploded' });
+});
+
 test('a read-only node runs with read autonomy, passes a gate of kind none and commits nothing', async () => {
   const node = await mkNode({ readOnly: true });
   const exec = scriptedExecutor(async () => ({ writes: { 'notes.txt': 'x' } }));

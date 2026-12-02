@@ -61,25 +61,61 @@ export type NodeRunResult =
   | { status: 'failed'; finalText?: string; gate: GateResult | null; error: string }
   | { status: 'canceled' };
 
+type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFixMax: number;
+  checkTimeoutMs: number; turnTimeoutMs: number; signal: AbortSignal };
+type Finish = (to: 'canceled' | 'failed', error: string, gate: GateResult | null, finalText?: string) => NodeRunResult;
+
+/**
+ * Runs the node's turn(s) until its done gate passes, sending gate evidence back to the same session to fix.
+ * NEVER rejects: every failure (git, database, executor) becomes a `failed` result and a best-effort `failed`
+ * node. A node already in a terminal state is not transitioned again; the result matches the stored status.
+ */
 export async function runNodeUntilGate(
   deps: { db: Db; exec: TurnExecutor },
   node: NodeRecord,
   first: { prompt: string; resume: boolean },
-  cfg: { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFixMax: number;
-    checkTimeoutMs: number; turnTimeoutMs: number; signal: AbortSignal },
+  cfg: Cfg,
 ): Promise<NodeRunResult> {
-  const { db, exec } = deps;
-  const canceled = (): NodeRunResult => { transitionNode(db, node.id, 'canceled'); return { status: 'canceled' }; };
-  const fail = (error: string, gate: GateResult | null, finalText?: string): NodeRunResult => {
-    transitionNode(db, node.id, 'failed', { error });
-    return finalText === undefined ? { status: 'failed', gate, error } : { status: 'failed', finalText, gate, error };
+  const { db } = deps;
+  const state: { gate: GateResult | null } = { gate: null };
+
+  /** Moves the node to a terminal state unless it is already terminal; reports what the node ended up as. */
+  const finish: Finish = (to, error, gate, finalText) => {
+    const cur = getNode(db, node.id);
+    const failedResult = (err: string): NodeRunResult =>
+      finalText === undefined ? { status: 'failed', gate, error: err } : { status: 'failed', finalText, gate, error: err };
+    if (cur?.status === 'canceled') return { status: 'canceled' };
+    if (cur?.status === 'failed' || cur?.status === 'done') return failedResult(cur.error ?? error);
+    transitionNode(db, node.id, to, to === 'failed' ? { error } : undefined);
+    return to === 'canceled' ? { status: 'canceled' } : failedResult(error);
   };
 
+  try {
+    return await loop(deps, node, first, cfg, state, finish);
+  } catch (err) {
+    const message = `internal error: ${err instanceof Error ? err.message : String(err)}`;
+    try {
+      return finish('failed', message, state.gate);
+    } catch {
+      return { status: 'failed', gate: state.gate, error: message };
+    }
+  }
+}
+
+async function loop(
+  deps: { db: Db; exec: TurnExecutor },
+  node: NodeRecord,
+  first: { prompt: string; resume: boolean },
+  cfg: Cfg,
+  state: { gate: GateResult | null },
+  finish: Finish,
+): Promise<NodeRunResult> {
+  const { db, exec } = deps;
   let prompt = first.prompt;
   let resume = first.resume;
   for (;;) {
     const current = getNode(db, node.id) ?? node;
-    if (cfg.signal.aborted) return canceled();
+    if (cfg.signal.aborted) return finish('canceled', '', state.gate);
     const input: TurnInput = {
       node: current, prompt, resume, autonomy: current.readOnly ? 'read' : cfg.autonomy,
       allowCommands: current.doneCommands, noSubagents: cfg.noSubagents,
@@ -88,24 +124,31 @@ export async function runNodeUntilGate(
     if (cfg.mcp) input.mcp = cfg.mcp;
     const outcome = await exec.run(input);
     if (outcome.sessionId && outcome.sessionId !== current.sessionId) setNodeSession(db, node.id, outcome.sessionId);
-    if (outcome.canceled || cfg.signal.aborted) return canceled();
+    if (outcome.canceled || cfg.signal.aborted) return finish('canceled', '', state.gate);
     if (!outcome.ok) {
-      return fail(outcome.error ?? (outcome.timedOut ? 'turn timed out' : 'turn failed'), null, outcome.finalText);
+      return finish('failed', outcome.error ?? (outcome.timedOut ? 'turn timed out' : 'turn failed'), null, outcome.finalText);
     }
 
     transitionNode(db, node.id, 'verifying');
     const gate = await runGate(current.doneCommands, current.cwd, { timeoutMs: cfg.checkTimeoutMs, signal: cfg.signal });
-    if (cfg.signal.aborted || gate.checks.some((c) => c.canceled)) return canceled();
+    state.gate = gate;
+    if (cfg.signal.aborted || gate.checks.some((c) => c.canceled)) return finish('canceled', '', gate);
     if (gate.passed) {
-      const commit = current.readOnly ? null
-        : await commitAll(current.cwd, `trellis(${current.key ?? current.id.slice(0, 8)}): ${current.title}`);
+      let commit: string | null = null;
+      if (!current.readOnly) {
+        try {
+          commit = await commitAll(current.cwd, `trellis(${current.key ?? current.id.slice(0, 8)}): ${current.title}`);
+        } catch (err) {
+          return finish('failed', `commit failed: ${err instanceof Error ? err.message : String(err)}`, gate, outcome.finalText);
+        }
+      }
       return { status: 'passed', finalText: outcome.finalText ?? '', gate, commit };
     }
 
     recordMetric(db, { taskId: node.taskId, nodeId: node.id, kind: 'gate_fail' });
     const attempts = getNode(db, node.id)?.gateAttempts ?? current.gateAttempts;
     if (attempts >= cfg.gateFixMax) {
-      return fail(`gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText);
+      return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText);
     }
     updateNode(db, node.id, { gateAttempts: attempts + 1 });
     transitionNode(db, node.id, 'running');
