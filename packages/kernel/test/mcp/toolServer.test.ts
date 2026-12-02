@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import http from 'node:http';
 import net from 'node:net';
 import { startToolServer, type ToolHandlers, type ToolHost, type ToolReply } from '../../src/mcp/toolServer.js';
+import { QUESTION_SENT, SUBMITTED } from '../../src/graph/toolHandlers.js';
 import type { McpEndpoint } from '../../src/core/types.js';
 
 const base = { key: 'a', title: 'A', goal: 'g', deliverables: 'd', doneCommands: ['true'] };
@@ -254,8 +255,10 @@ describe('toolServer', () => {
     const host = await start(recordingHandlers().handlers);
     const tools = (await (await connect(host.register('n1', 'planner'))).listTools()).tools;
     const d = (n: string): string => tools.find((t) => t.name === n)!.description ?? '';
-    expect(d('plan_submit')).toContain('the user reviews it; end your turn after submitting — you will be woken with the decision');
-    expect(d('ask_human')).toContain('the question goes to the user; end your turn after asking — you will be resumed with the answer');
+    expect(d('plan_submit')).toContain("If the reply says it was submitted for the user's review, end your turn; you will be woken with the decision. Otherwise the reply tells you");
+    expect(d('ask_human')).toContain('If the reply says your question was sent to the user, end your turn; you will be resumed with the answer. Otherwise the reply contains the answer.');
+    expect(SUBMITTED.text.toLowerCase()).toContain("submitted for the user's review");
+    expect(QUESTION_SENT.text.toLowerCase()).toContain('your question was sent to the user');
     for (const n of ['node_add', 'node_rerun']) {
       expect(d(n)).toContain("may need the user's approval; if so, end your turn — you will be woken with the decision");
     }

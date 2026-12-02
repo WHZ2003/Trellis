@@ -72,7 +72,7 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
   };
   if (toolset === 'planner') {
     server.registerTool('plan_submit', {
-      description: 'Submit the plan of child nodes that will do the work. Call this once after you have analysed the task; the user reviews it; end your turn after submitting — you will be woken with the decision. A plan that breaks the rules returns the errors to fix.',
+      description: "Submit the plan of child nodes that will do the work. Call this once after you have analysed the task. If the reply says it was submitted for the user's review, end your turn; you will be woken with the decision. Otherwise the reply tells you whether it was accepted; a plan that breaks the rules returns the errors to fix.",
       inputSchema: planShape,
     }, (a) => run(() => h.planSubmit(nodeId, a as PlanSpec)));
     server.registerTool('node_add', {
@@ -96,7 +96,7 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
     }, (a) => run(() => h.taskFinish(nodeId, a)));
   }
   server.registerTool('ask_human', {
-    description: 'Ask the user a question when you are blocked by missing information; the question goes to the user; end your turn after asking — you will be resumed with the answer.',
+    description: 'Ask the user a question when you are blocked by missing information. If the reply says your question was sent to the user, end your turn; you will be resumed with the answer. Otherwise the reply contains the answer.',
     inputSchema: askHumanShape,
   }, (a) => run(() => h.askHuman(nodeId, a)));
   server.registerTool('permission', {

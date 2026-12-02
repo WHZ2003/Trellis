@@ -52,8 +52,8 @@ export interface HandlerContext {
 
 const FINISHED: ToolReply = { ok: false, text: 'task_finish was already accepted; end your turn' };
 /** R9: the immediate replies of requests that wait for the user without holding up the turn. */
-const SUBMITTED: ToolReply = { ok: true, text: "Submitted for the user's review. End your turn now; you will be woken with the decision." };
-const QUESTION_SENT: ToolReply = { ok: true, text: 'Your question was sent to the user. End your turn now; you will be resumed with the answer.' };
+export const SUBMITTED: ToolReply = { ok: true, text: "Submitted for the user's review. End your turn now; you will be woken with the decision." };
+export const QUESTION_SENT: ToolReply = { ok: true, text: 'Your question was sent to the user. End your turn now; you will be resumed with the answer.' };
 const APPROVAL_NEEDED: ToolReply = { ok: true, text: "This needs the user's approval. End your turn now; you will be woken with the decision." };
 const DECIDE = 'Decide yourself, state the assumption in your final summary, and continue.';
 /** What the master hears when its deferred request ended without a decision. */
