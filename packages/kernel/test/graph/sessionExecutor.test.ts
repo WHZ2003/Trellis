@@ -106,7 +106,103 @@ test('events, the prompt and the session id are persisted and forwarded', async 
   await exec.release(node.id);
 });
 
-test('late session events (no turn in flight) are persisted but never end a run', async () => {
+/** A session whose open and close settle only when the test says so, tracking how many are live at once. */
+function gated() {
+  const live = new Set<FakeSession>();
+  let peak = 0;
+  const opens: { release: () => void }[] = [];
+  const closeGates: (() => void)[] = [];
+  const all: FakeSession[] = [];
+  const openSession = (_v: Vendor, o: SessionOpen): Promise<AgentSession> => new Promise((resolve) => {
+    opens.push({
+      release: () => {
+        const s = new FakeSession(o);
+        const realClose = s.close.bind(s);
+        s.close = () => new Promise<void>((done) => {
+          closeGates.push(() => { void realClose().then(() => { live.delete(s); done(); }); });
+        });
+        live.add(s); all.push(s); peak = Math.max(peak, live.size);
+        resolve(s);
+      },
+    });
+  });
+  return { openSession, opens, closeGates, all, live, peak: () => peak };
+}
+const tick = async (n = 5): Promise<void> => { for (let i = 0; i < n; i++) await Promise.resolve(); };
+
+test('two overlapping runs for one node open exactly one session', async () => {
+  const g = gated();
+  const exec = createSessionExecutor({ db, openSession: g.openSession });
+  const a = exec.run(input({ prompt: 'a' }));
+  const b = exec.run(input({ prompt: 'b' }));
+  await tick();
+  expect(g.opens).toHaveLength(1);
+  g.opens[0]!.release();
+  await Promise.all([a, b]);
+  expect(g.all).toHaveLength(1);
+  expect(g.all[0]!.prompts.sort()).toEqual(['a', 'b']);
+  const rel = exec.release(node.id);
+  await tick();
+  g.closeGates.shift()!();
+  await rel;
+  expect(g.live.size).toBe(0);
+});
+
+test('release while an open is pending closes that session, and a later run opens a fresh one', async () => {
+  const g = gated();
+  const exec = createSessionExecutor({ db, openSession: g.openSession });
+  const first = exec.run(input({ prompt: 'a' }));
+  await tick();
+  const rel = exec.release(node.id);
+  g.opens[0]!.release();
+  await first;
+  await tick();
+  expect(g.closeGates).toHaveLength(1); // the released open's session is being closed
+  const second = exec.run(input({ prompt: 'b' }));
+  await tick();
+  expect(g.opens).toHaveLength(1); // waits for the close before opening
+  g.closeGates.shift()!();
+  await rel;
+  await tick();
+  expect(g.opens).toHaveLength(2);
+  g.opens[1]!.release();
+  await second;
+  expect(g.peak()).toBe(1);
+  expect(g.live.size).toBe(1);
+  expect(g.all[1]!.prompts).toEqual(['b']);
+  const rel2 = exec.release(node.id);
+  await tick();
+  g.closeGates.shift()!();
+  await rel2;
+});
+
+test('a run arriving while an idle close is settling waits for it: one live session per node', async () => {
+  vi.useFakeTimers();
+  const g = gated();
+  const exec = createSessionExecutor({ db, openSession: g.openSession, idleMs: 1000 });
+  const first = exec.run(input());
+  await vi.advanceTimersByTimeAsync(0);
+  g.opens[0]!.release();
+  await first;
+  await vi.advanceTimersByTimeAsync(1001);
+  expect(g.closeGates).toHaveLength(1); // idle close started, not settled
+  const second = exec.run(input({ resume: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(g.opens).toHaveLength(1);
+  g.closeGates.shift()!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(g.opens).toHaveLength(2);
+  g.opens[1]!.release();
+  await second;
+  expect(g.peak()).toBe(1);
+  const rel = exec.release(node.id);
+  await vi.advanceTimersByTimeAsync(0);
+  g.closeGates.shift()!();
+  await rel;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('late session events (no turn in flight) are persisted without affecting the stored run', async () => {
   const p = pool();
   const exec = createSessionExecutor({ db, openSession: p.openSession });
   await exec.run(input());

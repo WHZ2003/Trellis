@@ -10,7 +10,8 @@ import { createCliExecutor, persistEvent, turnRequestFor, type TurnExecutor, typ
 /** An idle session (no turn in flight) is closed after this long; the next turn reopens it with resume (D2). */
 export const SESSION_IDLE_MS = 5 * 60_000;
 
-interface Entry { session: AgentSession; timer?: NodeJS.Timeout }
+/** `busy` counts turns in flight; the idle timer only runs at zero. */
+interface Entry { session: AgentSession; busy: number; timer?: NodeJS.Timeout }
 
 function defaultOpen(vendor: Vendor, o: SessionOpen): Promise<AgentSession> {
   return vendor === 'codex' ? openCodexSession(o) : openClaudeSession(o);
@@ -32,38 +33,62 @@ export function createSessionExecutor(deps: {
   const perTurn = new Set<string>();
   const emit = (nodeId: string, e: AgentEvent): void => persistEvent(db, nodeId, e, deps.onEvent);
 
+  // Opening and closing a node's session are serialized per node, so at most one live session per node exists at any
+  // time: an open waits for a pending close (no two processes on one conversation), a second open finds the first's
+  // entry, and a release queued behind a pending open closes what that open produced.
+  const tails = new Map<string, Promise<unknown>>();
+  function serial<T>(nodeId: string, fn: () => Promise<T>): Promise<T> {
+    const run = (tails.get(nodeId) ?? Promise.resolve()).then(fn);
+    const tail = run.catch(() => undefined);
+    tails.set(nodeId, tail);
+    void tail.then(() => { if (tails.get(nodeId) === tail) tails.delete(nodeId); });
+    return run;
+  }
+
   const clearTimer = (entry: Entry): void => {
     if (entry.timer) { clearTimeout(entry.timer); delete entry.timer; }
   };
   const safeClose = async (session: AgentSession): Promise<void> => {
     try { await session.close(); } catch { /* close never rejects; belt and braces */ }
   };
-
-  async function sessionFor(input: TurnInput): Promise<AgentSession> {
-    const { node } = input;
-    const existing = pool.get(node.id);
-    if (existing) {
-      clearTimer(existing);
-      if (existing.session.alive) return existing.session;
-      pool.delete(node.id);
-      await safeClose(existing.session);
-    }
-    const req = turnRequestFor(input);
-    delete req.resumeSessionId;
-    if (node.sessionId) req.resumeSessionId = node.sessionId;
-    const o: SessionOpen = { req, ctx: {}, cwd: node.cwd, onEvent: (e) => emit(node.id, e) };
-    if (input.approve) o.approve = input.approve;
-    const session = await open(node.vendor as Vendor, o);
-    pool.set(node.id, { session });
-    return session;
+  /** Removes the node's entry from the pool and closes it; call inside `serial`. */
+  async function closeEntry(nodeId: string, entry: Entry): Promise<void> {
+    if (pool.get(nodeId) === entry) pool.delete(nodeId);
+    clearTimer(entry);
+    await safeClose(entry.session);
   }
 
-  function startIdle(nodeId: string, entry: Entry): void {
+  /** Returns the node's live session with a turn registered on it (so it is not idle-closed), opening one if needed. */
+  function acquire(input: TurnInput): Promise<Entry> {
+    const { node } = input;
+    return serial(node.id, async () => {
+      const existing = pool.get(node.id);
+      if (existing) {
+        if (existing.session.alive) { clearTimer(existing); existing.busy++; return existing; }
+        await closeEntry(node.id, existing);
+      }
+      const req = turnRequestFor(input);
+      // The session path intentionally resumes from the node's stored session id: callers only pass `resume: false`
+      // when the node has none (orchestrator, stepIn, runNodeUntilGate), so ignoring `input.resume` is safe.
+      delete req.resumeSessionId;
+      if (node.sessionId) req.resumeSessionId = node.sessionId;
+      const o: SessionOpen = { req, ctx: {}, cwd: node.cwd, onEvent: (e) => emit(node.id, e) };
+      if (input.approve) o.approve = input.approve;
+      const entry: Entry = { session: await open(node.vendor as Vendor, o), busy: 1 };
+      pool.set(node.id, entry);
+      return entry;
+    });
+  }
+
+  function turnDone(nodeId: string, entry: Entry): void {
+    entry.busy--;
+    if (entry.busy > 0 || pool.get(nodeId) !== entry) return;
     clearTimer(entry);
     entry.timer = setTimeout(() => {
       delete entry.timer;
-      if (pool.get(nodeId) === entry) pool.delete(nodeId);
-      void safeClose(entry.session);
+      void serial(nodeId, async () => {
+        if (pool.get(nodeId) === entry && entry.busy === 0) await closeEntry(nodeId, entry);
+      }).catch(() => undefined);
     }, idleMs);
     entry.timer.unref?.();
   }
@@ -73,9 +98,9 @@ export function createSessionExecutor(deps: {
       const { node } = input;
       if (perTurn.has(node.id)) return fallback.run(input);
       try {
-        let session: AgentSession;
+        let entry: Entry;
         try {
-          session = await sessionFor(input);
+          entry = await acquire(input);
         } catch (err) {
           if (!(err instanceof SessionStartError)) throw err;
           perTurn.add(node.id);
@@ -85,12 +110,11 @@ export function createSessionExecutor(deps: {
           });
           return await fallback.run(input);
         }
-        emit(node.id, { kind: 'prompt', text: input.prompt });
         try {
-          return await session.turn(input.prompt, { timeoutMs: input.timeoutMs, signal: input.signal });
+          emit(node.id, { kind: 'prompt', text: input.prompt });
+          return await entry.session.turn(input.prompt, { timeoutMs: input.timeoutMs, signal: input.signal });
         } finally {
-          const entry = pool.get(node.id);
-          if (entry && entry.session === session) startIdle(node.id, entry);
+          turnDone(node.id, entry);
         }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err), exitCode: null, timedOut: false, canceled: false };
@@ -108,11 +132,12 @@ export function createSessionExecutor(deps: {
     },
 
     async release(nodeId: string): Promise<void> {
-      const entry = pool.get(nodeId);
-      if (!entry) return;
-      pool.delete(nodeId);
-      clearTimer(entry);
-      await safeClose(entry.session);
+      try {
+        await serial(nodeId, async () => {
+          const entry = pool.get(nodeId);
+          if (entry) await closeEntry(nodeId, entry);
+        });
+      } catch { /* never rejects */ }
     },
   };
 }
