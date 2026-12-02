@@ -16,7 +16,8 @@ export type MergeResult = { ok: true; commit: string } | { ok: false; conflicts:
 interface GitResult { code: number; stdout: string; stderr: string }
 
 const MAX_BUFFER = 16 * 1024 * 1024;
-const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |$)/m;
+/** A conflict marker line, LF or CRLF (`<<<<<<< ours`, `=======`, `>>>>>>> theirs`). */
+const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |\r?$)/m;
 const FALLBACK_IDENTITY = ['-c', 'user.name=Trellis', '-c', 'user.email=trellis@localhost'];
 /**
  * Kernel commits and merges on a task's internal `trellis/*` worktrees skip the user's commit hooks and signing:
@@ -156,19 +157,54 @@ export async function mergeBranch(dir: string, branch: string, message: string,
   return { ok: false, conflicts };
 }
 
-/** Concludes the merge in progress in `dir`, an internal Trellis worktree (no hooks, no signing). */
+/** The conflicted paths in `dir`, each with the blob of every stage it has (1 base, 2 ours, 3 theirs). */
+async function unmergedStages(dir: string): Promise<Map<string, Map<number, string>>> {
+  const out = await gitOk(dir, ['ls-files', '-u', '-z'], 'list conflicted files');
+  const entries = new Map<string, Map<number, string>>();
+  for (const record of out.split('\0')) {
+    const tab = record.indexOf('\t'); // "<mode> <blob> <stage>\t<path>"
+    if (tab < 0) continue;
+    const [, blob, stage] = record.slice(0, tab).split(' ');
+    const file = record.slice(tab + 1);
+    const stages = entries.get(file) ?? new Map<number, string>();
+    entries.set(file, stages);
+    if (blob && stage) stages.set(Number(stage), blob);
+  }
+  return entries;
+}
+
+/**
+ * True for a conflict that removing text markers cannot resolve, so the kernel never takes it as resolved: one
+ * side deleted the file (modify/delete, add/delete), or the conflicting versions are binary.
+ */
+async function needsMoreThanMarkers(dir: string, stages: Map<number, string>): Promise<boolean> {
+  const ours = stages.get(2);
+  const theirs = stages.get(3);
+  if (!ours || !theirs) return true;
+  const numstat = await gitOk(dir, ['diff', '--numstat', ours, theirs], 'compare the conflicting versions');
+  return numstat.startsWith('-\t-\t'); // git's binary marker
+}
+
+/**
+ * Concludes the merge in progress in `dir`, an internal Trellis worktree (no hooks, no signing). Refused while a
+ * conflicted text file still holds conflict markers, and always for modify/delete and binary conflicts.
+ */
 export async function finishMerge(dir: string, message: string): Promise<MergeResult> {
   const stillConflicted: string[] = [];
-  for (const file of await unmergedFiles(dir)) {
+  for (const [file, stages] of await unmergedStages(dir)) {
+    if (await needsMoreThanMarkers(dir, stages)) {
+      stillConflicted.push(file);
+      continue;
+    }
     let text: string;
     try {
       text = fs.readFileSync(path.join(dir, file), 'utf8');
     } catch {
-      continue; // deleted (modify/delete conflict): nothing to scan
+      continue; // the resolution deleted the file: nothing to scan
     }
     if (CONFLICT_MARKER.test(text)) stillConflicted.push(file);
   }
-  if (stillConflicted.length > 0) return { ok: false, conflicts: stillConflicted };
+  if (stillConflicted.length > 0) return { ok: false, conflicts: stillConflicted.sort() };
 
   await gitOk(dir, ['add', '-A'], 'stage the resolved merge');
   await gitOk(dir, [...(await identityArgs(dir)), ...NO_SIGNING, 'commit', '--no-verify', '-m', message], 'commit the merge');

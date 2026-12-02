@@ -179,6 +179,62 @@ describe('worktrees, commits and merges', () => {
   });
 });
 
+/**
+ * A repo whose main and branch trellis/t1/x-v1 changed `file` differently since their common base: `base`, `branch`
+ * and `main` are the file's contents (null: the side deleted it). Returns after the internal merge into main conflicted.
+ */
+async function conflictOn(file: string, base: string | Buffer, branch: string | Buffer | null, main: string | Buffer | null) {
+  const r = await makeTempRepo();
+  const write = (dir: string, content: string | Buffer | null): void => {
+    if (content === null) fs.rmSync(path.join(dir, file));
+    else fs.writeFileSync(path.join(dir, file), content);
+  };
+  write(r.dir, base);
+  g(r.dir, 'add', '-A');
+  g(r.dir, 'commit', '-m', 'base');
+  const wt = tempWorktreePath(r.dir, 'wt x');
+  await addWorktree(r.dir, wt, { branch: 'trellis/t1/x-v1', base: await headCommit(r.dir) });
+  write(wt, branch);
+  await commitAll(wt, 'branch change');
+  write(r.dir, main);
+  g(r.dir, 'add', '-A');
+  g(r.dir, 'commit', '-m', 'main change');
+  expect(await mergeBranch(r.dir, 'trellis/t1/x-v1', 'trellis: merge x', INTERNAL)).toEqual({ ok: false, conflicts: [file] });
+  return r;
+}
+
+describe('finishMerge treats conflicts it cannot check as unresolved (F4)', () => {
+  test('leftover conflict markers with CRLF line endings are not resolved', async () => {
+    const r = await conflictSetup();
+    expect((await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c', INTERNAL)).ok).toBe(false);
+    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'main side\r\n=======\r\nbranch side\r\n');
+    expect(await finishMerge(r.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['same.txt'] });
+    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'main side\r\nbranch side\r\n>>>>>>>\r\n');
+    expect(await finishMerge(r.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['same.txt'] });
+    expect(await mergeInProgress(r.dir)).toBe(true);
+    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'main side\r\nbranch side\r\n');
+    expect((await finishMerge(r.dir, 'trellis: resolved')).ok).toBe(true);
+  });
+
+  test('a modify/delete conflict is not resolved, whichever side deleted the file', async () => {
+    const deletedOnMain = await conflictOn('md.txt', 'base\n', 'branch change\n', null);
+    expect(fs.existsSync(path.join(deletedOnMain.dir, 'md.txt'))).toBe(true); // git leaves the modified side, no markers
+    expect(await finishMerge(deletedOnMain.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['md.txt'] });
+    expect(await mergeInProgress(deletedOnMain.dir)).toBe(true);
+
+    const deletedOnBranch = await conflictOn('md.txt', 'base\n', null, 'main change\n');
+    expect(await finishMerge(deletedOnBranch.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['md.txt'] });
+  });
+
+  test('a binary conflict is not resolved', async () => {
+    const r = await conflictOn('bin.dat', Buffer.from([0, 1, 2, 0, 3]), Buffer.from([0, 1, 2, 0, 7, 7]), Buffer.from([0, 1, 2, 0, 8, 8, 8]));
+    expect(await finishMerge(r.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['bin.dat'] });
+    fs.writeFileSync(path.join(r.dir, 'bin.dat'), Buffer.from([0, 1, 2, 0, 7, 7])); // even after picking a side
+    expect(await finishMerge(r.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['bin.dat'] });
+    expect(await mergeInProgress(r.dir)).toBe(true);
+  });
+});
+
 /** A hook in the repository (shared by all its worktrees) that refuses with a recognisable message. */
 function refusingHook(repoDir: string, name: string): void {
   const hook = path.join(repoDir, '.git', 'hooks', name);
