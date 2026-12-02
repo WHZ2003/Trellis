@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildChildEnv } from '../proc/childEnv.js';
@@ -18,27 +18,54 @@ interface GitResult { code: number; stdout: string; stderr: string }
 const MAX_BUFFER = 16 * 1024 * 1024;
 const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |$)/m;
 const FALLBACK_IDENTITY = ['-c', 'user.name=Trellis', '-c', 'user.email=trellis@localhost'];
+/**
+ * Kernel commits and merges on a task's internal `trellis/*` worktrees skip the user's commit hooks and signing:
+ * a hook or a signing prompt must not block or fail a headless run. The final merge into the user's branch does
+ * not use these.
+ */
+const NO_SIGNING = ['-c', 'commit.gpgsign=false'];
 
-/** Run git without throwing on a non-zero exit; only a failure to launch git throws. */
+/**
+ * Run git without stdin (nothing can wait for input) and without throwing on a non-zero exit; only a failure to
+ * launch git, a kill by signal or output beyond MAX_BUFFER throws.
+ */
 function git(cwd: string, args: string[]): Promise<GitResult> {
   return new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      args,
-      {
+    const fail = (why: string): void => reject(new GitError(`could not run git: ${why}`));
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('git', args, {
         cwd,
         env: buildChildEnv(process.env, { GIT_TERMINAL_PROMPT: '0' }, process.platform),
-        maxBuffer: MAX_BUFFER,
-        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-      },
-      (err, stdout, stderr) => {
-        if (!err) return resolve({ code: 0, stdout, stderr });
-        const e = err as NodeJS.ErrnoException & { code?: number | string };
-        if (typeof e.code === 'number') return resolve({ code: e.code, stdout, stderr });
-        reject(new GitError(`could not run git: ${e.message}`));
-      },
-    );
+      });
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let overflow = false;
+    const collect = (into: Buffer[]) => (chunk: Buffer): void => {
+      if (overflow) return;
+      size += chunk.length;
+      if (size > MAX_BUFFER) {
+        overflow = true;
+        child.kill();
+        return;
+      }
+      into.push(chunk);
+    };
+    child.stdout?.on('data', collect(out));
+    child.stderr?.on('data', collect(err));
+    child.on('error', (e) => fail(e.message));
+    child.on('close', (code, signal) => {
+      if (overflow) return fail(`its output exceeded ${MAX_BUFFER} bytes`);
+      if (code === null) return fail(`it was killed by ${signal ?? 'a signal'}`);
+      resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+    });
   });
 }
 
@@ -90,11 +117,12 @@ export async function headCommit(dir: string): Promise<string> {
   return gitOk(dir, ['rev-parse', 'HEAD'], 'read HEAD');
 }
 
+/** Commits everything in `dir`, an internal Trellis worktree (no hooks, no signing); null when nothing changed. */
 export async function commitAll(dir: string, message: string): Promise<string | null> {
   await gitOk(dir, ['add', '-A'], 'stage changes');
   const staged = await gitOk(dir, ['status', '--porcelain'], 'read the working tree status');
   if (staged.length === 0) return null;
-  await gitOk(dir, [...(await identityArgs(dir)), 'commit', '-m', message], 'commit changes');
+  await gitOk(dir, [...(await identityArgs(dir)), ...NO_SIGNING, 'commit', '--no-verify', '-m', message], 'commit changes');
   return headCommit(dir);
 }
 
@@ -103,12 +131,21 @@ async function unmergedFiles(dir: string): Promise<string[]> {
   return out.split('\0').filter((f) => f.length > 0).sort();
 }
 
-export async function mergeBranch(dir: string, branch: string, message: string): Promise<MergeResult> {
+/**
+ * Merges `branch` into `dir` (`--no-ff`). `internal`: `dir` is a Trellis worktree, so the user's hooks and commit
+ * signing are skipped; the final merge into the user's branch passes false and runs them. A merge that conflicts
+ * is left in progress; other failures throw (a refusing hook can also leave the merge in progress).
+ */
+export async function mergeBranch(dir: string, branch: string, message: string,
+  opts: { internal: boolean }): Promise<MergeResult> {
   // Nothing new for the target (already merged, or no commits of its own): report current HEAD.
   const upToDate = await git(dir, ['merge-base', '--is-ancestor', branch, 'HEAD']);
   if (upToDate.code === 0) return { ok: true, commit: await headCommit(dir) };
 
-  const merged = await git(dir, [...(await identityArgs(dir)), 'merge', '--no-ff', '-m', message, branch]);
+  const merged = await git(dir, [
+    ...(await identityArgs(dir)), ...(opts.internal ? NO_SIGNING : []),
+    'merge', ...(opts.internal ? ['--no-verify'] : []), '--no-ff', '-m', message, branch,
+  ]);
   if (merged.code === 0) return { ok: true, commit: await headCommit(dir) };
 
   const conflicts = await unmergedFiles(dir);
@@ -119,6 +156,7 @@ export async function mergeBranch(dir: string, branch: string, message: string):
   return { ok: false, conflicts };
 }
 
+/** Concludes the merge in progress in `dir`, an internal Trellis worktree (no hooks, no signing). */
 export async function finishMerge(dir: string, message: string): Promise<MergeResult> {
   const stillConflicted: string[] = [];
   for (const file of await unmergedFiles(dir)) {
@@ -133,7 +171,7 @@ export async function finishMerge(dir: string, message: string): Promise<MergeRe
   if (stillConflicted.length > 0) return { ok: false, conflicts: stillConflicted };
 
   await gitOk(dir, ['add', '-A'], 'stage the resolved merge');
-  await gitOk(dir, [...(await identityArgs(dir)), 'commit', '-m', message], 'commit the merge');
+  await gitOk(dir, [...(await identityArgs(dir)), ...NO_SIGNING, 'commit', '--no-verify', '-m', message], 'commit the merge');
   return { ok: true, commit: await headCommit(dir) };
 }
 

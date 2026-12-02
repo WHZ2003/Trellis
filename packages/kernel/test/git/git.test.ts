@@ -11,6 +11,8 @@ import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/git
 
 const g = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+/** A merge between Trellis worktrees (no user hooks or signing). */
+const INTERNAL = { internal: true } as const;
 
 afterEach(() => cleanupTempRepos());
 
@@ -55,6 +57,23 @@ describe('inspectRepo', () => {
   });
 });
 
+/** main and branch trellis/t1/c-v1 (worktree "wt c") both changed same.txt since their common base. */
+async function conflictSetup() {
+  const r = await makeTempRepo();
+  fs.writeFileSync(path.join(r.dir, 'same.txt'), 'base\n');
+  g(r.dir, 'add', '-A');
+  g(r.dir, 'commit', '-m', 'base same');
+  const base = await headCommit(r.dir);
+  const wt = tempWorktreePath(r.dir, 'wt c');
+  await addWorktree(r.dir, wt, { branch: 'trellis/t1/c-v1', base });
+  fs.writeFileSync(path.join(wt, 'same.txt'), 'branch side\n');
+  await commitAll(wt, 'branch change');
+  fs.writeFileSync(path.join(r.dir, 'same.txt'), 'main side\n');
+  g(r.dir, 'add', '-A');
+  g(r.dir, 'commit', '-m', 'main change');
+  return r;
+}
+
 describe('worktrees, commits and merges', () => {
   test('worktree on a new branch: commit, merge back, list changed files', async () => {
     const r = await makeTempRepo();
@@ -63,7 +82,7 @@ describe('worktrees, commits and merges', () => {
     fs.writeFileSync(path.join(wtA, 'a.txt'), 'A');
     expect(await commitAll(wtA, 'trellis(a): A')).toMatch(/^[0-9a-f]{40}$/);
     expect(await commitAll(wtA, 'again')).toBeNull();
-    const m = await mergeBranch(r.dir, 'trellis/t1/a-v1', 'trellis: merge a');
+    const m = await mergeBranch(r.dir, 'trellis/t1/a-v1', 'trellis: merge a', INTERNAL);
     expect(m.ok).toBe(true);
     if (m.ok) expect(m.commit).toBe(await headCommit(r.dir));
     expect(g(r.dir, 'rev-list', '--parents', '-n1', 'HEAD').split(' ')).toHaveLength(3); // --no-ff
@@ -92,7 +111,7 @@ describe('worktrees, commits and merges', () => {
     const r = await makeTempRepo();
     g(r.dir, 'branch', 'trellis/t1/empty-v1');
     const before = await headCommit(r.dir);
-    const m = await mergeBranch(r.dir, 'trellis/t1/empty-v1', 'trellis: merge empty');
+    const m = await mergeBranch(r.dir, 'trellis/t1/empty-v1', 'trellis: merge empty', INTERNAL);
     expect(m).toEqual({ ok: true, commit: before });
     expect(await headCommit(r.dir)).toBe(before);
 
@@ -101,32 +120,16 @@ describe('worktrees, commits and merges', () => {
     await addWorktree(r.dir, wt, { branch: 'trellis/t1/m-v1', base: before });
     fs.writeFileSync(path.join(wt, 'm.txt'), 'm');
     await commitAll(wt, 'm');
-    const first = await mergeBranch(r.dir, 'trellis/t1/m-v1', 'merge m');
+    const first = await mergeBranch(r.dir, 'trellis/t1/m-v1', 'merge m', INTERNAL);
     expect(first.ok).toBe(true);
     const head2 = await headCommit(r.dir);
-    expect(await mergeBranch(r.dir, 'trellis/t1/m-v1', 'merge m again')).toEqual({ ok: true, commit: head2 });
+    expect(await mergeBranch(r.dir, 'trellis/t1/m-v1', 'merge m again', INTERNAL)).toEqual({ ok: true, commit: head2 });
     expect(await headCommit(r.dir)).toBe(head2);
   });
 
-  async function conflictSetup() {
-    const r = await makeTempRepo();
-    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'base\n');
-    g(r.dir, 'add', '-A');
-    g(r.dir, 'commit', '-m', 'base same');
-    const base = await headCommit(r.dir);
-    const wt = tempWorktreePath(r.dir, 'wt c');
-    await addWorktree(r.dir, wt, { branch: 'trellis/t1/c-v1', base });
-    fs.writeFileSync(path.join(wt, 'same.txt'), 'branch side\n');
-    await commitAll(wt, 'branch change');
-    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'main side\n');
-    g(r.dir, 'add', '-A');
-    g(r.dir, 'commit', '-m', 'main change');
-    return r;
-  }
-
   test('a conflicting merge lists the files and abortMerge leaves a clean tree', async () => {
     const r = await conflictSetup();
-    const m = await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c');
+    const m = await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c', INTERNAL);
     expect(m).toEqual({ ok: false, conflicts: ['same.txt'] });
     await abortMerge(r.dir);
     expect(g(r.dir, 'status', '--porcelain')).toBe('');
@@ -136,19 +139,19 @@ describe('worktrees, commits and merges', () => {
     const r = await conflictSetup();
     const wt = tempWorktreePath(r.dir, 'wt c');
     expect(await mergeInProgress(r.dir)).toBe(false);
-    expect((await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c')).ok).toBe(false);
+    expect((await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c', INTERNAL)).ok).toBe(false);
     expect(await mergeInProgress(r.dir)).toBe(true);
     await abortMerge(r.dir);
     expect(await mergeInProgress(r.dir)).toBe(false);
     expect(await mergeInProgress(wt)).toBe(false);
-    expect((await mergeBranch(wt, 'main', 'merge main into c')).ok).toBe(false);
+    expect((await mergeBranch(wt, 'main', 'merge main into c', INTERNAL)).ok).toBe(false);
     expect(await mergeInProgress(wt)).toBe(true);
     expect(await mergeInProgress(r.dir)).toBe(false);
   });
 
   test('finishMerge refuses while conflict markers remain, then commits once resolved', async () => {
     const r = await conflictSetup();
-    const m = await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c');
+    const m = await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c', INTERNAL);
     expect(m.ok).toBe(false);
     expect(await finishMerge(r.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['same.txt'] });
     fs.writeFileSync(path.join(r.dir, 'same.txt'), 'resolved\n');
@@ -173,6 +176,61 @@ describe('worktrees, commits and merges', () => {
   test('git failures throw GitError with a readable message', async () => {
     const r = await makeTempRepo();
     await expect(deleteBranch(r.dir, 'no/such-branch')).rejects.toBeInstanceOf(GitError);
+  });
+});
+
+/** A hook in the repository (shared by all its worktrees) that refuses with a recognisable message. */
+function refusingHook(repoDir: string, name: string): void {
+  const hook = path.join(repoDir, '.git', 'hooks', name);
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, `#!/bin/sh\necho "${name} hook refused" >&2\nexit 1\n`, { mode: 0o755 });
+}
+/** Commit signing required, with a signing program that does not exist: every signed commit fails. */
+function requireBrokenSigning(repoDir: string): void {
+  g(repoDir, 'config', 'commit.gpgsign', 'true');
+  g(repoDir, 'config', 'gpg.program', path.join(repoDir, 'no-such-gpg'));
+}
+
+describe('internal commits and merges skip the user\'s hooks and signing (F5)', () => {
+  test('commitAll and an internal mergeBranch succeed despite refusing hooks and broken signing', async () => {
+    const r = await makeTempRepo();
+    for (const h of ['pre-commit', 'commit-msg', 'pre-merge-commit']) refusingHook(r.dir, h);
+    requireBrokenSigning(r.dir);
+    const wt = tempWorktreePath(r.dir, 'wt h');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/h-v1', base: r.head! });
+    fs.writeFileSync(path.join(wt, 'h.txt'), 'h');
+    expect(await commitAll(wt, 'trellis(h): H')).toMatch(/^[0-9a-f]{40}$/);
+    const m = await mergeBranch(r.dir, 'trellis/t1/h-v1', 'trellis: merge h', INTERNAL);
+    expect(m.ok).toBe(true);
+    expect(g(r.dir, 'log', '-1', '--format=%s')).toBe('trellis: merge h');
+    expect(g(r.dir, 'status', '--porcelain')).toBe('');
+  });
+
+  test('finishMerge concludes a resolved merge despite refusing hooks and broken signing', async () => {
+    const r = await conflictSetup();
+    for (const h of ['pre-commit', 'commit-msg', 'pre-merge-commit']) refusingHook(r.dir, h);
+    requireBrokenSigning(r.dir);
+    expect((await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c', INTERNAL)).ok).toBe(false);
+    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'resolved\n');
+    expect((await finishMerge(r.dir, 'trellis: resolved')).ok).toBe(true);
+    expect(g(r.dir, 'log', '-1', '--format=%s')).toBe('trellis: resolved');
+  });
+
+  test('a merge that is not internal (the final merge into the target) still runs the user\'s hooks', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt f');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/f-v1', base: r.head! });
+    fs.writeFileSync(path.join(wt, 'f.txt'), 'f');
+    await commitAll(wt, 'trellis(f): F');
+    fs.writeFileSync(path.join(r.dir, 'other.txt'), 'o');
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'user work'); // so the merge is a real merge commit
+    refusingHook(r.dir, 'pre-merge-commit');
+    await expect(mergeBranch(r.dir, 'trellis/t1/f-v1', 'trellis: final', { internal: false }))
+      .rejects.toThrow('pre-merge-commit hook refused');
+    expect(await mergeInProgress(r.dir)).toBe(true); // the caller aborts it
+    await abortMerge(r.dir);
+    expect(g(r.dir, 'log', '-1', '--format=%s')).toBe('user work');
   });
 });
 

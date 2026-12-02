@@ -462,6 +462,27 @@ test('a failed master turn fails the task', async () => {
   expect(getNode(db, r.masterNodeId)).toMatchObject({ status: 'failed', error: 'master turn failed: boom' });
 }, T);
 
+test('internal commits and merges skip the user\'s hooks; a hook refusing the final merge leaves main clean', async () => {
+  for (const name of ['pre-commit', 'pre-merge-commit']) {
+    const hook = path.join(repo.dir, '.git', 'hooks', name);
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, `#!/bin/sh\necho "${name} hook refused" >&2\nexit 1\n`, { mode: 0o755 });
+  }
+  const notices: string[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha'), spec('beta')] }), writeOwnFile, { onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: false, keptWorktrees: true });
+  expect(statuses(r.taskId)).toEqual([['master', 'done'], ['alpha', 'done'], ['beta', 'done']]);
+  const masterBranch = getNode(db, r.masterNodeId)!.branch!;
+  expect(git(repo.dir, 'ls-tree', '--name-only', masterBranch).split('\n')).toEqual(['README.md', 'alpha.txt', 'beta.txt']);
+  expect(git(repo.dir, 'rev-parse', 'main')).toBe(repo.head);
+  expect(git(repo.dir, 'status', '--porcelain')).toBe('');
+  expect(() => git(repo.dir, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')).toThrow();
+  expect(notices.some((n) => n.includes('pre-merge-commit hook refused') && n.includes(`git merge ${masterBranch}`))).toBe(true);
+}, T);
+
 test('a target branch that moved during the run is not merged; the user gets the manual merge command', async () => {
   const notices: string[] = [];
   const h = harness(async (i, tools) => {

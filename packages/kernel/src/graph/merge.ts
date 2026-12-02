@@ -1,5 +1,7 @@
 import type { NodeRecord } from '../core/types.js';
-import { abortMerge, changedFiles, commitAll, finishMerge, inspectRepo, mergeBranch, mergeInProgress } from '../git/git.js';
+import {
+  abortMerge, changedFiles, commitAll, finishMerge, inspectRepo, mergeBranch, mergeInProgress, type MergeResult,
+} from '../git/git.js';
 import type { Db } from '../store/db.js';
 import { getNode, recordMetric, transitionNode, updateNode } from '../store/repo.js';
 import type { NodeRunResult } from './nodeRunner.js';
@@ -34,7 +36,7 @@ export async function mergeChild(ctx: MergeContext, parent: NodeRecord, child: N
   if (!child.branch) return { ok: true, commit: null };
   if (await mergeInProgress(parent.cwd)) return refuseUnfinished(ctx, child);
   await commitAll(parent.cwd, `trellis(${label(parent)}): parent edits`);
-  const r = await mergeBranch(parent.cwd, child.branch, mergeMessage(child));
+  const r = await mergeBranch(parent.cwd, child.branch, mergeMessage(child), { internal: true });
   if (!r.ok) recordMetric(ctx.db, { taskId: ctx.taskId, nodeId: child.id, kind: 'merge_conflict', detail: { files: r.conflicts } });
   return r;
 }
@@ -148,8 +150,9 @@ export class ChildMerges {
 }
 
 /**
- * Merges `branch` into the user's checkout, but only while it still has `expected.branch` checked out at
- * `expected.head` with a clean tree; a conflicting merge is aborted. Returns why it did not merge, or null.
+ * Merges `branch` into the user's checkout with the user's own hooks and signing, but only while it still has
+ * `expected.branch` checked out at `expected.head` with a clean tree. A conflicting merge, or one a hook or signing
+ * failure left unfinished, is aborted. Returns why it did not merge, or null.
  */
 export async function mergeIntoTarget(
   repoPath: string, branch: string, expected: { branch: string; head: string }, message: string,
@@ -158,7 +161,14 @@ export async function mergeIntoTarget(
     const now = await inspectRepo(repoPath);
     if (now.branch !== expected.branch) return `the repository has ${now.branch} checked out instead of ${expected.branch}`;
     if (now.head !== expected.head) return `${expected.branch} has new commits since the task started`;
-    const merged = await mergeBranch(repoPath, branch, message);
+    let merged: MergeResult;
+    try {
+      merged = await mergeBranch(repoPath, branch, message, { internal: false });
+    } catch (e) {
+      // The tree was clean before, so a merge in progress now is ours.
+      if (await mergeInProgress(repoPath).catch(() => false)) await abortMerge(repoPath).catch(() => undefined);
+      throw e;
+    }
     if (merged.ok) return null;
     await abortMerge(repoPath);
     return `the merge conflicts in ${merged.conflicts.join(', ')}`;

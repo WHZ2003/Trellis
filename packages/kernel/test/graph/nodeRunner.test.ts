@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -112,16 +113,28 @@ test('abort during the gate cancels the node', async () => {
 
 test('a commit failure fails the node with the git error and the promise resolves', async () => {
   const node = await mkNode();
+  // A stale index.lock (as a crashed git leaves it) makes staging fail.
+  const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: node.cwd, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(gitDir, 'index.lock'), '');
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r.status).toBe('failed');
+  expect(r.status === 'failed' && r.error.startsWith('commit failed:')).toBe(true);
+  expect(r.status === 'failed' && r.error).toContain('index.lock');
+  expect(r.status === 'failed' && r.gate?.passed).toBe(true);
+  expect(getNode(db, node.id)!.status).toBe('failed');
+  expect(getNode(db, node.id)!.error).toMatch(/^commit failed:/);
+});
+
+test('a refusing pre-commit hook does not block the kernel commit on the internal branch', async () => {
+  const node = await mkNode();
   const hook = path.join(repoDir, '.git', 'hooks', 'pre-commit');
   fs.mkdirSync(path.dirname(hook), { recursive: true });
   fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
   const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
-  expect(r.status).toBe('failed');
-  expect(r.status === 'failed' && r.error.startsWith('commit failed:')).toBe(true);
-  expect(r.status === 'failed' && r.gate?.passed).toBe(true);
-  expect(getNode(db, node.id)!.status).toBe('failed');
-  expect(getNode(db, node.id)!.error).toMatch(/^commit failed:/);
+  expect(r).toMatchObject({ status: 'passed', commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
+  expect(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: node.cwd, encoding: 'utf8' }).trim()).toBe('trellis(k1): Do it');
 });
 
 test('a node already canceled by someone else yields canceled without throwing', async () => {
