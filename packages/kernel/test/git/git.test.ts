@@ -80,8 +80,8 @@ describe('worktrees, commits and merges', () => {
     const wtA = tempWorktreePath(r.dir, 'wt a');
     await addWorktree(r.dir, wtA, { branch: 'trellis/t1/a-v1', base: r.head! });
     fs.writeFileSync(path.join(wtA, 'a.txt'), 'A');
-    expect(await commitAll(wtA, 'trellis(a): A')).toMatch(/^[0-9a-f]{40}$/);
-    expect(await commitAll(wtA, 'again')).toBeNull();
+    expect((await commitAll(wtA, 'trellis(a): A')).commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(await commitAll(wtA, 'again')).toEqual({ commit: null, skipped: [] });
     const m = await mergeBranch(r.dir, 'trellis/t1/a-v1', 'trellis: merge a', INTERNAL);
     expect(m.ok).toBe(true);
     if (m.ok) expect(m.commit).toBe(await headCommit(r.dir));
@@ -103,7 +103,7 @@ describe('worktrees, commits and merges', () => {
     await addWorktree(r.dir, wt, { branch: 'trellis/t1/s-v1', base: r.head! });
     fs.writeFileSync(path.join(wt, 'z.txt'), 'z');
     fs.writeFileSync(path.join(wt, 'b.txt'), 'b');
-    const c = (await commitAll(wt, 'zb'))!;
+    const c = (await commitAll(wt, 'zb')).commit!;
     expect(await changedFiles(wt, r.head!, c)).toEqual(['b.txt', 'z.txt']);
   });
 
@@ -255,7 +255,7 @@ describe('internal commits and merges skip the user\'s hooks and signing (F5)', 
     const wt = tempWorktreePath(r.dir, 'wt h');
     await addWorktree(r.dir, wt, { branch: 'trellis/t1/h-v1', base: r.head! });
     fs.writeFileSync(path.join(wt, 'h.txt'), 'h');
-    expect(await commitAll(wt, 'trellis(h): H')).toMatch(/^[0-9a-f]{40}$/);
+    expect((await commitAll(wt, 'trellis(h): H')).commit).toMatch(/^[0-9a-f]{40}$/);
     const m = await mergeBranch(r.dir, 'trellis/t1/h-v1', 'trellis: merge h', INTERNAL);
     expect(m.ok).toBe(true);
     expect(g(r.dir, 'log', '-1', '--format=%s')).toBe('trellis: merge h');
@@ -290,6 +290,71 @@ describe('internal commits and merges skip the user\'s hooks and signing (F5)', 
   });
 });
 
+describe('kernel commits leave new build artefacts out (F2)', () => {
+  const put = (dir: string, files: Record<string, string>): void => {
+    for (const [rel, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), content);
+    }
+  };
+  const committed = (dir: string): string[] => g(dir, 'show', '--name-only', '--format=', 'HEAD').split('\n');
+
+  test('only the source file is committed; the artefact roots are reported and stay untracked', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt art');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/art-v1', base: r.head! });
+    put(wt, {
+      'a.py': 'print(1)\n', '__pycache__/a.cpython-312.pyc': 'x', 'node_modules/x/index.js': 'x',
+      'pkg/sub/__pycache__/b.pyc': 'x', '.pytest_cache/v': 'x', 'tool.pyc': 'x', 'pkg/mod.pyo': 'x',
+    });
+    const c = await commitAll(wt, 'trellis(art): A');
+    expect(c.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(committed(wt)).toEqual(['a.py']);
+    expect(c.skipped).toEqual(['.pytest_cache/', '__pycache__/', 'node_modules/', 'pkg/mod.pyo', 'pkg/sub/__pycache__/', 'tool.pyc']);
+    expect(g(wt, 'ls-files').split('\n')).toEqual(['README.md', 'a.py']);
+    expect(fs.existsSync(path.join(wt, 'node_modules', 'x', 'index.js'))).toBe(true);
+    expect(g(wt, 'diff', '--cached', '--name-only')).toBe('');
+  });
+
+  test('nothing to commit but artefacts gives commit null', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt only');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/only-v1', base: r.head! });
+    put(wt, { 'node_modules/dep/index.js': 'x', 'src/__pycache__/m.pyc': 'x' });
+    expect(await commitAll(wt, 'nothing')).toEqual({ commit: null, skipped: ['node_modules/', 'src/__pycache__/'] });
+    expect(await headCommit(wt)).toBe(r.head);
+  });
+
+  test('a tracked file under an artefact directory is still committed when modified', async () => {
+    const r = await makeTempRepo();
+    put(r.dir, { 'venv/config.txt': 'v1\n' });
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'vendored venv');
+    const wt = tempWorktreePath(r.dir, 'wt venv');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/venv-v1', base: await headCommit(r.dir) });
+    put(wt, { 'venv/config.txt': 'v2\n', 'venv/lib/new.py': 'new\n' });
+    const c = await commitAll(wt, 'trellis(venv): update');
+    expect(c.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(committed(wt)).toEqual(['venv/config.txt']);
+    expect(g(wt, 'show', 'HEAD:venv/config.txt')).toBe('v2');
+    expect(c.skipped).toEqual(['venv/']);
+  });
+
+  test('finishMerge leaves out artefacts the resolution created but keeps files the merged branch brings', async () => {
+    const r = await conflictSetup();
+    const wt = tempWorktreePath(r.dir, 'wt c');
+    // The branch itself (an agent's own commit) carries a file under node_modules: the merge keeps it.
+    put(wt, { 'node_modules/vendored/keep.js': 'keep' });
+    g(wt, 'add', '-A');
+    g(wt, 'commit', '-m', 'agent vendored a dependency');
+    expect((await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c', INTERNAL)).ok).toBe(false);
+    put(r.dir, { 'same.txt': 'resolved\n', '__pycache__/t.pyc': 'x', 'node_modules/new/index.js': 'x' });
+    expect((await finishMerge(r.dir, 'trellis: resolved')).ok).toBe(true);
+    expect(g(r.dir, 'ls-files').split('\n')).toEqual(['README.md', 'node_modules/vendored/keep.js', 'same.txt']);
+    expect(g(r.dir, 'status', '--porcelain', '--untracked-files=no')).toBe('');
+  });
+});
+
 describe('identity fallback', () => {
   let prevGlobal: string | undefined;
   let prevNoSystem: string | undefined;
@@ -313,7 +378,7 @@ describe('identity fallback', () => {
   test('commitAll falls back to the Trellis identity when none is configured', async () => {
     const r = await makeTempRepo({ commit: false, identity: false });
     fs.writeFileSync(path.join(r.dir, 'f.txt'), 'f');
-    expect(await commitAll(r.dir, 'no identity')).toMatch(/^[0-9a-f]{40}$/);
+    expect((await commitAll(r.dir, 'no identity')).commit).toMatch(/^[0-9a-f]{40}$/);
     expect(g(r.dir, 'log', '-1', '--format=%an <%ae>')).toBe('Trellis <trellis@localhost>');
   });
 });

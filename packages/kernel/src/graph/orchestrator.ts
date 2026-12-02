@@ -15,7 +15,7 @@ import {
 } from './prompts.js';
 import { readyToStart, wakeReason, type GraphLimits, type SchedNode } from './scheduler.js';
 import { StallWatch } from './stall.js';
-import { buildChildReport, type ChildReport } from './summary.js';
+import { buildChildReport, cappedList, type ChildReport } from './summary.js';
 import { createToolHandlers, supersededIds, type RunState } from './toolHandlers.js';
 import { TaskWorkspace } from './workspace.js';
 
@@ -227,6 +227,10 @@ class GraphRun {
     this.runs.delete(nodeId);
     this.host?.unregister(nodeId);
     if (result.status === 'passed') {
+      if (result.skipped.length > 0) {
+        const key = getNode(this.db, nodeId)?.key ?? nodeId.slice(0, 8);
+        this.notice(`Trellis did not commit build artefacts of node ${key}: ${cappedList(result.skipped).join(', ')}`);
+      }
       this.stall!.childPassed(result.commit !== null);
       this.merges!.push({ nodeId, result });
       return;

@@ -51,6 +51,12 @@ test('wake message lists each report and the node table', () => {
     '$ npm test', 'FAIL widget', 'failed', 'done', 'hello']) expect(w).toContain(s);
 });
 
+test('wake message names the build artefacts the kernel did not commit', () => {
+  const w = renderWake({ reports: [report({ skippedArtefacts: ['node_modules/', 'src/__pycache__/'] }), report({ key: 'ui' })], nodes: [] });
+  expect(w).toContain('The kernel did not commit these build artefacts: node_modules/, src/__pycache__/');
+  expect(w.match(/did not commit these build artefacts/g)).toHaveLength(1);
+});
+
 test('fix prompt carries evidence and attempt counter', () => {
   const p = renderFixPrompt('$ npm test\nexit code 1', 2, 3);
   expect(p).toContain('$ npm test\nexit code 1');

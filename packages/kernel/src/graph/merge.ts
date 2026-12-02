@@ -138,13 +138,14 @@ export class ChildMerges {
 
   private async settle(child: NodeRecord, result: PassedRun['result'], error: string | null): Promise<void> {
     const { db } = this.ctx;
+    const common = { finalText: result.finalText, gate: result.gate, skippedArtefacts: result.skipped };
     if (error) {
       const failed = transitionNode(db, child.id, 'failed', { error });
-      await this.settled(failed, buildChildReport({ node: failed, finalText: result.finalText, changedFiles: [], gate: result.gate, error, status: 'failed' }));
+      await this.settled(failed, buildChildReport({ ...common, node: failed, changedFiles: [], error, status: 'failed' }));
       return;
     }
     const files = child.branch && child.baseCommit ? await changedFiles(child.cwd, child.baseCommit).catch(() => []) : [];
-    const report = buildChildReport({ node: transitionNode(db, child.id, 'done'), finalText: result.finalText, changedFiles: files, gate: result.gate, status: 'done' });
+    const report = buildChildReport({ ...common, node: transitionNode(db, child.id, 'done'), changedFiles: files, status: 'done' });
     await this.settled(updateNode(db, child.id, { summary: report.summary }), report);
   }
 }

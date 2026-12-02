@@ -158,11 +158,19 @@ test('an executor that throws yields an internal-error failure and the promise r
   expect(getNode(db, node.id)).toMatchObject({ status: 'failed', error: 'internal error: exec exploded' });
 });
 
+test('build artefacts are left out of the child commit and reported with the result', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok', '__pycache__/ok.cpython-312.pyc': 'x' } }));
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  expect(r).toMatchObject({ status: 'passed', commit: expect.stringMatching(/^[0-9a-f]{40}$/), skipped: ['__pycache__/'] });
+  expect(execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: node.cwd, encoding: 'utf8' }).trim()).toBe('ok.txt');
+});
+
 test('a read-only node runs with read autonomy, passes a gate of kind none and commits nothing', async () => {
   const node = await mkNode({ readOnly: true });
   const exec = scriptedExecutor(async () => ({ writes: { 'notes.txt': 'x' } }));
   const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'look', resume: false }, cfg());
-  expect(r).toMatchObject({ status: 'passed', commit: null, gate: { kind: 'none' } });
+  expect(r).toMatchObject({ status: 'passed', commit: null, gate: { kind: 'none' }, skipped: [] });
   expect(exec.calls[0]!.autonomy).toBe('read');
   expect(fs.existsSync(path.join(node.cwd, 'notes.txt'))).toBe(true);
 });

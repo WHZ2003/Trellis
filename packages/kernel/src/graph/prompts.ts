@@ -75,6 +75,7 @@ export function renderWake(input: {
   for (const r of input.reports) {
     const lines = [`### ${r.key}: ${r.title} [${r.status}]`, r.summary];
     lines.push(r.changedFiles.length > 0 ? `Changed files:\n${r.changedFiles.map((f) => `- ${f}`).join('\n')}` : 'Changed files: none');
+    if (r.skippedArtefacts?.length) lines.push(`The kernel did not commit these build artefacts: ${r.skippedArtefacts.join(', ')}`);
     if (r.gate && !r.gate.passed) lines.push(`Done check failed:\n${gateEvidence(r.gate)}`);
     if (r.error) lines.push(`Error: ${r.error}`);
     parts.push('', lines.join('\n'));

@@ -20,6 +20,14 @@ test('short reports pass through and carry node identity, error and gate', () =>
     changedFiles: ['a.ts'], gate, error: 'boom' });
 });
 
+test('build artefacts the kernel left out are carried (capped) only when there are some', () => {
+  const r = buildChildReport({ node, finalText: 'x', changedFiles: [], gate: null, status: 'done',
+    skippedArtefacts: Array.from({ length: 55 }, (_, i) => `p${i}/__pycache__/`) });
+  expect(r.skippedArtefacts).toHaveLength(FILES_MAX + 1);
+  expect(r.skippedArtefacts!.at(-1)).toBe('… and 5 more');
+  expect(buildChildReport({ node, changedFiles: [], gate: null, status: 'done', skippedArtefacts: [] })).not.toHaveProperty('skippedArtefacts');
+});
+
 test('missing final text yields an explicit placeholder; key falls back to id', () => {
   const r = buildChildReport({ node: { ...node, key: null }, changedFiles: [], gate: null, status: 'canceled' });
   expect(r.key).toBe('n1');

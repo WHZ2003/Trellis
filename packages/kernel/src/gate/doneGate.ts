@@ -8,6 +8,9 @@ export interface GateResult {
   checks: CheckResult[];
 }
 
+/** Every check runs as in CI, and Python checks write no bytecode (`__pycache__`) into the worktree. */
+const GATE_ENV = { CI: '1', PYTHONDONTWRITEBYTECODE: '1' };
+
 /** Runs the node's check commands in order inside `cwd`; stops at the first failure. */
 export async function runGate(
   commands: string[],
@@ -18,7 +21,7 @@ export async function runGate(
   const checks: CheckResult[] = [];
   let passed = true;
   for (const command of commands) {
-    const runOpts: Parameters<typeof runCheck>[2] = { timeoutMs: opts.timeoutMs, env: { CI: '1' } };
+    const runOpts: Parameters<typeof runCheck>[2] = { timeoutMs: opts.timeoutMs, env: GATE_ENV };
     if (opts.signal) runOpts.signal = opts.signal;
     const r = await runCheck(command, cwd, runOpts);
     checks.push(r);

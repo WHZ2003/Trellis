@@ -70,14 +70,21 @@ function git(cwd: string, args: string[]): Promise<GitResult> {
   });
 }
 
+function gitFailure(what: string, r: GitResult): GitError {
+  const detail = (r.stderr || r.stdout).trim();
+  return new GitError(`git failed to ${what}${detail ? `: ${detail}` : ''}`);
+}
+
+/** Run git and require exit code 0; returns stdout as is (for `-z` lists, whose paths may start with a space). */
+async function gitRaw(cwd: string, args: string[], what: string): Promise<string> {
+  const r = await git(cwd, args);
+  if (r.code !== 0) throw gitFailure(what, r);
+  return r.stdout;
+}
+
 /** Run git and require exit code 0; returns trimmed stdout. */
 async function gitOk(cwd: string, args: string[], what: string): Promise<string> {
-  const r = await git(cwd, args);
-  if (r.code !== 0) {
-    const detail = (r.stderr || r.stdout).trim();
-    throw new GitError(`git failed to ${what}${detail ? `: ${detail}` : ''}`);
-  }
-  return r.stdout.trim();
+  return (await gitRaw(cwd, args, what)).trim();
 }
 
 /** `-c` options supplying the Trellis identity only when git has no identity configured. */
@@ -118,13 +125,87 @@ export async function headCommit(dir: string): Promise<string> {
   return gitOk(dir, ['rev-parse', 'HEAD'], 'read HEAD');
 }
 
-/** Commits everything in `dir`, an internal Trellis worktree (no hooks, no signing); null when nothing changed. */
-export async function commitAll(dir: string, message: string): Promise<string | null> {
-  await gitOk(dir, ['add', '-A'], 'stage changes');
-  const staged = await gitOk(dir, ['status', '--porcelain'], 'read the working tree status');
-  if (staged.length === 0) return null;
+/** Directories that only hold generated files: caches, installed dependencies, virtual environments. */
+const ARTEFACT_DIRS = new Set(['__pycache__', 'node_modules', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.venv', 'venv']);
+const BYTECODE = /\.py[co]$/;
+/** Characters of paths passed to one git call (Windows allows 32767 for the whole command line). */
+const MAX_PATH_ARGS_CHARS = 8000;
+
+/**
+ * What makes `file` (a path relative to the worktree, `/`-separated) a build artefact: its outermost artefact
+ * directory (`pkg/__pycache__/`), or the file itself (a `.pyc`/`.pyo` file); null for any other file.
+ */
+function artefactRoot(file: string): string | null {
+  const parts = file.split('/');
+  const i = parts.findIndex((p) => ARTEFACT_DIRS.has(p));
+  if (i >= 0 && i < parts.length - 1) return `${parts.slice(0, i + 1).join('/')}/`;
+  return i >= 0 || BYTECODE.test(file) ? file : null;
+}
+
+/** Staged changes against HEAD (or `against`), renames off: path → status letter (A, M, D, T). */
+async function stagedChanges(dir: string, against?: string): Promise<Map<string, string>> {
+  const out = await gitRaw(dir, ['diff', '--cached', '--name-status', '--no-renames', '-z', ...(against ? [against] : [])],
+    'list the staged changes');
+  const fields = out.split('\0'); // "<status>\0<path>\0" per change
+  const changes = new Map<string, string>();
+  for (let i = 0; i + 1 < fields.length; i += 2) changes.set(fields[i + 1]!, fields[i]!);
+  return changes;
+}
+
+/** `git reset` of exact paths (no pathspec magic) in batches that keep every command line short. */
+async function unstage(dir: string, paths: string[]): Promise<void> {
+  for (let i = 0; i < paths.length;) {
+    const batch: string[] = [];
+    for (let chars = 0; i < paths.length && (batch.length === 0 || chars + paths[i]!.length <= MAX_PATH_ARGS_CHARS); i++) {
+      batch.push(paths[i]!);
+      chars += paths[i]!.length + 3;
+    }
+    await gitOk(dir, ['--literal-pathspecs', 'reset', '-q', '--', ...batch], 'unstage build artefacts');
+  }
+}
+
+/**
+ * `git add -A`, then unstages the NEWLY added build artefacts (see ARTEFACT_DIRS; `.pyc`/`.pyo` files), which stay
+ * untracked in the worktree; changes to tracked files are always kept. With `alsoNewTo` (MERGE_HEAD) an artefact
+ * must be new to that commit too, so files a merged branch brings stay. Returns the artefact roots left out.
+ */
+async function stageAllButArtefacts(dir: string, what: string, alsoNewTo?: string): Promise<string[]> {
+  await gitOk(dir, ['add', '-A'], what);
+  const staged = await stagedChanges(dir);
+  const vsBranch = alsoNewTo ? await stagedChanges(dir, alsoNewTo) : null;
+  const byRoot = new Map<string, string[]>();
+  for (const [file, status] of staged) {
+    if (status !== 'A' || (vsBranch && vsBranch.get(file) !== 'A')) continue;
+    const root = artefactRoot(file);
+    if (root === null) continue;
+    const files = byRoot.get(root) ?? [];
+    if (files.length === 0) byRoot.set(root, files);
+    files.push(file);
+  }
+  for (const [root, files] of byRoot) {
+    // A directory with nothing else staged under it is unstaged as a whole, otherwise file by file.
+    const leaving = new Set(files);
+    const whole = root.endsWith('/') && ![...staged.keys()].some((f) => f.startsWith(root) && !leaving.has(f));
+    await unstage(dir, whole ? [root] : files);
+  }
+  return [...byRoot.keys()].sort();
+}
+
+async function hasStagedChanges(dir: string): Promise<boolean> {
+  const r = await git(dir, ['diff', '--cached', '--quiet']);
+  if (r.code !== 0 && r.code !== 1) throw gitFailure('read the staged changes', r);
+  return r.code === 1;
+}
+
+/**
+ * Commits everything in `dir`, an internal Trellis worktree (no hooks, no signing), except new build artefacts,
+ * which stay untracked there. `commit` is null when nothing was left to commit; `skipped` lists the artefact roots.
+ */
+export async function commitAll(dir: string, message: string): Promise<{ commit: string | null; skipped: string[] }> {
+  const skipped = await stageAllButArtefacts(dir, 'stage changes');
+  if (!(await hasStagedChanges(dir))) return { commit: null, skipped };
   await gitOk(dir, [...(await identityArgs(dir)), ...NO_SIGNING, 'commit', '--no-verify', '-m', message], 'commit changes');
-  return headCommit(dir);
+  return { commit: await headCommit(dir), skipped };
 }
 
 async function unmergedFiles(dir: string): Promise<string[]> {
@@ -186,8 +267,9 @@ async function needsMoreThanMarkers(dir: string, stages: Map<number, string>): P
 }
 
 /**
- * Concludes the merge in progress in `dir`, an internal Trellis worktree (no hooks, no signing). Refused while a
- * conflicted text file still holds conflict markers, and always for modify/delete and binary conflicts.
+ * Concludes the merge in progress in `dir`, an internal Trellis worktree (no hooks, no signing), leaving out build
+ * artefacts the resolution created. Refused while a conflicted text file still holds conflict markers, and always
+ * for modify/delete and binary conflicts.
  */
 export async function finishMerge(dir: string, message: string): Promise<MergeResult> {
   const stillConflicted: string[] = [];
@@ -206,7 +288,7 @@ export async function finishMerge(dir: string, message: string): Promise<MergeRe
   }
   if (stillConflicted.length > 0) return { ok: false, conflicts: stillConflicted.sort() };
 
-  await gitOk(dir, ['add', '-A'], 'stage the resolved merge');
+  await stageAllButArtefacts(dir, 'stage the resolved merge', 'MERGE_HEAD');
   await gitOk(dir, [...(await identityArgs(dir)), ...NO_SIGNING, 'commit', '--no-verify', '-m', message], 'commit the merge');
   return { ok: true, commit: await headCommit(dir) };
 }

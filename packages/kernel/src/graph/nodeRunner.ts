@@ -56,8 +56,9 @@ export function createCliExecutor(deps: {
   };
 }
 
+/** `commit`: the kernel's commit, null when nothing was left to commit; `skipped`: build artefacts it left out. */
 export type NodeRunResult =
-  | { status: 'passed'; finalText: string; gate: GateResult; commit: string | null }
+  | { status: 'passed'; finalText: string; gate: GateResult; commit: string | null; skipped: string[] }
   | { status: 'failed'; finalText?: string; gate: GateResult | null; error: string }
   | { status: 'canceled' };
 
@@ -134,15 +135,15 @@ async function loop(
     state.gate = gate;
     if (cfg.signal.aborted || gate.checks.some((c) => c.canceled)) return finish('canceled', '', gate);
     if (gate.passed) {
-      let commit: string | null = null;
+      let committed: { commit: string | null; skipped: string[] } = { commit: null, skipped: [] };
       if (!current.readOnly) {
         try {
-          commit = await commitAll(current.cwd, `trellis(${current.key ?? current.id.slice(0, 8)}): ${current.title}`);
+          committed = await commitAll(current.cwd, `trellis(${current.key ?? current.id.slice(0, 8)}): ${current.title}`);
         } catch (err) {
           return finish('failed', `commit failed: ${err instanceof Error ? err.message : String(err)}`, gate, outcome.finalText);
         }
       }
-      return { status: 'passed', finalText: outcome.finalText ?? '', gate, commit };
+      return { status: 'passed', finalText: outcome.finalText ?? '', gate, ...committed };
     }
 
     recordMetric(db, { taskId: node.taskId, nodeId: node.id, kind: 'gate_fail' });

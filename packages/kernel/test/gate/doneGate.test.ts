@@ -26,6 +26,17 @@ test('every gate check sees CI=1', async () => {
   expect(g.passed).toBe(true);
 });
 
+test('every gate check sees PYTHONDONTWRITEBYTECODE=1, so Python checks leave no bytecode behind', async () => {
+  const prev = process.env.PYTHONDONTWRITEBYTECODE;
+  delete process.env.PYTHONDONTWRITEBYTECODE; // the kernel sets it even when the user's environment does not
+  try {
+    const g = await runGate([nodeCmd("process.exit(process.env.PYTHONDONTWRITEBYTECODE==='1'?0:1)")], dir, { timeoutMs: 10_000 });
+    expect(g.passed).toBe(true);
+  } finally {
+    if (prev !== undefined) process.env.PYTHONDONTWRITEBYTECODE = prev;
+  }
+});
+
 test('no commands means a passing gate of kind none', async () => {
   expect(await runGate([], dir, { timeoutMs: 1000 })).toEqual({ kind: 'none', passed: true, checks: [] });
 });

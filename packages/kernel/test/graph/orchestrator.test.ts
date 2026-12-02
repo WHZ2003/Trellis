@@ -462,6 +462,30 @@ test('a failed master turn fails the task', async () => {
   expect(getNode(db, r.masterNodeId)).toMatchObject({ status: 'failed', error: 'master turn failed: boom' });
 }, T);
 
+test('build artefacts are neither committed nor merged into the target; the master and the user are told', async () => {
+  const notices: string[] = [];
+  let wakePrompt = '';
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt)) {
+      wakePrompt = i.prompt;
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'alpha is in' });
+    }
+    return {};
+  }, async () => ({
+    writes: { 'alpha.txt': 'alpha\n', '__pycache__/alpha.cpython-312.pyc': 'x', 'node_modules/dep/index.js': 'x' },
+    finalText: 'wrote alpha.txt',
+  }), { onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(git(repo.dir, 'ls-tree', '-r', '--name-only', 'main').split('\n')).toEqual(['README.md', 'alpha.txt']);
+  expect(fs.existsSync(path.join(repo.dir, 'node_modules'))).toBe(false);
+  expect(wakePrompt).toContain('The kernel did not commit these build artefacts: __pycache__/, node_modules/');
+  expect(notices).toContain('Trellis did not commit build artefacts of node alpha: __pycache__/, node_modules/');
+}, T);
+
 test('internal commits and merges skip the user\'s hooks; a hook refusing the final merge leaves main clean', async () => {
   for (const name of ['pre-commit', 'pre-merge-commit']) {
     const hook = path.join(repo.dir, '.git', 'hooks', name);
