@@ -86,6 +86,21 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX idx_metric_task ON metric_events(task_id);
   `,
+  `
+  CREATE TABLE human_requests (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    node_id TEXT REFERENCES nodes(id),
+    kind TEXT NOT NULL,
+    approval_kind TEXT,
+    detail_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    response_json TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX idx_requests_task ON human_requests(task_id, status);
+  `,
 ];
 
 export function openDb(file: string): Db {

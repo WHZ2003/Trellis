@@ -8,9 +8,10 @@ const TRANSITIONS: Record<NodeStatus, readonly NodeStatus[]> = {
   paused: ['running', 'canceled', 'needs_attention'],
   waiting_input: ['running', 'canceled', 'needs_attention'],
   stalled: ['running', 'failed', 'canceled', 'needs_attention'],
-  verifying: ['done', 'running', 'failed', 'canceled', 'needs_attention'],
+  verifying: ['done', 'paused', 'running', 'failed', 'canceled', 'needs_attention'],
   needs_attention: ['running', 'failed', 'canceled'],
-  done: [],
+  /** done -> running is only for a user reopening a completed child. */
+  done: ['running'],
   failed: ['running'],
   canceled: [],
 };

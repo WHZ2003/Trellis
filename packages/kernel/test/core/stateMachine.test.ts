@@ -7,8 +7,8 @@ test('happy path pending→approved→queued→running→verifying→done', () =
   for (let i = 0; i < path.length - 1; i++) expect(() => assertTransition(path[i]!, path[i+1]!)).not.toThrow();
 });
 test('gate failure loops verifying→running', () => expect(canTransition('verifying','running')).toBe(true));
-test('done and canceled cannot move', () => {
-  for (const s of ['done','canceled'] as const) {
+test('canceled cannot move', () => {
+  for (const s of ['canceled'] as const) {
     expect(isTerminal(s)).toBe(true);
     expect(() => assertTransition(s, 'running')).toThrow(IllegalTransitionError);
   }
@@ -21,10 +21,15 @@ test('every non-terminal status can go to needs_attention and canceled', () => {
 });
 test('cannot skip approval', () => expect(canTransition('pending','running')).toBe(false));
 test('done only via verifying', () => expect(canTransition('running','done')).toBe(false));
-test('a failed node can be reopened by its parent, done cannot', () => {
+test('a failed node can be reopened by its parent', () => {
   expect(canTransition('failed', 'running')).toBe(true);
   expect(isTerminal('failed')).toBe(true);
-  expect(canTransition('done', 'running')).toBe(false);
   expect(isTerminal('done')).toBe(true);
   expect(isTerminal('canceled')).toBe(true);
+});
+test('pause from verifying and user reopen of a done child are legal', () => {
+  expect(canTransition('verifying', 'paused')).toBe(true);
+  expect(canTransition('done', 'running')).toBe(true);
+  expect(isTerminal('done')).toBe(true);
+  expect(canTransition('done', 'failed')).toBe(false);
 });

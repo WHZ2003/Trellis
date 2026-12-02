@@ -14,7 +14,7 @@ export function computeNodeMetrics(events: AgentEvent[], startedAtMs: number, en
       case 'turn_completed': m.turns += 1; break;
       case 'tool_call': m.toolCalls += 1; break;
       case 'file_change': m.fileChanges += 1; break;
-      default: break;
+      default: break; // includes 'prompt'
     }
   }
   return m;

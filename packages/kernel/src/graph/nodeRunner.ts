@@ -35,6 +35,7 @@ export function createCliExecutor(deps: {
       const { node } = input;
       try {
         const adapter = adapterFor(node.vendor as Vendor);
+        emit(node.id, { kind: 'prompt', text: input.prompt });
         const req: TurnRequest = {
           prompt: input.prompt, autonomy: input.autonomy, allowCommands: input.allowCommands,
           noSubagents: input.noSubagents,

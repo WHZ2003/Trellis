@@ -22,7 +22,9 @@ export type AgentEvent =
   | { kind: 'usage'; inputTokens: number; outputTokens: number; cachedInputTokens: number; costUsd: number | null }
   | { kind: 'notice'; level: 'warning' | 'error'; message: string }
   | { kind: 'turn_completed'; ok: boolean; resultText?: string; error?: string }
-  | { kind: 'raw_unparsed'; line: string };
+  | { kind: 'raw_unparsed'; line: string }
+  /** The full prompt sent to the CLI for a turn (already carries source tags); persisted so the UI can show the conversation. */
+  | { kind: 'prompt'; text: string };
 
 export interface TurnRequest {
   prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;

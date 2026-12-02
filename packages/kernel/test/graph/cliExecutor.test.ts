@@ -53,10 +53,11 @@ test('persists events in order, records the session, forwards onEvent and report
   expect(out.ok).toBe(true);
   expect(out.sessionId).toBe('sess-1');
   const stored = listEvents(db, node.id);
-  expect(stored.map((e) => e.event.kind)).toEqual(['assistant_text', 'assistant_text', 'session_started', 'turn_completed']);
-  expect(stored.map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+  expect(stored.map((e) => e.event.kind)).toEqual(['prompt', 'assistant_text', 'assistant_text', 'session_started', 'turn_completed']);
+  expect(stored[0]!.event).toEqual({ kind: 'prompt', text: 'hello' });
+  expect(stored.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
   expect(getNode(db, node.id)!.sessionId).toBe('sess-1');
-  expect(forwarded).toHaveLength(4);
+  expect(forwarded).toHaveLength(5);
   expect(forwarded.every(([id]) => id === node.id)).toBe(true);
   expect(forwarded.map(([, e]) => e)).toEqual(stored.map((e) => e.event));
 });
@@ -102,7 +103,7 @@ test('resume without a stored session starts fresh and persists a notice', async
   expect(adapter.reqs[0]).not.toHaveProperty('resumeSessionId');
   expect(adapter.reqs[0]).not.toHaveProperty('model');
   const kinds = listEvents(db, node.id).map((e) => e.event.kind);
-  expect(kinds[0]).toBe('notice');
+  expect(kinds.slice(0, 2)).toEqual(['prompt', 'notice']);
 });
 
 test('a failing spawn resolves with ok false and an error, never rejects', async () => {

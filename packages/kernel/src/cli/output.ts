@@ -15,6 +15,7 @@ export function summarize(e: AgentEvent): string {
     case 'notice': return `${e.level}: ${e.message.slice(0, 200)}`;
     case 'turn_completed': return `turn completed (${e.ok ? 'ok' : 'failed'})`;
     case 'raw_unparsed': return 'unparsed output line';
+    case 'prompt': return 'prompt sent';
   }
 }
 
