@@ -7,7 +7,7 @@ import {
   transitionNode, updateNode,
 } from '../store/repo.js';
 import { requestApproval, type HumanChannel } from './human.js';
-import { validatePlan, type PlanSpec } from './plan.js';
+import { doneCommandsErrors, validatePlan, type PlanSpec } from './plan.js';
 import { renderBrief, tag } from './prompts.js';
 import { needsApproval, type GraphLimits } from './scheduler.js';
 
@@ -164,7 +164,7 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
       const siblings = plan.nodes.filter((o) => o !== spec).map((o) => ({ key: o.key, title: o.title, goal: o.goal }));
       const node = createNode(db, {
         taskId, parentId, role: spec.role ?? 'general-engineer', vendor,
-        model: spec.model ?? ctx.models[vendor] ?? null, brief: renderBrief(spec, siblings), cwd: '',
+        model: spec.model ?? ctx.models[vendor] ?? null, brief: renderBrief(spec, siblings, process.platform), cwd: '',
         key: spec.key, title: spec.title, depth, readOnly: spec.readOnly ?? false, doneCommands: spec.doneCommands,
       });
       idByKey.set(spec.key, node.id);
@@ -225,11 +225,12 @@ const isReply = (x: NodeRecord | ToolReply): x is ToolReply => 'ok' in x;
 
 /**
  * Runs a failed or done child again as a new version (approval required): same key, a new branch from the
- * parent's current commit, optionally another vendor or model. Dependents that have not started wait for the
- * new version; the user is told that dependents which already started or finished may be stale.
+ * parent's current commit, optionally another vendor or model, and optionally new check commands (checked by the
+ * plan rule). Dependents that have not started wait for the new version; the user is told that dependents which
+ * already started or finished may be stale.
  */
 async function nodeRerun(ctx: HandlerContext, nodeId: string,
-  a: { key: string; vendor?: Vendor; model?: string; note?: string }): Promise<ToolReply> {
+  a: { key: string; vendor?: Vendor; model?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply> {
   const { db, taskId, state } = ctx;
   if (state.finish) return FINISHED;
   if (a.vendor !== undefined && !ctx.vendors.includes(a.vendor)) {
@@ -237,16 +238,23 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
   }
   const old = rerunTarget(ctx, nodeId, a.key);
   if (isReply(old)) return old;
+  if (a.doneCommands !== undefined) {
+    const errors = doneCommandsErrors(`Node "${a.key}"`, old.readOnly, a.doneCommands);
+    if (errors.length > 0) {
+      return { ok: false, text: ['The rerun was rejected. Fix these problems and call node_rerun again:', ...errors.map((e) => `- ${e}`)].join('\n') };
+    }
+  }
   const vendor = a.vendor ?? old.vendor;
   const model = a.model ?? (a.vendor !== undefined && a.vendor !== old.vendor ? ctx.models[a.vendor] ?? null : old.model);
-  const detail = `Rerun ${a.key} (version ${old.version} ${old.status}) as version ${old.version + 1} on ${vendor}${model ? ` (${model})` : ''}${a.note ? `: ${a.note}` : ''}`;
+  const checks = a.doneCommands === undefined ? '' : `; new check commands: ${a.doneCommands.length > 0 ? a.doneCommands.map((c) => `\`${c}\``).join(', ') : 'none'}`;
+  const detail = `Rerun ${a.key} (version ${old.version} ${old.status}) as version ${old.version + 1} on ${vendor}${model ? ` (${model})` : ''}${checks}${a.note ? `: ${a.note}` : ''}`;
   if (!(await requestApproval(db, taskId, ctx.human, 'rerun', detail))) return { ok: false, text: `The rerun of ${a.key} was not approved.` };
   if (state.finish) return FINISHED;
   const again = rerunTarget(ctx, nodeId, a.key);
   if (isReply(again)) return again;
   if (again.id !== old.id) return { ok: false, text: `node ${a.key} changed while the rerun was waiting for approval; check it again` };
 
-  const next = createRerun(ctx, old, vendor, model, a.note);
+  const next = createRerun(ctx, old, { vendor, model, note: a.note, doneCommands: a.doneCommands });
   recordMetric(db, { taskId, nodeId: next.id, kind: 'rerun' });
   const nodes = listNodes(db, taskId);
   const superseded = supersededIds(nodes);
@@ -259,16 +267,23 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
   return { ok: true, text: `Node ${a.key} runs again as version ${next.version} after your turn ends; you will be woken with its report.` };
 }
 
-function createRerun(ctx: HandlerContext, old: NodeRecord, vendor: Vendor | 'fake', model: string | null, note?: string): NodeRecord {
+interface RerunChanges {
+  vendor: Vendor | 'fake'; model: string | null; note: string | undefined;
+  /** Replace the old version's check commands; undefined keeps them. */
+  doneCommands: string[] | undefined;
+}
+
+function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges): NodeRecord {
   const { db, taskId } = ctx;
+  const { vendor, model } = changes;
   return db.transaction((): NodeRecord => {
     const nodes = listNodes(db, taskId);
     const superseded = supersededIds(nodes);
     const latest = new Map(nodes.filter((n) => n.key && !superseded.has(n.id)).map((n) => [n.key, n.id]));
     const created = createNode(db, {
-      taskId, parentId: old.parentId, role: old.role, vendor, model, brief: rerunBrief(old, note), cwd: '',
-      key: old.key ?? undefined, title: old.title, depth: old.depth, readOnly: old.readOnly, doneCommands: old.doneCommands,
-      version: old.version + 1, supersedes: old.id,
+      taskId, parentId: old.parentId, role: old.role, vendor, model, brief: rerunBrief(old, changes), cwd: '',
+      key: old.key ?? undefined, title: old.title, depth: old.depth, readOnly: old.readOnly,
+      doneCommands: changes.doneCommands ?? old.doneCommands, version: old.version + 1, supersedes: old.id,
     });
     addEdge(db, { taskId, from: old.parentId!, to: created.id, kind: 'dispatch' });
     // Same dependencies as before, each on the latest version of that node.
@@ -283,12 +298,16 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, vendor: Vendor | 'fak
   })();
 }
 
-/** The old brief, the parent's note, and what became of the previous version. */
-function rerunBrief(old: NodeRecord, note: string | undefined): string {
+/** The old brief, the parent's note, the new check commands if they changed, and what became of the previous version. */
+function rerunBrief(old: NodeRecord, changes: Pick<RerunChanges, 'note' | 'doneCommands'>): string {
+  const { note, doneCommands } = changes;
+  const checks = doneCommands === undefined ? [] : [tag('kernel', doneCommands.length > 0
+    ? `The parent changed your done checks. The kernel will run these commands when you finish, instead of the ones above:\n${doneCommands.map((c) => `- \`${c}\``).join('\n')}`
+    : 'The parent changed your done checks: the kernel runs no commands for this node.')];
   const previous = old.status === 'done'
     ? `The previous attempt (version ${old.version}) finished; its changes are already in your worktree. Its summary:\n${old.summary ?? '(none)'}`
     : `The previous attempt (version ${old.version}) failed and its changes were not kept. The error:\n${old.error ?? '(none)'}`;
-  return [old.brief, ...(note?.trim() ? [tag('parent', note)] : []), tag('kernel', previous)].join('\n\n');
+  return [old.brief, ...(note?.trim() ? [tag('parent', note)] : []), ...checks, tag('kernel', previous)].join('\n\n');
 }
 
 /** Resolves with `p`'s value, or null as soon as `signal` aborts. */

@@ -364,6 +364,41 @@ test('node_rerun creates version 2 on a new branch and moves pending dependents'
   expect(lastWake).not.toContain('- a: Title a — failed'); // the superseded version is not listed
 }, T);
 
+test('a wrong check command is corrected with node_rerun doneCommands: version 2 passes and the task is done (F3)', async () => {
+  const replies: ToolReply[] = [];
+  const wrong = exists('wrong-name.txt');
+  const right = exists('alpha.txt');
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) {
+      await tools.planSubmit(i.node.id, { nodes: [spec('alpha', { doneCommands: [wrong] }), spec('scout', { readOnly: true, doneCommands: [] })] });
+    } else if (i.prompt.includes('### alpha: Title alpha [failed]') && replies.length === 0) {
+      replies.push(await tools.nodeRerun(i.node.id, { key: 'alpha', doneCommands: [] }));
+      replies.push(await tools.nodeRerun(i.node.id, { key: 'scout', doneCommands: ['npm test'] }));
+      replies.push(await tools.nodeRerun(i.node.id, { key: 'alpha', doneCommands: [right] }));
+    } else if (isWake(i.prompt)) {
+      await tools.taskFinish(i.node.id, i.prompt.includes('[failed]')
+        ? { outcome: 'failed', summary: 'alpha still fails' } : { outcome: 'done', summary: 'alpha is in' });
+    }
+    return {};
+  }, writeOwnFile);
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies.map((x) => x.ok)).toEqual([false, false, true]);
+  expect(replies[0]!.text).toContain('call node_rerun again');
+  expect(replies[0]!.text).toContain('Node "alpha" writes code, so it needs at least one command in doneCommands');
+  expect(replies[1]!.text).toContain('Node "scout" is read-only, so its doneCommands must be empty');
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  const [a1, a2] = childByKey(r.taskId, 'alpha');
+  expect(a1).toMatchObject({ version: 1, status: 'failed', doneCommands: [wrong] });
+  expect(a2).toMatchObject({ version: 2, status: 'done', doneCommands: [right] });
+  expect(a2!.brief).toContain(tag('kernel', `The parent changed your done checks. The kernel will run these commands when you finish, instead of the ones above:\n- \`${right}\``));
+  expect(h.childCalls('alpha')[1]!.allowCommands).toEqual([right]);
+  expect(childByKey(r.taskId, 'scout')).toHaveLength(1);
+  expect(fs.existsSync(path.join(repo.dir, 'alpha.txt'))).toBe(true);
+  expect(countMetrics(db, r.taskId)).toMatchObject({ rerun: 1, gate_fail: 1 });
+}, T);
+
 test('node_add and node_rerun check again after their approval', async () => {
   let tools: ToolHandlers | undefined;
   let masterId = '';

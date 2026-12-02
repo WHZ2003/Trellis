@@ -14,7 +14,7 @@ test('tag puts the source on the first line', () => {
 });
 
 test('brief has the sections in order and is tagged as coming from the parent', () => {
-  const b = renderBrief(base, [{ key: 'ui', title: 'UI', goal: 'g2' }]);
+  const b = renderBrief(base, [{ key: 'ui', title: 'UI', goal: 'g2' }], 'linux');
   const order = ['## Goal', '## Deliverables', '## Tools and resources', '## Boundaries and non-goals',
     '## Done criteria', '## Siblings', '## Relevant memory'].map((h) => b.indexOf(h));
   expect(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1]!))).toBe(true);
@@ -26,14 +26,34 @@ test('brief has the sections in order and is tagged as coming from the parent', 
 });
 
 test('brief shows placeholders for missing optional fields and no siblings', () => {
-  const b = renderBrief({ ...base, readOnly: true, doneCommands: [] }, []);
+  const b = renderBrief({ ...base, readOnly: true, doneCommands: [] }, [], 'linux');
   expect(b).toContain('None.');
+  expect(b).not.toContain('system shell'); // no checks, nothing about how they run
 });
 
 test('planner prompt names the tools and the rules', () => {
-  const p = renderPlannerPrompt({ taskText: 'Build X', limits });
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux' });
   for (const s of ['plan_submit', 'report_progress', 'knownFacts', 'openQuestions', 'task_finish', 'node_message',
     'node_rerun', 'node_add', 'claude', 'codex', '[from: user]', 'Build X']) expect(p).toContain(s);
+  expect(p).toMatch(/node_rerun[^\n]*doneCommands/); // a wrong check can be corrected
+});
+
+const SHELL_RULES = "in the node's working directory; it must exit 0 to pass. Avoid shell-specific syntax (no single-quoted globs, no PowerShell cmdlets).";
+
+test('planner prompt and brief name the shell that runs the checks on this platform', () => {
+  for (const [platform, shell, other] of [['win32', 'cmd.exe', '/bin/sh'], ['linux', '/bin/sh', 'cmd.exe'], ['darwin', '/bin/sh', 'cmd.exe']] as const) {
+    const texts = [renderPlannerPrompt({ taskText: 'Build X', limits, platform }), renderBrief(base, [], platform)];
+    for (const t of texts) {
+      expect(t).toContain(`The kernel runs each check with the system shell, ${shell}, ${SHELL_RULES}`);
+      expect(t).not.toContain(other);
+    }
+  }
+});
+
+test('brief offers running the checks only as far as the node\'s tools allow', () => {
+  const b = renderBrief(base, [], 'win32');
+  expect(b).toContain('you may also run these checks yourself if your tools allow it');
+  expect(b).not.toContain('you can also run them yourself');
 });
 
 const report = (over: Partial<ChildReport>): ChildReport => ({ nodeId: 'n1', key: 'api', title: 'API', status: 'done',

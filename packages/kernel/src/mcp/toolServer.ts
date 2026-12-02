@@ -14,7 +14,7 @@ export interface ToolHandlers {
   planSubmit(nodeId: string, plan: PlanSpec): Promise<ToolReply>;
   nodeAdd(nodeId: string, plan: PlanSpec): Promise<ToolReply>;
   nodeMessage(nodeId: string, a: { key: string; message: string }): Promise<ToolReply>;
-  nodeRerun(nodeId: string, a: { key: string; vendor?: Vendor; model?: string; note?: string }): Promise<ToolReply>;
+  nodeRerun(nodeId: string, a: { key: string; vendor?: Vendor; model?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply>;
   taskFinish(nodeId: string, a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply>;
   askHuman(nodeId: string, a: { question: string }): Promise<ToolReply>;
   reportProgress(nodeId: string, a: LedgerEntry): Promise<ToolReply>;
@@ -78,8 +78,11 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServ
       inputSchema: { key: z.string(), message: z.string() },
     }, (a) => run(() => h.nodeMessage(nodeId, a)));
     server.registerTool('node_rerun', {
-      description: 'Run a child node again, optionally on a different vendor or model and with a note about what to do differently. Use it when a node failed or its result was not good enough.',
-      inputSchema: { key: z.string(), vendor: vendor.optional(), model: z.string().optional(), note: z.string().optional() },
+      description: 'Run a failed or done child node again as a new version, optionally on a different vendor or model, with a note about what to do differently, and with corrected doneCommands that replace its check commands (a node that writes code needs at least one, a read-only node none). Use it when a node failed, its check command was wrong, or its result was not good enough.',
+      inputSchema: {
+        key: z.string(), vendor: vendor.optional(), model: z.string().optional(), note: z.string().optional(),
+        doneCommands: z.array(z.string()).optional().describe('Check commands for the new version, replacing the old ones.'),
+      },
     }, (a) => run(() => h.nodeRerun(nodeId, a)));
     server.registerTool('task_finish', {
       description: 'End the whole task with an outcome and a summary for the user. Call it only when the work is complete or cannot be completed.',

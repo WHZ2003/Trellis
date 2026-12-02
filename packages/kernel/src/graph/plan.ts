@@ -17,6 +17,20 @@ export interface PlanContext {
 const KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 const blank = (s: unknown): boolean => typeof s !== 'string' || s.trim() === '';
+const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const notCommandList = (label: string): string => `${label}: doneCommands must be an array of command strings.`;
+
+/**
+ * The rule for a node's check commands, for plans and for node_rerun: an array of strings; a node that writes
+ * code needs at least one, a read-only node none. `label` names the node (`Node "api"`).
+ */
+export function doneCommandsErrors(label: string, readOnly: boolean, cmds: unknown): string[] {
+  if (!strList(cmds)) return [notCommandList(label)];
+  if (readOnly) {
+    return cmds.length > 0 ? [`${label} is read-only, so its doneCommands must be empty; remove the commands or make the node writable.`] : [];
+  }
+  return cmds.length === 0 ? [`${label} writes code, so it needs at least one command in doneCommands that exits with code 0 when the work is correct.`] : [];
+}
 
 /** Checks a submitted plan. Every error is a sentence the planning model can act on. */
 export function validatePlan(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: false; errors: string[] } {
@@ -31,14 +45,13 @@ export function validatePlan(plan: PlanSpec, ctx: PlanContext): { ok: true } | {
     }
     const o = n as Record<string, unknown>;
     const label = typeof o.key === 'string' ? `node "${o.key}"` : `node #${i + 1}`;
-    const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
     const node = { ...o } as unknown as PlanNodeSpec;
     if (o.dependsOn !== undefined && !strList(o.dependsOn)) {
       shape.push(`${label}: dependsOn must be an array of keys.`);
       node.dependsOn = [];
     }
     if (!strList(o.doneCommands)) {
-      shape.push(`${label}: doneCommands must be an array of command strings.`);
+      shape.push(notCommandList(label));
       node.doneCommands = [];
     }
     clean.push(node);
@@ -78,12 +91,7 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
     if (n.vendor !== undefined && !limits.vendors.includes(n.vendor)) {
       errors.push(`${label} uses vendor "${String(n.vendor)}", which is not available; use one of: ${limits.vendors.join(', ')}.`);
     }
-    const cmds = n.doneCommands ?? [];
-    if (n.readOnly) {
-      if (cmds.length > 0) errors.push(`${label} is read-only, so its doneCommands must be empty; remove the commands or make the node writable.`);
-    } else if (cmds.length === 0) {
-      errors.push(`${label} writes code, so it needs at least one command in doneCommands that exits with code 0 when the work is correct.`);
-    }
+    errors.push(...doneCommandsErrors(label, Boolean(n.readOnly), n.doneCommands ?? []));
   }
 
   const planKeys = new Set(plan.nodes.map((n) => n.key));

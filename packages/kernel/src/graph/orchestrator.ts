@@ -167,6 +167,7 @@ class GraphRun {
     let ending = this.startMaster(tag('kernel', renderPlannerPrompt({
       taskText: input.taskText,
       limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: input.vendors },
+      platform: process.platform,
     })), 'plan');
     for (;;) {
       if (this.stopReason) return { kind: 'stop', reason: this.stopReason };

@@ -14,7 +14,13 @@ export function tag(source: Source, text: string): string {
 export const HEADLESS_ANSWER =
   'No human is available in this run. Decide yourself, state the assumption in your final summary, and continue.';
 
-export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimits }): string {
+/** How the kernel runs check commands on `platform` (Node's `shell: true`: cmd.exe on Windows, else /bin/sh). */
+export function checkShellNote(platform: NodeJS.Platform): string {
+  const shell = platform === 'win32' ? 'cmd.exe' : '/bin/sh';
+  return `The kernel runs each check with the system shell, ${shell}, in the node's working directory; it must exit 0 to pass. Avoid shell-specific syntax (no single-quoted globs, no PowerShell cmdlets).`;
+}
+
+export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimits; platform: NodeJS.Platform }): string {
   const { limits } = input;
   return [
     'You are the master agent of a task that is run as a graph of worker nodes. You plan and coordinate; the workers write the code.',
@@ -30,16 +36,16 @@ export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimit
     '- By default split into one level only. Do not create nested sub-plans unless the work truly needs them.',
     '- Put the user interface and the logic of the same feature in the same node.',
     '- If sibling nodes share an interface, let one node write the interface first and make the other nodes depend on it with dependsOn.',
-    '- Every node that writes code must give check commands in doneCommands. They must be non-interactive and finish within 10 minutes. The kernel runs them inside that node\'s worktree; exit code 0 means pass.',
+    `- Every node that writes code must give check commands in doneCommands. They must be non-interactive and finish within 10 minutes. ${checkShellNote(input.platform)}`,
     '- Use a read-only node (readOnly: true, no doneCommands) for research.',
     '- Do not write code yourself unless you are explicitly asked to resolve a merge conflict.',
     '',
-    'When you are woken up with child reports, first call `report_progress` with the facts you know (`knownFacts`) and the questions that are still open (`openQuestions`). Then choose exactly one kind of action: `task_finish` when the task is complete, `node_message` to send a child more instructions, `node_rerun` to run a failed child again, or `node_add` to add new nodes.',
+    'When you are woken up with child reports, first call `report_progress` with the facts you know (`knownFacts`) and the questions that are still open (`openQuestions`). Then choose exactly one kind of action: `task_finish` when the task is complete, `node_message` to send a child more instructions, `node_rerun` to run a failed child again (with corrected `doneCommands` if its check command was wrong), or `node_add` to add new nodes.',
   ].join('\n');
 }
 
 export function renderBrief(spec: PlanNodeSpec,
-  siblings: { key: string; title: string; goal: string }[]): string {
+  siblings: { key: string; title: string; goal: string }[], platform: NodeJS.Platform): string {
   const checks = spec.doneCommands.length > 0
     ? spec.doneCommands.map((c) => `- \`${c}\``).join('\n')
     : 'None. This is a read-only node; finish by reporting what you found.';
@@ -53,7 +59,7 @@ export function renderBrief(spec: PlanNodeSpec,
     '## Boundaries and non-goals', spec.boundaries?.trim() || 'None.', '',
     '## Done criteria',
     spec.doneCommands.length > 0
-      ? 'The kernel will run these commands when you finish; you can also run them yourself:'
+      ? `The kernel will run these commands when you finish; you may also run these checks yourself if your tools allow it. ${checkShellNote(platform)}`
       : 'The kernel runs no commands for this node.',
     checks, '',
     '## Siblings', sib, '',

@@ -61,9 +61,11 @@ describe('toolServer', () => {
     expect(calls).toContainEqual(['nodeAdd', 'n1', { nodes: [{ key: 'r', title: 'R', goal: 'g', deliverables: 'd', readOnly: true, vendor: 'codex', doneCommands: [] }], notes: 'x' }]);
     await client.callTool({ name: 'node_message', arguments: { key: 'a', message: 'hi' } });
     await client.callTool({ name: 'node_rerun', arguments: { key: 'a', vendor: 'claude' } });
+    await client.callTool({ name: 'node_rerun', arguments: { key: 'b', doneCommands: ['npm test'] } });
     await client.callTool({ name: 'task_finish', arguments: { outcome: 'done', summary: 's' } });
     expect(calls).toContainEqual(['nodeMessage', 'n1', { key: 'a', message: 'hi' }]);
     expect(calls).toContainEqual(['nodeRerun', 'n1', { key: 'a', vendor: 'claude' }]);
+    expect(calls).toContainEqual(['nodeRerun', 'n1', { key: 'b', doneCommands: ['npm test'] }]);
     expect(calls).toContainEqual(['taskFinish', 'n1', { outcome: 'done', summary: 's' }]);
   });
 
@@ -106,12 +108,22 @@ describe('toolServer', () => {
       { name: 'plan_submit', arguments: { nodes: [{ key: 'a' }] } },
       { name: 'task_finish', arguments: { outcome: 'maybe', summary: 's' } },
       { name: 'node_rerun', arguments: { key: 'a', vendor: 'gemini' } },
+      { name: 'node_rerun', arguments: { key: 'a', doneCommands: 'npm test' } },
+      { name: 'node_rerun', arguments: { key: 'a', doneCommands: [1] } },
     ];
     for (const call of bad) {
       const r = await client.callTool(call).then((x) => x, (e: unknown) => ({ isError: true, thrown: e }));
       expect(r.isError).toBe(true);
     }
     expect(calls).toEqual([]);
+  });
+
+  test('node_rerun tells the planner it can replace the check commands', async () => {
+    const host = await start(recordingHandlers().handlers);
+    const tools = (await (await connect(host.register('n1', 'planner'))).listTools()).tools;
+    const rerun = tools.find((t) => t.name === 'node_rerun')!;
+    expect(rerun.description).toContain('doneCommands');
+    expect(Object.keys(rerun.inputSchema.properties ?? {})).toContain('doneCommands');
   });
 
   test('a worker cannot call planner tools', async () => {
