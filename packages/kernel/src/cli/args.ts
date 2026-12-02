@@ -12,17 +12,20 @@ export interface GraphArgs { master: Vendor; vendors: Vendor[]; models: Partial<
   maxParallel: number; gateFixMax: number; taskTimeoutMin: number }
 
 export interface RunArgs { task: string; repo: string; mode: RunMode; model?: string; autonomy: Exclude<Autonomy, 'read'>;
-  configDir?: string; timeoutMin: number; dataDir?: string; out?: string; graph?: GraphArgs }
+  configDir?: string; timeoutMin: number; dataDir?: string; out?: string; graph?: GraphArgs;
+  /** Graph mode only: no web service, every approval is automatic (`auto_approval`). */
+  noHuman?: boolean }
 
 export const USAGE = `Usage:
   trellis run --task <file> --repo <dir> --mode single-claude|single-codex
                   [--model M] [--autonomy edits|full] [--config-dir D]
                   [--timeout-min N] [--data-dir D] [--out <file>] [--no-human]
-  trellis run --task <file> --repo <dir> --mode graph --no-human
+  trellis run --task <file> --repo <dir> --mode graph [--no-human]
                   [--master claude|codex] [--vendors claude,codex] [--claude-model M] [--codex-model M]
                   [--max-parallel 1-8] [--gate-fix-max 0-5] [--task-timeout-min N] [--timeout-min N (per turn)]
                   [--autonomy edits|full] [--data-dir D] [--out <file>]
-  trellis serve [--repo <dir>] [--port <n>] [--data-dir <dir>]
+                  (without --no-human: starts the web service, prints its link and waits for you to approve there)
+  trellis serve [--repo <dir>] [--port <n>] [--data-dir <dir>]   (the web UI; starts no task by itself)
   trellis doctor
 
 Exit codes (trellis run):
@@ -92,7 +95,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
   const dataDir = str(values, 'data-dir'); if (dataDir !== undefined) args.dataDir = dataDir;
   const out = str(values, 'out'); if (out !== undefined) args.out = out;
   // 'no-human' is a no-op in single modes: they never wait for a human.
-  if (mode === 'graph') args.graph = parseGraphArgs(values);
+  if (mode === 'graph') { args.graph = parseGraphArgs(values); args.noHuman = values['no-human'] === true; }
   else {
     const misplaced = GRAPH_FLAGS.find((f) => values[f] !== undefined);
     if (misplaced !== undefined) throw new UsageError(`--${misplaced} is only for --mode graph`);
@@ -101,9 +104,6 @@ export function parseRunArgs(argv: string[]): RunArgs {
 }
 
 function parseGraphArgs(values: Values): GraphArgs {
-  if (values['no-human'] !== true) {
-    throw new UsageError('graph mode currently needs --no-human (interactive approval arrives with the UI)');
-  }
   if (values['model'] !== undefined) {
     throw new UsageError('--model is not used in graph mode; use --claude-model or --codex-model');
   }

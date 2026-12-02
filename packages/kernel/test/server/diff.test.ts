@@ -53,7 +53,7 @@ test('at most 50 untracked files are included', async () => {
   for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(wt, `f${String(i).padStart(2, '0')}.txt`), `${i}\n`);
   const d = (await nodeDiff(db, nodeId))!;
   expect(d.text.match(/^diff --git /gm)?.length).toBe(50);
-});
+}, 30_000); // 50 git invocations: slow on Windows when other test files run in parallel
 
 test('diff is truncated at 1 MiB', async () => {
   const { wt, nodeId } = await setup();

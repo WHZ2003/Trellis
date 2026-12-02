@@ -28,6 +28,10 @@ async function cmdRun(argv: string[]): Promise<number> {
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const s of signals) process.on(s, onSignal);
   try {
+    if (args.graph && !args.noHuman) {
+      const { runGraphInteractive } = await import('./graphInteractive.js');
+      return await runGraphInteractive({ args, graph: args.graph, dataDir, title, text, signal: ac.signal });
+    }
     if (args.graph) {
       const { runGraph } = await import('./graphRun.js');
       return await runGraph({ db, args, graph: args.graph, dataDir, title, text, signal: ac.signal });

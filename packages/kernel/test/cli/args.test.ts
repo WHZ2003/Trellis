@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertRepoDir, parseRunArgs, resolveRunPaths, UsageError } from '../../src/cli/args.js';
+import { assertRepoDir, parseRunArgs, resolveRunPaths, UsageError, USAGE } from '../../src/cli/args.js';
 
 test('parses required args with defaults', () => {
   expect(parseRunArgs(['--task', 't.md', '--repo', 'D:/仓库 一', '--mode', 'single-codex'])).toEqual(
@@ -57,7 +57,6 @@ test('graph mode parses its flags with defaults', () => {
     { master: 'claude', vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480 });
 });
 test.each([
-  [['--mode', 'graph'], /--no-human/],
   [['--mode', 'graph', '--no-human', '--model', 'x'], /--claude-model/],
   [['--mode', 'graph', '--no-human', '--vendors', 'codex', '--master', 'claude'], /master/],
   [['--mode', 'graph', '--no-human', '--max-parallel', '9'], /max-parallel/],
@@ -92,9 +91,18 @@ test.each([
   expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', ...extra])).toThrow(re);
 });
 
-test('the --no-human message names the UI', () => {
-  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph']))
-    .toThrow('graph mode currently needs --no-human (interactive approval arrives with the UI)');
+test('graph mode without --no-human is interactive and parses the same graph settings', () => {
+  const base = ['--task', 't', '--repo', 'r', '--mode', 'graph'];
+  const interactive = parseRunArgs([...base, '--master', 'codex', '--vendors', 'codex']);
+  expect(interactive.noHuman).toBe(false);
+  expect(parseRunArgs([...base, '--no-human']).noHuman).toBe(true);
+  expect(interactive.graph).toEqual(parseRunArgs([...base, '--no-human', '--master', 'codex', '--vendors', 'codex']).graph);
+  expect('noHuman' in parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude'])).toBe(false);
+});
+
+test('USAGE describes interactive graph mode and trellis serve', () => {
+  expect(USAGE).toContain('--mode graph [--no-human]');
+  expect(USAGE).toContain('trellis serve [--repo <dir>] [--port <n>] [--data-dir <dir>]');
 });
 
 test.each(['--master', '--vendors', '--claude-model', '--codex-model', '--max-parallel', '--gate-fix-max', '--task-timeout-min'])(

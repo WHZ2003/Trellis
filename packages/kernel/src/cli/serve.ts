@@ -47,47 +47,86 @@ export interface ServeInput {
   onDb?: (db: import('../store/db.js').Db) => void;
 }
 
+export interface Service {
+  runner: ReturnType<typeof import('../server/taskRunner.js').createTaskRunner>;
+  db: import('../store/db.js').Db; repo: string; dataDir: string;
+  /** The access link, with the token. */
+  link: string;
+}
+export interface ServiceOptions {
+  repo: string; dataDir: string; webRoot: string; port?: number | undefined;
+  /** Per-turn and whole-task timeouts handed to the task runner. */
+  turnTimeoutMs?: number; taskTimeoutMs?: number;
+  createRunner?: ServeInput['createRunner']; onDb?: ServeInput['onDb']; printErr: (line: string) => void;
+}
+
+/**
+ * Starts the web service for one repository, runs `body` with it and always shuts it down afterwards (runner, server,
+ * database; every step runs even when an earlier one fails, the failures go to `printErr`). The body's exit code is
+ * returned; an error thrown by the body is rethrown after the shutdown.
+ */
+export async function withService(opts: ServiceOptions, body: (svc: Service) => Promise<number>): Promise<number> {
+  // Lazy: `doctor` must work even if the better-sqlite3 native module does not load.
+  const { openDb } = await import('../store/db.js');
+  const { createTaskRunner } = await import('../server/taskRunner.js');
+  const { startHttpServer } = await import('../server/http.js');
+  const db = openDb(path.join(opts.dataDir, 'trellis.db'));
+  opts.onDb?.(db);
+  const runner = (opts.createRunner ?? createTaskRunner)({
+    db, repoPath: opts.repo, dataDir: opts.dataDir,
+    ...(opts.turnTimeoutMs !== undefined ? { turnTimeoutMs: opts.turnTimeoutMs } : {}),
+    ...(opts.taskTimeoutMs !== undefined ? { taskTimeoutMs: opts.taskTimeoutMs } : {}),
+  });
+  let server: Awaited<ReturnType<typeof startHttpServer>> | undefined;
+  let bodyError: unknown;
+  let code = 1;
+  try {
+    server = await startHttpServer({
+      db, repoPath: opts.repo, webRoot: opts.webRoot, runner, ...(opts.port !== undefined ? { port: opts.port } : {}),
+    });
+    code = await body({ runner, db, repo: opts.repo, dataDir: opts.dataDir, link: `${server.url}/?t=${server.token}` });
+  } catch (e) { bodyError = e; }
+
+  const failures: unknown[] = [];
+  for (const step of [() => runner.closeAll(), () => server?.close(), () => db.close()]) {
+    try { await step(); } catch (e) { failures.push(e); }
+  }
+  for (const f of failures) opts.printErr(`error while shutting down: ${f instanceof Error ? f.message : String(f)}`);
+  if (bodyError !== undefined) throw bodyError;
+  return code;
+}
+
+/** The built web app's index.html must exist; otherwise says so on `printErr` and returns false. */
+export function checkWebRoot(webRoot: string, printErr: (line: string) => void): boolean {
+  if (fs.existsSync(path.join(webRoot, 'index.html'))) return true;
+  printErr(`the web app is not built (missing ${path.join(webRoot, 'index.html')}): run npm run build first`);
+  return false;
+}
+
 /**
  * `trellis serve`: the local web service for one repository. Resolves with the exit code once `signal` aborts (130)
  * or at once when the web app has not been built (1); the access link is printed once, on `print`.
  */
 export async function runServe(input: ServeInput): Promise<number> {
-  const print = input.print ?? ((l: string) => { process.stdout.write(`${l}\n`); });
-  const printErr = input.printErr ?? ((l: string) => { process.stderr.write(`${l}\n`); });
+  const print = input.print ?? ((l: string) => { process.stdout.write(`${l}
+`); });
+  const printErr = input.printErr ?? ((l: string) => { process.stderr.write(`${l}
+`); });
   const args = parseServeArgs(input.argv);
   const repo = path.resolve(input.cwd, args.repo);
   assertRepoDir(repo);
   const webRoot = input.webRoot ?? webRootFor();
-  if (!fs.existsSync(path.join(webRoot, 'index.html'))) {
-    printErr(`the web app is not built (missing ${path.join(webRoot, 'index.html')}): run npm run build first`);
-    return 1;
-  }
+  if (!checkWebRoot(webRoot, printErr)) return 1;
   const dataDir = args.dataDir !== undefined ? path.resolve(input.cwd, args.dataDir) : projectDataDir(repo);
-
-  // Lazy: `doctor` must work even if the better-sqlite3 native module does not load.
-  const { openDb } = await import('../store/db.js');
-  const { createTaskRunner } = await import('../server/taskRunner.js');
-  const { startHttpServer } = await import('../server/http.js');
-  const db = openDb(path.join(dataDir, 'trellis.db'));
-  input.onDb?.(db);
-  const runner = (input.createRunner ?? createTaskRunner)({ db, repoPath: repo, dataDir });
-  let server: Awaited<ReturnType<typeof startHttpServer>> | undefined;
-  let bodyError: unknown;
-  try {
-    server = await startHttpServer({ db, repoPath: repo, webRoot, runner, ...(args.port !== undefined ? { port: args.port } : {}) });
-    print(`Trellis is running at ${server.url}/?t=${server.token}`);
+  return withService({
+    repo, dataDir, webRoot, port: args.port, printErr,
+    ...(input.createRunner ? { createRunner: input.createRunner } : {}), ...(input.onDb ? { onDb: input.onDb } : {}),
+  }, async (svc) => {
+    print(`Trellis is running at ${svc.link}`);
     if (!input.signal.aborted) {
       await new Promise<void>((resolve) => { input.signal.addEventListener('abort', () => resolve(), { once: true }); });
     }
-  } catch (e) { bodyError = e; }
-
-  // Every cleanup step runs even when an earlier one fails; the first failure is reported.
-  const failures: unknown[] = [];
-  for (const step of [() => runner.closeAll(), () => server?.close(), () => db.close()]) {
-    try { await step(); } catch (e) { failures.push(e); }
-  }
-  for (const f of failures) printErr(`error while shutting down: ${f instanceof Error ? f.message : String(f)}`);
-  if (bodyError !== undefined) throw bodyError;
-  // Ctrl+C ended the run, so 130 stands even when shutting down went wrong (the failure is on stderr).
-  return 130;
+    // Ctrl+C ended the run, so 130 stands even when shutting down went wrong (the failure is on stderr).
+    return 130;
+  });
 }

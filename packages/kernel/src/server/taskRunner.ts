@@ -2,7 +2,7 @@ import { VENDORS, isVendor } from '../cli/args.js';
 import type { Vendor } from '../core/types.js';
 import type { GraphControl } from '../graph/control.js';
 import { createCliExecutor, type TurnExecutor } from '../graph/nodeRunner.js';
-import { runGraphTask } from '../graph/orchestrator.js';
+import { runGraphTask, type GraphRunResult } from '../graph/orchestrator.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../graph/scheduler.js';
 import { createUiHumanChannel, type HumanResponse } from '../human/uiChannel.js';
 import { startToolServer, type StartTools } from '../mcp/toolServer.js';
@@ -80,13 +80,18 @@ export interface TaskRunnerDeps {
 
 interface Active {
   ac: AbortController; taskId: string | null; control: GraphControl | null; done: Promise<void>;
+  result: Promise<GraphRunResult> | null;
 }
 
 /**
  * Runs graph tasks for the web service, one at a time, with the web human channel. Every task and request goes
  * through the one Db it is given.
  */
-export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & { closeAll(): Promise<void> } {
+export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
+  /** Resolves with the final result of the task `taskId` once it has ended; undefined when it is not running here. */
+  finished(taskId: string): Promise<GraphRunResult> | undefined;
+  closeAll(): Promise<void>;
+} {
   const { db } = deps;
   const human = createUiHumanChannel(db);
   const exec = deps.exec ?? createCliExecutor({ db });
@@ -100,10 +105,10 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & { closeA
       try { v = parseNewTask(req); } catch (e) { return Promise.reject(e instanceof Error ? e : new Error(String(e))); }
       if (active) return Promise.reject(new ConflictError('a task is already running'));
       const ac = new AbortController();
-      const me: Active = { ac, taskId: null, control: null, done: Promise.resolve() };
+      const me: Active = { ac, taskId: null, control: null, done: Promise.resolve(), result: null };
       active = me;
       return new Promise<{ taskId: string }>((resolve, reject) => {
-        me.done = runGraphTask({
+        const run = runGraphTask({
           db, repoPath: deps.repoPath, dataDir: deps.dataDir, taskTitle: v.title, taskText: v.text,
           masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, autonomy: v.autonomy, exec,
           startTools: deps.startTools ?? startToolServer, human,
@@ -111,7 +116,9 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & { closeA
           turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
           signal: ac.signal,
           onControl: (control, taskId) => { me.control = control; me.taskId = taskId; resolve({ taskId }); },
-        }).then((result) => {
+        });
+        me.result = run;
+        me.done = run.then((result) => {
           // A run that ended before it had a task (the repository is not ready) never reported a control.
           if (me.taskId === null) reject(new BadRequestError(result.error ?? 'the task could not start'));
         }, (e: unknown) => {
@@ -124,6 +131,7 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & { closeA
       active.ac.abort();
       return true;
     },
+    finished: (taskId) => (active && active.taskId === taskId ? active.result ?? undefined : undefined),
     control: (taskId) => (active && active.taskId === taskId ? active.control : null),
     respond: (requestId: string, response: HumanResponse) => human.respond(requestId, response),
     running: () => (active && active.taskId !== null ? [active.taskId] : []),
