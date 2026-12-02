@@ -6,7 +6,7 @@ export class UsageError extends Error {
   constructor(message: string) { super(message); this.name = 'UsageError'; }
 }
 
-export interface RunArgs { task: string; repo: string; mode: RunMode; model?: string; autonomy: Autonomy;
+export interface RunArgs { task: string; repo: string; mode: RunMode; model?: string; autonomy: Exclude<Autonomy, 'read'>;
   configDir?: string; timeoutMin: number; dataDir?: string; out?: string }
 
 export const USAGE = `Usage:

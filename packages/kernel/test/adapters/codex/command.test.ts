@@ -23,6 +23,23 @@ test('configDir sets CODEX_HOME, otherwise inherits', () => {
   expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits' }, { configDir: '/acc/b' }).env.CODEX_HOME).toBe('/acc/b');
   expect('CODEX_HOME' in buildCodexCommand({ prompt: 'p', autonomy: 'edits' }, {}).env).toBe(false);
 });
+const mcp = { name: 'trellis', url: 'http://127.0.0.1:5/mcp/t' };
+test('mcp endpoint via -c, read-only sandbox on new and resumed sessions', () => {
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'read', mcp }, {}).args)
+    .toEqual(expect.arrayContaining(['--sandbox', 'read-only', '-c', 'mcp_servers.trellis.url="http://127.0.0.1:5/mcp/t"']));
+  const resumed = buildCodexCommand({ prompt: 'p', autonomy: 'read', resumeSessionId: 's' }, {}).args;
+  expect(resumed).toContain('sandbox_mode="read-only"');
+  expect(resumed).not.toContain('--sandbox');
+});
+test('mcp tools are auto-approved and noSubagents turns multi_agent off', () => {
+  const args = buildCodexCommand({ prompt: 'p', autonomy: 'edits', mcp, noSubagents: true }, {}).args;
+  expect(args).toEqual(expect.arrayContaining(['mcp_servers.trellis.default_tools_approval_mode="approve"', 'features.multi_agent=false']));
+});
+test('prompt stays on stdin with the new fields', () => {
+  const s = buildCodexCommand({ prompt: 'PROMPT-7f3a', autonomy: 'edits', mcp, allowCommands: ['npm test'], noSubagents: true }, {});
+  expect(s.stdin).toBe('PROMPT-7f3a');
+  expect(s.args.some((a) => a.includes('PROMPT-7f3a'))).toBe(false);
+});
 test('extraEnv is merged into env', () => {
   expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits' }, { extraEnv: { OPENAI_API_KEY: 'k' } }).env.OPENAI_API_KEY).toBe('k');
 });

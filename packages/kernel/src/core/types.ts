@@ -1,5 +1,5 @@
 export type Vendor = 'claude' | 'codex';
-export type Autonomy = 'edits' | 'full';
+export type Autonomy = 'read' | 'edits' | 'full';
 export type RunMode = 'single-claude' | 'single-codex' | 'graph';
 export interface McpEndpoint { name: string; url: string }
 export const METRIC_KINDS = ['auto_approval','ask_human','kernel_nudge','gate_fail','merge_conflict','stall','replan',
@@ -24,7 +24,11 @@ export type AgentEvent =
   | { kind: 'turn_completed'; ok: boolean; resultText?: string; error?: string }
   | { kind: 'raw_unparsed'; line: string };
 
-export interface TurnRequest { prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy }
+export interface TurnRequest {
+  prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;
+  /** Kernel-internal: the node's MCP tool endpoint, extra allow-listed shell commands, and no CLI-native sub-agents. */
+  mcp?: McpEndpoint; allowCommands?: string[]; noSubagents?: boolean;
+}
 export interface AdapterContext { configDir?: string; extraEnv?: Record<string, string | undefined> }
 export interface CommandSpec { file: string; args: string[]; env: Record<string, string | undefined>; stdin: string }
 export interface AgentAdapter {

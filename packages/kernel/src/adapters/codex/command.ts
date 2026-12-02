@@ -3,13 +3,30 @@
 // JSONL event shapes in parse.ts verified against codex-cli 0.172.0 on 2026-12-01 (test/fixtures/codex/tool-run.jsonl).
 // Not seen in real output yet: mcp_tool_call, turn.failed, top-level error (kept per the plan's expectation).
 // The prompt is sent only on stdin, never in argv. `full` autonomy is meant only for WSL2 benchmark runs.
+// Graph-node flags (Plan 2): MCP endpoint via `-c mcp_servers.<name>.url="<url>"` (no config file is written);
+// `read` autonomy = read-only sandbox; `allowCommands` needs nothing because commands already run inside the
+// workspace-write sandbox.
+// Verified live 2026-12-01 (codex-cli 0.172.0): without `default_tools_approval_mode="approve"` the MCP tool call in
+// `exec` mode returned an empty error result and never reached the server; with it the call arrives, no approval prompt.
+// `-c features.multi_agent=false` is accepted and flips `codex features list` multi_agent from true to false (the
+// deprecated sub-agent switch; multi_agent_v2 is already off by default). Not observed whether a sub-agent was spawned.
 import type { AdapterContext, CommandSpec, TurnRequest } from '../../core/types.js';
+
+const SUBAGENT_OFF: string[] = ['-c', 'features.multi_agent=false'];
 
 export function buildCodexCommand(req: TurnRequest, ctx: AdapterContext): CommandSpec {
   const args = req.resumeSessionId ? ['exec', 'resume', req.resumeSessionId, '--json'] : ['exec', '--json'];
   if (req.autonomy === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
-  else if (req.resumeSessionId) args.push('-c', 'sandbox_mode="workspace-write"'); // `exec resume` has no --sandbox
-  else args.push('--sandbox', 'workspace-write');
+  else {
+    const sandbox = req.autonomy === 'read' ? 'read-only' : 'workspace-write';
+    if (req.resumeSessionId) args.push('-c', `sandbox_mode="${sandbox}"`); // `exec resume` has no --sandbox
+    else args.push('--sandbox', sandbox);
+  }
+  if (req.mcp) {
+    args.push('-c', `mcp_servers.${req.mcp.name}.url="${req.mcp.url}"`);
+    args.push('-c', `mcp_servers.${req.mcp.name}.default_tools_approval_mode="approve"`);
+  }
+  if (req.noSubagents) args.push(...SUBAGENT_OFF);
   if (req.model) args.push('-m', req.model);
   args.push('-');
   const env: Record<string, string | undefined> = {};

@@ -16,6 +16,34 @@ test('configDir sets CLAUDE_CONFIG_DIR, otherwise inherits', () => {
   expect(buildClaudeCommand({ prompt: 'p', autonomy: 'edits' }, { configDir: 'C:/acc/b' }).env.CLAUDE_CONFIG_DIR).toBe('C:/acc/b');
   expect('CLAUDE_CONFIG_DIR' in buildClaudeCommand({ prompt: 'p', autonomy: 'edits' }, {}).env).toBe(false);
 });
+const mcp = { name: 'trellis', url: 'http://127.0.0.1:5/mcp/t' };
+const listAfter = (args: string[], flag: string): string[] => {
+  const i = args.indexOf(flag);
+  const out: string[] = [];
+  for (let j = i + 1; i >= 0 && j < args.length && !args[j]!.startsWith('--'); j++) out.push(args[j]!);
+  return out;
+};
+test('mcp endpoint, allow-listed commands, no subagents; prompt stays off argv', () => {
+  const s = buildClaudeCommand({ prompt: 'PROMPT-7f3a', autonomy: 'edits', mcp, allowCommands: ['npm test'], noSubagents: true }, {});
+  const cfg = JSON.parse(s.args[s.args.indexOf('--mcp-config') + 1]!);
+  expect(cfg).toEqual({ mcpServers: { trellis: { type: 'http', url: 'http://127.0.0.1:5/mcp/t' } } });
+  expect(s.args.filter((a) => a === '--allowedTools')).toHaveLength(1);
+  expect(s.args.filter((a) => a === '--disallowedTools')).toHaveLength(1);
+  expect(listAfter(s.args, '--allowedTools')).toEqual(['mcp__trellis', 'Bash(npm test:*)', 'PowerShell(npm test:*)']);
+  expect(listAfter(s.args, '--disallowedTools')).toEqual(expect.arrayContaining(['Task', 'Agent']));
+  expect(s.stdin).toContain('PROMPT-7f3a');
+  expect(s.args.some((a) => a.includes('PROMPT-7f3a'))).toBe(false);
+});
+test('read autonomy cannot edit', () => {
+  const s = buildClaudeCommand({ prompt: 'p', autonomy: 'read' }, {});
+  expect(s.args[s.args.indexOf('--permission-mode') + 1]).toBe('default');
+  expect(listAfter(s.args, '--disallowedTools')).toEqual(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+});
+test('read and noSubagents share one disallowed list', () => {
+  const s = buildClaudeCommand({ prompt: 'p', autonomy: 'read', noSubagents: true }, {});
+  expect(s.args.filter((a) => a === '--disallowedTools')).toHaveLength(1);
+  expect(listAfter(s.args, '--disallowedTools')).toEqual(expect.arrayContaining(['Write', 'Task', 'Agent']));
+});
 test('extraEnv is merged into env', () => {
   expect(buildClaudeCommand({ prompt: 'p', autonomy: 'edits' }, { extraEnv: { ANTHROPIC_API_KEY: 'k' } }).env.ANTHROPIC_API_KEY).toBe('k');
 });

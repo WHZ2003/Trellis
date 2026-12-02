@@ -21,6 +21,9 @@ test('rejects bad autonomy, unknown flags; accepts optional flags', () => {
   expect(parseRunArgs([...base, '--model', 'm', '--config-dir', 'c', '--data-dir', 'd', '--out', 'o.json']))
     .toMatchObject({ model: 'm', configDir: 'c', dataDir: 'd', out: 'o.json' });
 });
+test('the CLI still accepts only edits|full for --autonomy', () => {
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', '--autonomy', 'read'])).toThrow(/autonomy/);
+});
 test('accepts --no-human as a no-op', () => {
   const base = ['--task', 't', '--repo', 'r', '--mode', 'single-claude'];
   expect(parseRunArgs([...base, '--no-human'])).toEqual(parseRunArgs(base));
