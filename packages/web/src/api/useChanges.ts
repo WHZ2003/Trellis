@@ -21,7 +21,7 @@ export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting';
 
 /**
  * Live change messages from `/ws` (the session cookie authenticates the socket). After a drop it reconnects after
- * 1 s, 2 s, 4 s … at most 30 s. `status` is 'connecting' until the first open (no "disconnected" notice before
+ * 1 s, 2 s, 4 s … at most 30 s. `status` is 'connecting' until the first hello (no "disconnected" notice before
  * the page has had a chance to connect) and 'reconnecting' after a drop. Change pings missed during an outage are
  * lost, so the first `hello` after every drop emits one refresh-all change (same service or a restarted one).
  */
@@ -35,6 +35,7 @@ export function useChanges(onChange: (m: ChangeMessage) => void): { connected: b
     let socket: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = MIN_BACKOFF_MS;
+    let everHello = false; // until the first hello, failed attempts are still just connecting
     let dropped = false;
 
     const connect = (): void => {
@@ -47,13 +48,13 @@ export function useChanges(onChange: (m: ChangeMessage) => void): { connected: b
         if (disposed || m === null) return;
         if (m.type === 'hello') {
           delay = MIN_BACKOFF_MS;
+          everHello = true;
           if (dropped) { dropped = false; handler.current(REFRESH_ALL); }
         } else if (m.type === 'change') handler.current(m);
       };
       ws.onclose = () => {
         if (disposed || socket !== ws) return;
-        dropped = true;
-        setStatus('reconnecting');
+        if (everHello) { dropped = true; setStatus('reconnecting'); }
         timer = setTimeout(connect, delay);
         delay = Math.min(delay * 2, MAX_BACKOFF_MS);
       };

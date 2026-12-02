@@ -72,6 +72,25 @@ test('useChanges reconnects with backoff and requests exactly one full refresh a
   expect(FakeSocket.all).toHaveLength(5);
 });
 
+test('a failed first connect stays "connecting" and the first hello ever causes no refresh', () => {
+  const seen: ChangeMessage[] = [];
+  const { result } = renderHook(() => useChanges((m) => seen.push(m)));
+  act(() => { last().drop(); });
+  expect(result.current.status).toBe('connecting');
+  act(() => { vi.advanceTimersByTime(1000); });
+  expect(FakeSocket.all).toHaveLength(2);
+  act(() => { last().drop(); vi.advanceTimersByTime(1999); });
+  expect(FakeSocket.all).toHaveLength(2);
+  expect(result.current.status).toBe('connecting');
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(FakeSocket.all).toHaveLength(3);
+  act(() => { last().open(); last().send({ type: 'hello', serverId: 'A' }); });
+  expect(result.current.status).toBe('open');
+  expect(seen).toEqual([]);
+  act(() => { last().drop(); });
+  expect(result.current.status).toBe('reconnecting');
+});
+
 test('useChanges backoff caps at 30 s', () => {
   renderHook(() => useChanges(() => {}));
   const waits = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
