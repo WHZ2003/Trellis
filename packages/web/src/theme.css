@@ -19,6 +19,12 @@
   --radius: 8px;
   --vendor-claude: #d97757;
   --vendor-codex: #10a37f;
+  --edge: #98a2b3;
+  --status-running: var(--accent);
+  --status-done: var(--ok);
+  --status-idle: var(--text-muted);
+  --status-attention: var(--danger);
+  --status-waiting: var(--warn);
   --font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   color-scheme: light dark;
@@ -42,5 +48,6 @@
     --banner-bg: #4a3b0d;
     --banner-text: #ffe9a8;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --edge: #667085;
   }
 }

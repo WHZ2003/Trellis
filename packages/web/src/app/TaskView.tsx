@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import type { TaskSnapshot } from '@trellis/api';
 import type { Api } from '../api/client';
 import { concerns } from '../api/changeBus';
 import { useLoad } from '../api/useLoad';
+import { GraphPane } from '../graph/GraphPane';
 import { S } from '../strings';
 import { TopBar } from './TopBar';
 
@@ -27,18 +28,29 @@ function saveWidth(w: number): void {
 }
 
 /**
- * Layout A: the graph on the left, a draggable splitter, the panel on the right. The graph and panel areas are filled
- * by `graph` and `panel` (they get the task snapshot); until then they show placeholders.
+ * Layout A: the graph on the left, a draggable splitter, the panel on the right. The graph is the task graph; the
+ * panel area is filled by `panel` (it gets the snapshot and the selected node id) and shows a placeholder until then.
+ * The selected node and the collapsed nodes live here, per task, in memory.
  */
 export function TaskView(props: {
   api: Pick<Api, 'getTask'>; taskId: string; onBack: () => void;
-  graph?: (snapshot: TaskSnapshot) => ReactNode; panel?: (snapshot: TaskSnapshot) => ReactNode;
+  panel?: (snapshot: TaskSnapshot, selectedId: string | null) => ReactNode;
 }) {
   const { api, taskId } = props;
   const snap = useLoad<TaskSnapshot>(() => api.getTask(taskId), (m) => concerns(m, taskId), [api, taskId]);
   const [panelWidth, setPanelWidth] = useState(loadWidth);
   const [maximized, setMaximized] = useState(false);
   const area = useRef<HTMLDivElement>(null);
+  const [selection, setSelection] = useState<{ taskId: string; id: string | null }>({ taskId, id: null });
+  const [collapsedState, setCollapsedState] = useState<{ taskId: string; ids: ReadonlySet<string> }>({ taskId, ids: new Set() });
+  const selectedId = selection.taskId === taskId ? selection.id : null;
+  const collapsed = useMemo(() => (collapsedState.taskId === taskId ? collapsedState.ids : new Set<string>()), [collapsedState, taskId]);
+  const onSelect = useCallback((id: string): void => setSelection({ taskId, id }), [taskId]);
+  const onToggleCollapse = useCallback((id: string): void => setCollapsedState((prev) => {
+    const ids = new Set(prev.taskId === taskId ? prev.ids : []);
+    if (!ids.delete(id)) ids.add(id);
+    return { taskId, ids };
+  }), [taskId]);
 
   const setWidth = useCallback((w: number, persist: boolean): void => {
     const total = area.current?.clientWidth ?? 0;
@@ -91,7 +103,8 @@ export function TaskView(props: {
       <div className="workspace" ref={area}>
         {!maximized && (
           <section className="graph-area" style={{ minWidth: MIN_GRAPH_WIDTH }}>
-            {props.graph ? props.graph(task) : <p className="muted placeholder">{S.taskView.graphPlaceholder}</p>}
+            <GraphPane nodes={task.nodes} edges={task.edges} selectedId={selectedId} onSelect={onSelect}
+              collapsed={collapsed} onToggleCollapse={onToggleCollapse} />
           </section>
         )}
         {!maximized && (
@@ -100,7 +113,7 @@ export function TaskView(props: {
             onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onKeyDown={onKeyDown} />
         )}
         <aside className="panel-area" style={maximized ? { flex: 1 } : { width: panelWidth, minWidth: MIN_PANEL_WIDTH }}>
-          {props.panel ? props.panel(task) : <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>}
+          {props.panel ? props.panel(task, selectedId) : <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>}
         </aside>
       </div>
     </div>

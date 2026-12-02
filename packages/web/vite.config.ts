@@ -6,6 +6,6 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   plugins: [react()],
   resolve: { alias: { '@trellis/api': fileURLToPath(new URL('../kernel/src/server/apiTypes.ts', import.meta.url)) } },
-  build: { outDir: 'dist', emptyOutDir: true },
+  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 700 },
   test: { environment: 'jsdom', include: ['test/**/*.test.{ts,tsx}'] },
 });

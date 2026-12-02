@@ -38,6 +38,21 @@ export const S = {
     errMaxParallel: '最大并行节点数必须是 1 到 8 的整数。',
     errGateFixMax: '门禁最多修复次数必须是 0 到 5 的整数。',
   },
+  node: {
+    status: {
+      pending: '待确认', approved: '已批准', queued: '排队中', running: '运行中', paused: '已暂停', waiting_input: '等你回答',
+      stalled: '已停滞', verifying: '验证中', needs_attention: '需要处理', done: '已完成', failed: '失败', canceled: '已取消',
+    },
+    stale: '可能已失效',
+    openRequest: '有待处理请求',
+    cost: (usd: number | null): string => (usd === null ? '$—' : `$${usd.toFixed(2)}`),
+    version: (n: number): string => `v${n}`,
+    collapse: '折叠子节点',
+    expand: '展开子节点',
+    aria: (title: string, status: string): string => `${title}，${status}`,
+    graphLabel: '任务图',
+    controls: { group: '图控制', zoomIn: '放大', zoomOut: '缩小', fitView: '适应窗口' },
+  },
   taskView: {
     graphPlaceholder: '图将在这里显示',
     panelPlaceholder: '选择一个节点查看详情',

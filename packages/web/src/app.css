@@ -58,3 +58,37 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .panel-area { flex: none; overflow: auto; background: var(--surface); border-left: 1px solid var(--border); }
 .splitter { flex: none; width: 6px; margin-left: -3px; cursor: col-resize; background: transparent; position: relative; z-index: 1; touch-action: none; }
 .splitter:hover, .splitter:active { background: var(--accent); opacity: 0.4; }
+
+/* Task graph */
+.graph-area { overflow: hidden; position: relative; }
+.graph-flow { position: absolute; inset: 0; }
+.graph-flow .react-flow { --xy-background-color: var(--bg); --xy-edge-stroke: var(--edge); --xy-background-pattern-color: var(--border);
+  --xy-controls-button-background-color: var(--surface); --xy-controls-button-color: var(--text); --xy-controls-button-border-color: var(--border);
+  --xy-controls-button-background-color-hover: var(--surface-2); }
+.graph-flow .react-flow__node { padding: 0; border: 0; background: transparent; width: 120px; }
+.graph-flow .react-flow__handle { opacity: 0; pointer-events: none; }
+.graph-flow .react-flow__edge-path { stroke: var(--edge); stroke-width: 1.5; }
+.graph-flow .edge-depends .react-flow__edge-path { stroke-dasharray: 5 4; }
+.graph-flow .react-flow__arrowhead polyline { stroke: var(--edge); fill: var(--edge); }
+
+.node-card { position: relative; width: 120px; min-height: 64px; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-left: 4px solid var(--vendor); border-radius: 6px; box-shadow: var(--shadow); font-size: 12px; }
+.node-card.is-selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.node-card.is-pending { border-style: dashed; border-left-style: solid; }
+.node-card.is-attention { border-color: var(--status-attention); border-left-color: var(--vendor); outline: 1px solid var(--status-attention); }
+.node-card.is-attention.is-selected { outline: 2px solid var(--status-attention); }
+.node-main { display: grid; gap: 2px; width: 100%; padding: 6px 8px; text-align: left; border: 0; background: transparent; cursor: pointer; border-radius: 4px; }
+.node-main:focus-visible, .node-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.node-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-status { display: flex; align-items: center; gap: 5px; color: var(--text-muted); }
+.status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--status-idle); }
+.status-running .status-dot { background: var(--status-running); }
+.status-done .status-dot { background: var(--status-done); }
+.status-needs_attention .status-dot, .status-failed .status-dot { background: var(--status-attention); }
+.status-waiting_input .status-dot, .status-stalled .status-dot, .status-paused .status-dot { background: var(--status-waiting); }
+.status-waiting_input .node-status { color: var(--status-waiting); font-weight: 600; }
+.node-badges { display: flex; flex-wrap: wrap; gap: 3px; color: var(--text-muted); }
+.node-badge { padding: 0 4px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; line-height: 16px; }
+.node-badge-warn { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.node-toggle { position: absolute; right: 2px; top: 2px; width: 18px; height: 18px; padding: 0; line-height: 1; border: 1px solid var(--border);
+  border-radius: 50%; background: var(--surface-2); cursor: pointer; font-size: 12px; }
