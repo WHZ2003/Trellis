@@ -49,6 +49,13 @@ describe('AppServerClient', () => {
     expect(JSON.parse(lines[0]!)).toEqual({ id: 5, error: { code: -32603, message: 'boom' } });
   });
 
+  it('a handler rejecting with an RpcError is answered with that code', async () => {
+    const { client, lines } = make(async () => { throw new RpcError(-32601, 'not supported by Trellis'); });
+    client.handleLine('{"id":"s1","method":"attestation/generate","params":{}}');
+    await flush();
+    expect(JSON.parse(lines[0]!)).toEqual({ id: 's1', error: { code: -32601, message: 'not supported by Trellis' } });
+  });
+
   it('a request times out and a late response is ignored', async () => {
     vi.useFakeTimers();
     try {

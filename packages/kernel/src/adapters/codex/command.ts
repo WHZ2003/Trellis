@@ -11,9 +11,33 @@
 // `-c features.multi_agent=false` is accepted and flips `codex features list` multi_agent from true to false (the
 // deprecated sub-agent switch; multi_agent_v2 is already off by default). Not observed whether a sub-agent was spawned.
 // `-c mcp_servers.<name>.tool_timeout_sec=<seconds>` (from `toolTimeoutMs`) accepted live 2026-12-02: an MCP call went through.
+// Persistent session (Plan 3b): `codex app-server` takes the same `-c` flags (codexConfigArgs); sandbox, approval policy,
+// model and resume go into thread/start / thread/resume instead (codex/session.ts, which describes the protocol).
+// Verified live 2026-12-02 (codex-cli 0.172.0): on `app-server`, `-c mcp_servers.<name>.url=…` with
+// `default_tools_approval_mode="approve"` lets the node call the kernel's MCP tool (report_progress reached the kernel)
+// with no approval request, even under approvalPolicy on-request.
 import type { AdapterContext, CommandSpec, TurnRequest } from '../../core/types.js';
+import type { ProcSpec } from '../../proc/sessionProcess.js';
 
-const SUBAGENT_OFF: string[] = ['-c', 'features.multi_agent=false'];
+/** The `-c` configuration flags shared by the per-turn `exec` command and the persistent `app-server`. */
+export function codexConfigArgs(req: Omit<TurnRequest, 'prompt'>): string[] {
+  const args: string[] = [];
+  if (req.mcp) {
+    args.push('-c', `mcp_servers.${req.mcp.name}.url="${req.mcp.url}"`);
+    args.push('-c', `mcp_servers.${req.mcp.name}.default_tools_approval_mode="approve"`);
+    // A tool call may wait for a person; without this Codex ends it after its default tool timeout.
+    if (req.toolTimeoutMs !== undefined) args.push('-c', `mcp_servers.${req.mcp.name}.tool_timeout_sec=${Math.ceil(req.toolTimeoutMs / 1000)}`);
+  }
+  if (req.noSubagents) args.push('-c', 'features.multi_agent=false');
+  return args;
+}
+
+function codexEnv(ctx: AdapterContext): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  if (ctx.configDir) env.CODEX_HOME = ctx.configDir;
+  Object.assign(env, ctx.extraEnv);
+  return env;
+}
 
 export function buildCodexCommand(req: TurnRequest, ctx: AdapterContext): CommandSpec {
   const args = req.resumeSessionId ? ['exec', 'resume', req.resumeSessionId, '--json'] : ['exec', '--json'];
@@ -23,17 +47,13 @@ export function buildCodexCommand(req: TurnRequest, ctx: AdapterContext): Comman
     if (req.resumeSessionId) args.push('-c', `sandbox_mode="${sandbox}"`); // `exec resume` has no --sandbox
     else args.push('--sandbox', sandbox);
   }
-  if (req.mcp) {
-    args.push('-c', `mcp_servers.${req.mcp.name}.url="${req.mcp.url}"`);
-    args.push('-c', `mcp_servers.${req.mcp.name}.default_tools_approval_mode="approve"`);
-    // A tool call may wait for a person; without this Codex ends it after its default tool timeout.
-    if (req.toolTimeoutMs !== undefined) args.push('-c', `mcp_servers.${req.mcp.name}.tool_timeout_sec=${Math.ceil(req.toolTimeoutMs / 1000)}`);
-  }
-  if (req.noSubagents) args.push(...SUBAGENT_OFF);
+  args.push(...codexConfigArgs(req));
   if (req.model) args.push('-m', req.model);
   args.push('-');
-  const env: Record<string, string | undefined> = {};
-  if (ctx.configDir) env.CODEX_HOME = ctx.configDir;
-  Object.assign(env, ctx.extraEnv);
-  return { file: 'codex', args, env, stdin: req.prompt };
+  return { file: 'codex', args, env: codexEnv(ctx), stdin: req.prompt };
+}
+
+/** The long-lived `codex app-server` of a persistent session; codex/session.ts speaks JSON-RPC on its stdin/stdout. */
+export function buildCodexAppServerCommand(req: Omit<TurnRequest, 'prompt'>, ctx: AdapterContext): ProcSpec {
+  return { file: 'codex', args: ['app-server', ...codexConfigArgs(req)], env: codexEnv(ctx) };
 }

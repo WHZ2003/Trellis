@@ -4,6 +4,12 @@ import type { AgentEvent } from '../../core/types.js';
  * Maps `codex app-server` notifications (codex-cli 0.172.0, verified 2026-12-02) to internal AgentEvents.
  * Tool naming follows the exec-mode parser (parse.ts) so the web UI shows Codex tools the same way.
  * One instance per session: it remembers token totals so each turn's usage is the difference of totals (D7).
+ * Usage semantics verified live 2026-12-02 (codex-cli 0.172.0, test/live/codexSession.live.test.ts): in each completed
+ * turn (1 to 4 updates each) the sum of `last` equalled the turn's `total` difference for input, cached
+ * input and output tokens. Two updates where summing `last` would over-count: the only update of a turn interrupted
+ * after 1 s kept `total` unchanged while `last` was non-zero, and on thread/resume in a new process the server re-sent
+ * the previous turn's update (its turnId, `last` and `total`) before any new turn. So the total difference stays (D7):
+ * the interrupted turn counts 0, and the re-sent update only sets the baseline for the next turn.
  */
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);

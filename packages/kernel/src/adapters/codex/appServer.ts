@@ -26,7 +26,8 @@ export class AppServerClient {
     private readonly write: (line: string) => boolean,
     private readonly handlers: {
       onNotification(method: string, params: unknown): void;
-      /** The resolved value is sent back as the result; any rejection is answered with error -32603. */
+      /** The resolved value is sent back as the result; a rejection with an RpcError is answered with its code (e.g.
+       *  NOT_SUPPORTED), any other rejection with error -32603. */
       onServerRequest(method: string, params: unknown): Promise<unknown>;
     },
   ) {}
@@ -95,7 +96,8 @@ export class AppServerClient {
     try { answer = this.handlers.onServerRequest(method, params); } catch (e) { answer = Promise.reject(e); }
     Promise.resolve(answer).then(
       (result) => this.reply({ id, result: result === undefined ? null : result }),
-      (e: unknown) => this.reply({ id, error: { code: INTERNAL_ERROR, message: e instanceof Error ? e.message : String(e) } }),
+      (e: unknown) => this.reply({ id, error: { code: e instanceof RpcError ? e.code : INTERNAL_ERROR,
+        message: e instanceof Error ? e.message : String(e) } }),
     );
   }
 
