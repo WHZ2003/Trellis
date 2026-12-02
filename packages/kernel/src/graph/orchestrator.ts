@@ -7,8 +7,8 @@ import {
   createNode, createTask, getNode, listEdges, listNodes, recordMetric, setNodeSession, setTaskGitInfo, setTaskStatus,
   transitionNode, updateNode,
 } from '../store/repo.js';
-import { requestApproval, type HumanChannel } from './human.js';
-import { ChildMerges, commitParentEdits, mergeIntoTarget } from './merge.js';
+import { requestApproval, TurnScopes, type HumanChannel, type HumanContext } from './human.js';
+import { ChildMerges, commitParentEdits, mergeIntoTarget, targetMergeProblem } from './merge.js';
 import { runNodeUntilGate, type NodeRunResult, type TurnExecutor, type TurnInput } from './nodeRunner.js';
 import {
   renderConflictPrompt, renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderReplanPrompt, renderWake, tag,
@@ -102,10 +102,16 @@ class GraphRun {
   private masterBranch = '';
   private host: ToolHost | null = null;
   private plannerEndpoint: McpEndpoint | null = null;
+  /** Every turn runs through here, so the requests a node makes to the human end with its turn. */
+  private readonly turns: TurnScopes;
 
-  constructor(private readonly input: GraphRunInput, private readonly repo: { branch: string; head: string }) {}
+  constructor(private readonly input: GraphRunInput, private readonly repo: { branch: string; head: string }) {
+    this.turns = new TurnScopes(input.db, input.exec);
+  }
   private get db(): Db { return this.input.db; }
   private get limits(): GraphLimits { return this.input.limits; }
+  /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
+  private get kernelAsks(): HumanContext { return { taskId: this.taskId, nodeId: null, signal: this.ac.signal }; }
 
   async execute(): Promise<GraphRunResult> {
     const stop = (reason: 'canceled' | 'timeout'): void => {
@@ -156,7 +162,7 @@ class GraphRun {
     this.host = await input.startTools(createToolHandlers({
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
       masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, state: this.state,
-      signal: this.ac.signal, notice: (t) => this.notice(t),
+      signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), notice: (t) => this.notice(t),
     }));
     this.plannerEndpoint = this.host.register(master.id, 'planner');
     for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, master.id, s);
@@ -214,7 +220,7 @@ class GraphRun {
     transitionNode(db, masterId, 'stalled');
     recordMetric(db, { taskId, nodeId: masterId, kind: 'stall' });
     if (!stall.canReplan) return { kind: 'fail', error: `stalled after ${stall.replans} replans` };
-    const approved = await requestApproval(db, taskId, this.input.human, 'replan',
+    const approved = await requestApproval(db, this.input.human, this.kernelAsks, 'replan',
       `The task made no progress for ${this.limits.stallThreshold} wake-ups in a row. Let the master rethink its approach?`);
     if (this.stopReason) return null;
     if (!approved) return { kind: 'fail', error: 'stalled; the replan was not approved' };
@@ -308,7 +314,7 @@ class GraphRun {
       node, prompt, resume: node.sessionId !== null, autonomy: 'edits', mcp: this.plannerEndpoint!, allowCommands: [],
       noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: this.ac.signal,
     };
-    this.masterTurn = this.input.exec.run(turn)
+    this.masterTurn = this.turns.executor.run(turn)
       .catch((e: unknown): TurnOutcome => ({ ok: false, error: errText(e), exitCode: null, timedOut: false, canceled: false }))
       .then((outcome) => this.queue.push({ kind: 'master', outcome }));
     return null;
@@ -356,7 +362,7 @@ class GraphRun {
   private launch(node: NodeRecord, first: { prompt: string; resume: boolean }): void {
     const { input } = this;
     const mcp = this.host!.register(node.id, 'worker');
-    this.runs.set(node.id, runNodeUntilGate({ db: this.db, exec: input.exec }, node, first, {
+    this.runs.set(node.id, runNodeUntilGate({ db: this.db, exec: this.turns.executor }, node, first, {
       autonomy: input.autonomy, mcp, noSubagents: true, gateFixMax: this.limits.gateFixMax,
       checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: input.turnTimeoutMs, signal: this.ac.signal,
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
@@ -386,7 +392,8 @@ class GraphRun {
 
   /**
    * The master finished as done: its own uncommitted edits are committed to its branch, then, with approval, the
-   * branch is merged into the unchanged target and everything is cleaned up.
+   * branch is merged into the unchanged target and everything is cleaned up. The merge is offered for approval only
+   * while the target can take it.
    */
   private async finishDone(summary: string): Promise<GraphRunResult> {
     const { db, input } = this;
@@ -394,8 +401,8 @@ class GraphRun {
     transitionNode(db, this.masterId, 'verifying');
     const target = this.repo.branch;
     const committed = await this.commitMasterEdits();
-    let problem = committed.problem;
-    const approved = problem === null && await requestApproval(db, this.taskId, input.human, 'final_merge',
+    let problem = committed.problem ?? await targetMergeProblem(input.repoPath, this.masterBranch, this.repo);
+    const approved = problem === null && await requestApproval(db, input.human, this.kernelAsks, 'final_merge',
       `Merge ${this.masterBranch} into ${target} in ${input.repoPath}`);
     if (this.stopReason) return this.conclude({ kind: 'stop', reason: this.stopReason });
     if (problem === null) {

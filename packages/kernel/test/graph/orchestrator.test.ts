@@ -213,9 +213,13 @@ test('a refused plan creates nothing and the same plan can be resubmitted', asyn
   const human: HumanChannel = {
     headless: false,
     ask: async () => 'unused',
-    approve: async (kind) => {
+    approve: async (_ctx, kind) => {
       asked.push(kind);
-      return !(kind === 'plan' && refusals++ === 0);
+      return true;
+    },
+    reviewPlan: async (_ctx, plan) => {
+      asked.push('plan');
+      return refusals++ === 0 ? { decision: 'revise', feedback: 'Not like this.' } : { decision: 'approve', plan };
     },
   };
   const plan: PlanSpec = { nodes: [spec('alpha')] };
@@ -232,8 +236,7 @@ test('a refused plan creates nothing and the same plan can be resubmitted', asyn
 
   const r = await runGraphTask(h.input);
 
-  expect(replies[0]!.ok).toBe(false);
-  expect(replies[0]!.text).toContain('not approved');
+  expect(replies[0]).toEqual({ ok: false, text: '[from: user]\nNot like this.' });
   expect(afterRefusal).toEqual({ keys: ['master'], edges: 0 });
   expect(replies[1]!.ok).toBe(true);
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });

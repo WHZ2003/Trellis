@@ -1,30 +1,114 @@
+import type { TurnOutcome } from '../core/types.js';
+import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
-import { recordMetric } from '../store/repo.js';
+import { expireHumanRequest, getNode, listHumanRequests, recordMetric, transitionNode } from '../store/repo.js';
+import type { TurnExecutor, TurnInput } from './nodeRunner.js';
+import type { PlanSpec } from './plan.js';
 import { HEADLESS_ANSWER } from './prompts.js';
 
-export type ApprovalKind = 'plan' | 'node_add' | 'rerun' | 'replan' | 'final_merge';
+export type ApprovalKind = 'node_add' | 'rerun' | 'replan' | 'final_merge' | 'permission';
+export type PlanReview = { decision: 'approve'; plan: PlanSpec } | { decision: 'revise'; feedback: string };
 
-/** Where approvals and node questions go: a person (Plan 3 UI) or the headless stand-in. */
+/**
+ * Who asks and until when: `nodeId` is the node whose turn made the request (null for the kernel's own approvals),
+ * `signal` aborts when that turn ends or the run stops; the request then expires.
+ */
+export interface HumanContext { taskId: string; nodeId: string | null; signal: AbortSignal }
+
+/**
+ * Where approvals, plan reviews and node questions go: a person (the web page) or the headless stand-in. When
+ * `ctx.signal` aborts first, `ask` resolves null, `approve` false, and `reviewPlan` rejects.
+ */
 export interface HumanChannel {
   readonly headless: boolean;
-  ask(nodeId: string, question: string, signal: AbortSignal): Promise<string>;
-  approve(kind: ApprovalKind, detail: string): Promise<boolean>;
+  ask(ctx: HumanContext, question: string): Promise<string | null>;
+  approve(ctx: HumanContext, kind: ApprovalKind, detail: string): Promise<boolean>;
+  /** `errors`: why the plan as last approved could not be used (the person's edit broke the plan rules). */
+  reviewPlan(ctx: HumanContext, plan: PlanSpec, estimateUsd: number | null, errors?: string[]): Promise<PlanReview>;
 }
 
-/** No human present: every question gets the fixed answer and every approval is granted. */
+/** No human present: every question gets the fixed answer, every approval but `permission` is granted, plans as submitted. */
 export function headlessHuman(): HumanChannel {
   return {
     headless: true,
     ask: async () => HEADLESS_ANSWER,
-    approve: async () => true,
+    approve: async (_ctx, kind) => kind !== 'permission',
+    reviewPlan: async (_ctx, plan) => ({ decision: 'approve', plan }),
   };
 }
 
-/** Asks for an approval; a headless channel's automatic yes is recorded as an `auto_approval` metric. */
+/**
+ * Resolves with `p`'s value, or null as soon as `signal` aborts (also when `p` rejects because of the abort), so a
+ * channel that ignores the signal cannot hold up the kernel.
+ */
+export function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null> {
+  const settled = p.catch((e: unknown) => {
+    if (signal.aborted) return null;
+    throw e;
+  });
+  if (signal.aborted) return Promise.resolve(null); // `settled` cannot reject any more
+  let onAbort = (): void => {};
+  const aborted = new Promise<null>((resolve) => { onAbort = () => resolve(null); });
+  signal.addEventListener('abort', onAbort, { once: true });
+  return Promise.race([settled, aborted]).finally(() => signal.removeEventListener('abort', onAbort));
+}
+
+/** Asks for an approval (refused once `ctx.signal` aborts); a headless channel's automatic yes is recorded as `auto_approval`. */
 export async function requestApproval(
-  db: Db, taskId: string, human: HumanChannel, kind: ApprovalKind, detail: string,
+  db: Db, human: HumanChannel, ctx: HumanContext, kind: ApprovalKind, detail: string,
 ): Promise<boolean> {
-  const approved = await human.approve(kind, detail);
-  if (human.headless) recordMetric(db, { taskId, kind: 'auto_approval', detail: { kind } });
+  const approved = (await unlessAborted(human.approve(ctx, kind, detail), ctx.signal)) === true;
+  if (human.headless && approved) recordMetric(db, { taskId: ctx.taskId, kind: 'auto_approval', detail: { kind } });
   return approved;
+}
+
+/** Asks for a review of `plan`; null when `ctx.signal` aborts first. A headless approval is recorded as `auto_approval`. */
+export async function requestPlanReview(
+  db: Db, human: HumanChannel, ctx: HumanContext, plan: PlanSpec, estimateUsd: number | null, errors?: string[],
+): Promise<PlanReview | null> {
+  const review = await unlessAborted(human.reviewPlan(ctx, plan, estimateUsd, errors), ctx.signal);
+  if (human.headless && review?.decision === 'approve') recordMetric(db, { taskId: ctx.taskId, kind: 'auto_approval', detail: { kind: 'plan' } });
+  return review;
+}
+
+/**
+ * Binds human requests to node turns. `executor` wraps `exec`: while a node's turn runs, `signal(nodeId)` is that
+ * turn's own signal (aborted with the turn's input signal, or with reason 'turn-ended' once the turn settles).
+ * When a turn settles, before its outcome reaches the caller, the node's open requests are expired and a node left
+ * in `waiting_input` or `needs_attention` is moved back to `running`, so the runner can carry on from `running`.
+ */
+export class TurnScopes {
+  private readonly turns = new Map<string, AbortController>();
+  readonly executor: TurnExecutor;
+
+  constructor(private readonly db: Db, exec: TurnExecutor) {
+    this.executor = { run: (input) => this.run(exec, input) };
+  }
+
+  /** The signal of the node's turn in flight; an aborted signal when it has none. */
+  signal(nodeId: string): AbortSignal {
+    return this.turns.get(nodeId)?.signal ?? AbortSignal.abort('turn-ended');
+  }
+
+  private async run(exec: TurnExecutor, input: TurnInput): Promise<TurnOutcome> {
+    const { id, taskId } = input.node;
+    const turn = new AbortController();
+    const onAbort = (): void => turn.abort(input.signal.reason);
+    if (input.signal.aborted) onAbort();
+    else input.signal.addEventListener('abort', onAbort, { once: true });
+    this.turns.set(id, turn);
+    try {
+      return await exec.run(input);
+    } finally {
+      input.signal.removeEventListener('abort', onAbort);
+      if (this.turns.get(id) === turn) this.turns.delete(id);
+      // One transaction, so nobody sees the requests expired while the node still waits.
+      inTransaction(this.db, () => {
+        turn.abort('turn-ended'); // channels expire the requests they wait for
+        for (const r of listHumanRequests(this.db, taskId, 'open')) if (r.nodeId === id) expireHumanRequest(this.db, r.id);
+        const status = getNode(this.db, id)?.status;
+        if (status === 'waiting_input' || status === 'needs_attention') transitionNode(this.db, id, 'running');
+      });
+    }
+  }
 }

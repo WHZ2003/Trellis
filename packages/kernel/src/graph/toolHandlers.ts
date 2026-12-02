@@ -7,7 +7,10 @@ import {
   addEdge, appendLedger, createNode, getNode, listEdges, listNodes, recordMetric, repointDependencies, setTaskPlan,
   transitionNode, updateNode,
 } from '../store/repo.js';
-import { requestApproval, type HumanChannel } from './human.js';
+import { estimatePlanUsd } from './estimate.js';
+import {
+  requestApproval, requestPlanReview, unlessAborted, type HumanChannel, type HumanContext, type PlanReview,
+} from './human.js';
 import { doneCommandsErrors, validatePlan, type PlanSpec } from './plan.js';
 import { renderBrief, tag } from './prompts.js';
 import { needsApproval, type GraphLimits } from './scheduler.js';
@@ -34,8 +37,10 @@ export interface RunState {
 export interface HandlerContext {
   db: Db; taskId: string; masterId: string; human: HumanChannel; limits: GraphLimits;
   masterVendor: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>; state: RunState;
-  /** The run's abort signal: a question still waiting for its answer is given up when it fires. */
+  /** The run's abort signal (the run is stopping). */
   signal: AbortSignal;
+  /** The signal of the node's turn in flight (aborted when it has none): a node's requests to the human end with it. */
+  turnSignal: (nodeId: string) => AbortSignal;
   notice: (text: string) => void;
 }
 
@@ -43,6 +48,13 @@ const FINISHED: ToolReply = { ok: false, text: 'task_finish was already accepted
 const noChild = (key: string): ToolReply => ({ ok: false, text: `you have no child node with key "${key}"` });
 const keysOf = (nodes: NodeRecord[]): string[] => nodes.flatMap((n) => (n.key ? [n.key] : []));
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** A request of node `nodeId` to the human, bound to that node's turn in flight. */
+const asking = (ctx: HandlerContext, nodeId: string): HumanContext =>
+  ({ taskId: ctx.taskId, nodeId, signal: ctx.turnSignal(nodeId) });
+/** The reply when a request expired before it was answered. */
+const expired = (ctx: HandlerContext, what: string): ToolReply => ({
+  ok: false, text: ctx.signal.aborted ? 'the run is stopping; no answer will come' : `the ${what} expired because your turn ended`,
+});
 
 /** Ids of nodes that a newer version replaces. */
 export function supersededIds(nodes: NodeRecord[]): Set<string> {
@@ -79,7 +91,7 @@ export function createToolHandlers(ctx: HandlerContext): ToolHandlers {
   };
 }
 
-type PlanCheck = { ok: true; nodes: NodeRecord[]; children: number } | { ok: false; reply: ToolReply };
+type PlanCheck = { ok: true; nodes: NodeRecord[]; children: number } | { ok: false; errors: string[]; reply: ToolReply };
 
 /**
  * Validates `plan` as new children of `parentId` against the database as it is now. New keys must be unused in
@@ -97,11 +109,19 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
   });
   if (check.ok) return { ok: true, nodes, children: children.length };
   const what = tool === 'plan_submit' ? 'The plan was' : 'The new nodes were';
-  return { ok: false, reply: { ok: false, text: [`${what} rejected. Fix these problems and call ${tool} again:`, ...check.errors.map((e) => `- ${e}`)].join('\n') } };
+  return {
+    ok: false, errors: check.errors,
+    reply: { ok: false, text: [`${what} rejected. Fix these problems and call ${tool} again:`, ...check.errors.map((e) => `- ${e}`)].join('\n') },
+  };
 }
 
+/**
+ * The master's plan goes to the human for review. They approve it, possibly edited, or ask the master to revise it
+ * (the reply is their feedback, tagged as theirs). An approved plan is checked again before any node exists: an
+ * edit that breaks the plan rules goes back to the human with the problems, and the call keeps waiting.
+ */
 async function planSubmit(ctx: HandlerContext, nodeId: string, plan: PlanSpec): Promise<ToolReply> {
-  const { db, taskId, masterId, state } = ctx;
+  const { db, masterId, state } = ctx;
   if (nodeId !== masterId) return { ok: false, text: 'only the master agent can submit the plan' };
   const closed = (): ToolReply | null =>
     (state.finish ? FINISHED : state.planAccepted ? { ok: false, text: 'a plan was already accepted; use node_add' } : null);
@@ -110,21 +130,44 @@ async function planSubmit(ctx: HandlerContext, nodeId: string, plan: PlanSpec): 
   const first = checkPlan(ctx, nodeId, plan, 'plan_submit');
   if (!first.ok) return first.reply;
 
-  // Approval comes first: a refused plan leaves nothing behind and can be resubmitted as is.
-  if (!(await requestApproval(db, taskId, ctx.human, 'plan', describePlan(plan)))) {
-    return { ok: false, text: 'The plan was not approved. Revise it and call plan_submit again.' };
+  let candidate = plan;
+  let errors: string[] | undefined;
+  for (;;) {
+    let review: PlanReview | null;
+    try {
+      review = await requestPlanReview(db, ctx.human, asking(ctx, nodeId), candidate,
+        estimatePlanUsd(db, candidate, ctx.masterVendor), errors);
+    } catch (e) {
+      return { ok: false, text: `the plan review failed: ${errText(e)}` };
+    }
+    if (review === null) return expired(ctx, 'plan review');
+    if (review.decision === 'revise') return { ok: false, text: tag('user', review.feedback) };
+    // The task may have changed while the review was pending: check against the database as it is now.
+    const late = closed();
+    if (late) return late;
+    const check = checkPlan(ctx, nodeId, review.plan, 'plan_submit');
+    if (check.ok) return acceptPlan(ctx, nodeId, review.plan, check.nodes, canonical(review.plan) !== canonical(plan));
+    if (ctx.human.headless) return check.reply; // nobody to show the problems to
+    candidate = review.plan;
+    errors = check.errors;
   }
-  // The task may have changed while the approval was pending: check again against the database as it is now.
-  const late = closed();
-  if (late) return late;
-  const check = checkPlan(ctx, nodeId, plan, 'plan_submit');
-  if (!check.ok) return check.reply;
-  createQueuedChildren(ctx, nodeId, plan, check.nodes);
-  setTaskPlan(db, taskId, JSON.stringify(plan));
-  state.planAccepted = true;
+}
+
+/** JSON with object keys sorted, to tell whether the person changed the plan. */
+const canonical = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'object' && x !== null && !Array.isArray(x)
+  ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
+
+/** Creates the approved plan's nodes and stores the plan, in one transaction. */
+function acceptPlan(ctx: HandlerContext, nodeId: string, plan: PlanSpec, existing: NodeRecord[], edited: boolean): ToolReply {
+  inTransaction(ctx.db, () => {
+    createQueuedChildren(ctx, nodeId, plan, existing);
+    setTaskPlan(ctx.db, ctx.taskId, JSON.stringify(plan));
+  });
+  ctx.state.planAccepted = true;
+  const accepted = `Plan accepted with ${plan.nodes.length} node(s): ${plan.nodes.map((n) => n.key).join(', ')}. End your turn now; you will be woken when the nodes have results.`;
   return {
     ok: true,
-    text: `Plan accepted with ${plan.nodes.length} node(s): ${plan.nodes.map((n) => n.key).join(', ')}. End your turn now; you will be woken when the nodes have results.`,
+    text: edited ? ['The user changed your plan before approving it. The approved plan:', describePlan(plan), '', accepted].join('\n') : accepted,
   };
 }
 
@@ -140,7 +183,7 @@ async function nodeAdd(ctx: HandlerContext, nodeId: string, plan: PlanSpec): Pro
     fanoutAfter: check.children + plan.nodes.length, totalAfter: check.nodes.length + plan.nodes.length, limits,
   });
   if (guarded) {
-    if (!(await requestApproval(db, taskId, ctx.human, 'node_add', describePlan(plan)))) {
+    if (!(await requestApproval(db, ctx.human, asking(ctx, nodeId), 'node_add', describePlan(plan)))) {
       return { ok: false, text: 'The new nodes were not approved. Continue with the nodes you have, or revise the addition.' };
     }
     if (state.finish) return FINISHED;
@@ -249,7 +292,7 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
   const model = a.model ?? (a.vendor !== undefined && a.vendor !== old.vendor ? ctx.models[a.vendor] ?? null : old.model);
   const checks = a.doneCommands === undefined ? '' : `; new check commands: ${a.doneCommands.length > 0 ? a.doneCommands.map((c) => `\`${c}\``).join(', ') : 'none'}`;
   const detail = `Rerun ${a.key} (version ${old.version} ${old.status}) as version ${old.version + 1} on ${vendor}${model ? ` (${model})` : ''}${checks}${a.note ? `: ${a.note}` : ''}`;
-  if (!(await requestApproval(db, taskId, ctx.human, 'rerun', detail))) return { ok: false, text: `The rerun of ${a.key} was not approved.` };
+  if (!(await requestApproval(db, ctx.human, asking(ctx, nodeId), 'rerun', detail))) return { ok: false, text: `The rerun of ${a.key} was not approved.` };
   if (state.finish) return FINISHED;
   const again = rerunTarget(ctx, nodeId, a.key);
   if (isReply(again)) return again;
@@ -311,37 +354,30 @@ function rerunBrief(old: NodeRecord, changes: Pick<RerunChanges, 'note' | 'doneC
   return [old.brief, ...(note?.trim() ? [tag('parent', note)] : []), ...checks, tag('kernel', previous)].join('\n\n');
 }
 
-/** Resolves with `p`'s value, or null as soon as `signal` aborts. */
-function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null> {
-  if (signal.aborted) return Promise.resolve(null);
-  let onAbort = (): void => {};
-  const aborted = new Promise<null>((resolve) => { onAbort = () => resolve(null); });
-  signal.addEventListener('abort', onAbort, { once: true });
-  return Promise.race([p, aborted]).finally(() => signal.removeEventListener('abort', onAbort));
-}
-
 /**
- * The node waits for the user (`waiting_input`) and gets the answer tagged as the user's. When the run stops
- * first, the reply is an error and the node is left to the cancellation path.
+ * The node waits for the user (`waiting_input`) and gets the answer tagged as the user's. The question belongs to
+ * the node's turn: when the turn ends (or the run stops) first, it expires and the reply is an error; the end of the
+ * turn moves the node back to `running`.
  */
 async function askHuman(ctx: HandlerContext, nodeId: string, question: string): Promise<ToolReply> {
-  const { db, taskId, human, signal } = ctx;
-  const stopped: ToolReply = { ok: false, text: 'the run is stopping; no answer will come' };
+  const { db, taskId, human } = ctx;
   const node = getNode(db, nodeId);
   if (!node || !canTransition(node.status, 'waiting_input')) {
     return { ok: false, text: `you cannot ask now (node status: ${node?.status ?? 'unknown'})` };
   }
-  if (signal.aborted) return stopped;
+  const turn = asking(ctx, nodeId);
+  if (turn.signal.aborted) return expired(ctx, 'question');
   transitionNode(db, nodeId, 'waiting_input');
   if (human.headless) recordMetric(db, { taskId, nodeId, kind: 'ask_human' });
   let answer: { text: string } | { error: string } | null;
   try {
-    answer = await unlessAborted(human.ask(nodeId, question, signal).then((text) => ({ text })), signal);
+    const text = await unlessAborted(human.ask(turn, question), turn.signal);
+    answer = text === null ? null : { text };
   } catch (e) {
     answer = { error: errText(e) };
   }
-  if (answer === null || signal.aborted) return stopped;
-  if (getNode(db, nodeId)?.status === 'waiting_input') transitionNode(db, nodeId, 'running');
+  if (!turn.signal.aborted && getNode(db, nodeId)?.status === 'waiting_input') transitionNode(db, nodeId, 'running');
+  if (answer === null) return expired(ctx, 'question');
   return 'text' in answer ? { ok: true, text: tag('user', answer.text) } : { ok: false, text: `no answer: ${answer.error}` };
 }
 

@@ -436,16 +436,16 @@ test('node_add and node_rerun check again after their approval', async () => {
   const racedKinds = new Set<ApprovalKind>();
   const base = headlessHuman();
   const human: HumanChannel = {
-    headless: true, ask: base.ask,
+    headless: true, ask: base.ask, reviewPlan: base.reviewPlan,
     // While an approval is pending, a parallel tool call changes the task: it takes the key "beta", or reruns alpha.
-    approve: async (kind, detail) => {
+    approve: async (ctx, kind, detail) => {
       if ((kind === 'node_add' || kind === 'rerun') && !racedKinds.has(kind)) {
         racedKinds.add(kind);
         raced.push(kind === 'node_add'
           ? await tools!.nodeAdd(masterId, { nodes: [spec('beta', { readOnly: true, doneCommands: [] })] })
           : await tools!.nodeRerun(masterId, { key: 'alpha' }));
       }
-      return base.approve(kind, detail);
+      return base.approve(ctx, kind, detail);
     },
   };
   const replies: ToolReply[] = [];
@@ -507,9 +507,13 @@ test('node_rerun of a done node warns that its finished dependents may be stale'
 }, T);
 
 test('node_add beyond the auto limits asks for approval (auto-approved and counted when headless)', async () => {
-  const asked: ApprovalKind[] = [];
+  const asked: (ApprovalKind | 'plan')[] = [];
   const base = headlessHuman();
-  const human: HumanChannel = { headless: true, ask: base.ask, approve: async (kind, detail) => { asked.push(kind); return base.approve(kind, detail); } };
+  const human: HumanChannel = {
+    headless: true, ask: base.ask,
+    approve: async (ctx, kind, detail) => { asked.push(kind); return base.approve(ctx, kind, detail); },
+    reviewPlan: async (ctx, plan, estimateUsd) => { asked.push('plan'); return base.reviewPlan(ctx, plan, estimateUsd); },
+  };
   const replies: ToolReply[] = [];
   const h = harness(async (i, tools) => {
     if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
@@ -602,10 +606,10 @@ test('ask_human in headless mode returns the fixed answer and counts it', async 
   let statusAfter: string | undefined;
   let reply: ToolReply | undefined;
   const human: HumanChannel = {
-    headless: true, approve: base.approve,
-    ask: async (nodeId, question, signal) => {
-      statusDuringAsk = getNode(db, nodeId)!.status;
-      return base.ask(nodeId, question, signal);
+    headless: true, approve: base.approve, reviewPlan: base.reviewPlan,
+    ask: async (ctx, question) => {
+      statusDuringAsk = getNode(db, ctx.nodeId!)!.status;
+      return base.ask(ctx, question);
     },
   };
   const h = harness(async (i, tools) => {
@@ -631,7 +635,7 @@ test('an ask_human still waiting when the run is canceled returns ok:false and t
   const ac = new AbortController();
   let pending: Promise<ToolReply> | undefined;
   const human: HumanChannel = {
-    headless: false, approve: async () => true,
+    headless: false, approve: async () => true, reviewPlan: async (_ctx, plan) => ({ decision: 'approve', plan }),
     ask: () => {
       setTimeout(() => ac.abort(), 20);
       return new Promise<string>(() => {}); // nobody ever answers, and this channel ignores the signal

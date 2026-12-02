@@ -159,22 +159,37 @@ export class ChildMerges {
 }
 
 /**
- * Merges `branch` into the user's checkout with the user's own hooks and signing, but only while it still has
- * `expected.branch` checked out at `expected.head` with a clean tree. A conflicting merge, or one a hook or signing
- * failure left unfinished, is aborted; a merge the user left unfinished is not touched at all. Returns why it did
- * not merge, or null.
+ * Why the user's checkout cannot take `branch` now, or null: it must have no unfinished merge (the user's own, which
+ * nothing here may touch) and still have `expected.branch` checked out at `expected.head` with a clean tree. Checked
+ * before the final merge is offered for approval, and again by `mergeIntoTarget` right before it merges.
  */
-export async function mergeIntoTarget(
-  repoPath: string, branch: string, expected: { branch: string; head: string }, message: string,
+export async function targetMergeProblem(
+  repoPath: string, branch: string, expected: { branch: string; head: string },
 ): Promise<string | null> {
   try {
-    // The user's own unfinished merge is theirs to conclude; nothing here may touch it.
     if (await mergeInProgress(repoPath)) {
       return `your repository has an unfinished merge; finish or abort it, then merge ${branch} yourself`;
     }
     const now = await inspectRepo(repoPath);
     if (now.branch !== expected.branch) return `the repository has ${now.branch} checked out instead of ${expected.branch}`;
     if (now.head !== expected.head) return `${expected.branch} has new commits since the task started`;
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/**
+ * Merges `branch` into the user's checkout with the user's own hooks and signing, but only while
+ * `targetMergeProblem` finds nothing. A conflicting merge, or one a hook or signing failure left unfinished, is
+ * aborted; a merge the user left unfinished is not touched at all. Returns why it did not merge, or null.
+ */
+export async function mergeIntoTarget(
+  repoPath: string, branch: string, expected: { branch: string; head: string }, message: string,
+): Promise<string | null> {
+  try {
+    const problem = await targetMergeProblem(repoPath, branch, expected);
+    if (problem) return problem;
     let merged: MergeResult;
     try {
       merged = await mergeBranch(repoPath, branch, message, { internal: false });
