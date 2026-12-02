@@ -108,10 +108,8 @@ export function checkWebRoot(webRoot: string, printErr: (line: string) => void):
  * or at once when the web app has not been built (1); the access link is printed once, on `print`.
  */
 export async function runServe(input: ServeInput): Promise<number> {
-  const print = input.print ?? ((l: string) => { process.stdout.write(`${l}
-`); });
-  const printErr = input.printErr ?? ((l: string) => { process.stderr.write(`${l}
-`); });
+  const print = input.print ?? ((l: string) => { process.stdout.write(`${l}\n`); });
+  const printErr = input.printErr ?? ((l: string) => { process.stderr.write(`${l}\n`); });
   const args = parseServeArgs(input.argv);
   const repo = path.resolve(input.cwd, args.repo);
   assertRepoDir(repo);
