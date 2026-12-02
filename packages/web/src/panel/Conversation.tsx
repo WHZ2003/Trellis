@@ -65,6 +65,7 @@ function Item({ item }: { item: ConversationItem }) {
       return (
         <div className="conv-prompt">
           {item.source !== null && <span className={`source-badge source-${item.source.kind}`}>{sourceLabel(item.source)}</span>}
+          {item.interjected && <span className="source-badge source-interjected">{S.conversation.interjected}</span>}
           <div className="conv-body">{item.text}</div>
         </div>
       );

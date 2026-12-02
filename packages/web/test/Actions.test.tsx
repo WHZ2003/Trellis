@@ -172,3 +172,14 @@ test('换模型重跑 sends vendor and model', () => {
   fireEvent.click(btn(S.actions.submit)!);
   expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'claude', model: 'opus' } });
 });
+
+test("the message box of a running node shows the interject hint; a paused node's does not", () => {
+  mount(node({ status: 'running' }));
+  expect(screen.getByText(S.actions.interjectHint)).toBeTruthy();
+  cleanup();
+  mount(node({ status: 'needs_attention' }));
+  expect(screen.getByText(S.actions.interjectHint)).toBeTruthy();
+  cleanup();
+  mount(node({ status: 'paused' }));
+  expect(screen.queryByText(S.actions.interjectHint)).toBeNull();
+});

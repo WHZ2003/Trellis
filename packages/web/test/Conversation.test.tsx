@@ -234,3 +234,19 @@ test('load failure is shown', async () => {
   render(<Conversation api={api} nodeId="n1" />);
   expect((await screen.findByRole('alert')).textContent).toContain('nope');
 });
+
+test('an interjected prompt shows the 插话 marker; a normal prompt does not', async () => {
+  const events = [
+    ev(1, { kind: 'prompt', text: '[from: user] 开始' }),
+    ev(2, { kind: 'prompt', text: '[from: user] 加一行', interjected: true }),
+  ];
+  expect(groupConversation(events).map((i) => (i as { interjected?: boolean }).interjected)).toEqual([false, true]);
+  const api = { getEvents: vi.fn(async (): Promise<EventsPage> => ({ events, nextAfter: null, prevBefore: null })) };
+  const { container } = render(<Conversation api={api} nodeId="n1" />);
+  await screen.findByText('加一行');
+  expect(S.conversation.interjected).toBe('插话');
+  expect(screen.getAllByText(S.conversation.interjected)).toHaveLength(1);
+  const prompts = container.querySelectorAll('.conv-prompt');
+  expect(prompts[0]!.textContent).not.toContain(S.conversation.interjected);
+  expect(prompts[1]!.textContent).toContain(S.conversation.interjected);
+});

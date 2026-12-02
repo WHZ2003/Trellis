@@ -11,7 +11,7 @@ export interface ToolResult { isError: boolean; preview: string; full: string; t
 export type SystemEvent = Extract<AgentEvent, { kind: 'file_change' | 'usage' | 'notice' | 'turn_completed' }>;
 
 export type ConversationItem =
-  | { type: 'prompt'; seq: number; source: PromptSource | null; text: string }
+  | { type: 'prompt'; seq: number; source: PromptSource | null; text: string; /** A user message delivered into a turn already running. */ interjected: boolean }
   | { type: 'text'; seq: number; text: string }
   /** `name` is null for a result whose call is not in the list (it came before the window). */
   | { type: 'tool'; seq: number; id: string | null; name: string | null; input: unknown; result: ToolResult | null; children: ConversationItem[] }
@@ -50,7 +50,7 @@ export function groupConversation(events: StoredEvent[]): ConversationItem[] {
   };
   for (const { seq, event: e } of events) {
     switch (e.kind) {
-      case 'prompt': place({ type: 'prompt', seq, ...parsePrompt(e.text) }, undefined); break;
+      case 'prompt': place({ type: 'prompt', seq, ...parsePrompt(e.text), interjected: e.interjected === true }, undefined); break;
       case 'assistant_text': place({ type: 'text', seq, text: e.text }, e.parentToolUseId); break;
       case 'tool_call': {
         const item: Extract<ConversationItem, { type: 'tool' }> = { type: 'tool', seq, id: e.id, name: e.name, input: e.input, result: null, children: [] };

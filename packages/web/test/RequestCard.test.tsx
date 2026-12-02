@@ -101,3 +101,9 @@ test('F4a: a card of a task this service does not run cannot be answered', () =>
   fireEvent.click(btn(S.requests.approve)!);
   expect(respond).not.toHaveBeenCalled();
 });
+
+test('a Codex permission request card shows its command detail', () => {
+  const text = 'Codex command: `npm view x` in C:\\repo — needs network';
+  mount(approvalReq({ approvalKind: 'permission', detail: { text } }));
+  expect(screen.getByText(text)).toBeTruthy();
+});
