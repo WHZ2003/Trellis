@@ -32,6 +32,14 @@ test('barrier: wake only when no child is active or startable', () => {
   expect(wakeReason('m', [nodes[0]!, n('a', 'done')], 0, true)).toBe('idle');
 });
 
+test('R10: a paused child holds neither a parallel slot nor the barrier', () => {
+  const nodes = [n('m', 'running', [], null), n('a', 'paused'), n('b', 'queued'), n('c', 'done')];
+  expect(readyToStart(nodes, 1)).toEqual(['b']);
+  const settled = [n('m', 'running', [], null), n('a', 'paused'), n('c', 'done')];
+  expect(wakeReason('m', settled, 1, true)).toBe('reports');
+  expect(wakeReason('m', settled, 0, true)).toBe('idle');
+});
+
 test('startable children (ignoring the cap) block both barrier and idle', () => {
   const nodes = [n('m', 'running', [], null), n('a', 'queued')];
   expect(wakeReason('m', nodes, 1, true)).toBeNull();

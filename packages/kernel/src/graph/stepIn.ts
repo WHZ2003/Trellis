@@ -27,18 +27,20 @@ export interface StepInHost {
   readonly finishing: boolean;
   /** The master's turn is in flight. */
   readonly masterBusy: boolean;
-  /** Cuts the master's turn in flight short; it ends as canceled and is not a failure. */
-  interruptMaster(): void;
-  /** The child's run (turn or checks) is in flight. */
+  /** The child's run (turn or checks) is in flight: its result has not been handled by the loop yet. */
   inFlight(nodeId: string): boolean;
   /** Stops the child's run in flight (an abort with reason PAUSE): it settles `paused` unless it got further first. */
   pauseRun(nodeId: string): void;
-  /** Starts a run of the `running` child to its gate in its own worktree. */
-  launch(node: NodeRecord, first: { prompt: string; resume: boolean }): void;
+  /** Takes a child that passed its checks out of the merge queue: see `ChildMerges.withdraw`. */
+  dropMerge(nodeId: string): 'dropped' | 'merging' | 'none';
+  /** Starts a run of the `running` child to its gate in its own worktree; false (nothing started) if it has one. */
+  launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean;
   notice(text: string): void;
 }
 
 type Reply = (r: ControlReply) => void;
+/** A control waiting to be applied. Messages to the same node join into one: their texts and replies, in order. */
+interface Queued { action: ControlAction; texts: string[]; replies: Reply[] }
 
 const REVERTED = 'reverted by the user';
 const NOT_STARTED: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['pending', 'approved', 'queued']);
@@ -47,11 +49,12 @@ const label = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
 const joined = (...parts: (string | undefined)[]): string => parts.filter((p) => p !== undefined && p !== '').join('\n\n');
 
 /**
- * What the user says to nodes, and how it reaches them (§7.5, R9): the user's step-in controls, the answers and
+ * What the user says to nodes, and how it reaches them (§7.5, R9, R10): the user's step-in controls, the answers and
  * decisions on nodes' requests, and the record of the user's exchanges with children that the master gets at its
- * next wake-up. Words for a node always reach it as its next turn: the master's at its next turn (whatever the
- * barrier), a child's when it continues its session. A child whose run is in flight is stopped first (paused), and
- * the control is applied once the run has settled.
+ * next wake-up. Words for a node always reach it as its next turn: the master's when its turn in flight (never cut
+ * short) has ended, whatever the barrier; a child's when it continues its session. A control for a child whose run
+ * is in flight waits until the loop has handled that run's result (stopping the run first, except for resume), and
+ * is then applied to the node as it is at that moment.
  */
 export class StepIn {
   /** For the master's next turn: the user's messages and the user's decisions on its requests. */
@@ -61,9 +64,9 @@ export class StepIn {
   /** Answers for children whose run was in flight when they came: delivered when the run settles. */
   private readonly held = new Map<string, string>();
   /** Messages for children that passed their checks and wait for their merge. */
-  private readonly parked = new Map<string, string>();
-  /** Controls waiting for a child's run in flight to settle. */
-  private readonly waiting = new Map<string, { kind: ControlAction['kind']; apply: (r: NodeRunResult) => Promise<void> }[]>();
+  private readonly afterMerge = new Map<string, string[]>();
+  /** Controls waiting for a child's run in flight to settle, in order. */
+  private readonly waiting = new Map<string, Queued[]>();
 
   constructor(private readonly run: StepInHost) {}
 
@@ -85,29 +88,9 @@ export class StepIn {
     return (this.run.flow?.pending(nodeId, 'question') ?? false) || this.held.has(nodeId);
   }
 
-  /** A control from the user. The reply comes now, or (for a child whose run was stopped for it) once that run settled. */
+  /** A control from the user. The reply comes now, or (for a child whose run is in flight) once that run settled. */
   async receive(a: ControlAction, reply: Reply): Promise<void> {
-    const { run } = this;
-    const node = getNode(run.db, a.nodeId);
-    if (!node || node.taskId !== run.taskId) return reply(refuse(`no node ${a.nodeId} in this task`));
-    if (run.finishing) return reply(refuse('the task is finishing'));
-    if (node.id === run.masterId) return reply(this.toMaster(a));
-    if (supersededIds(listNodes(run.db, run.taskId)).has(node.id)) return reply(refuse(`node ${label(node)} has a newer version; use that one`));
-    if (run.inFlight(node.id) && a.kind !== 'resume') {
-      const list = this.waiting.get(node.id) ?? [];
-      if (a.kind === 'pause' && list.some((w) => w.kind === 'pause')) return reply(refuse(`node ${label(node)} is being paused already`));
-      run.pauseRun(node.id);
-      list.push({
-        kind: a.kind,
-        apply: async (result) => {
-          if (a.kind === 'pause') reply(this.pauseOutcome(node, result));
-          else await this.receive(a, reply); // the same control, on the child as its run left it
-        },
-      });
-      this.waiting.set(node.id, list);
-      return;
-    }
-    reply(await this.toChild(node, a));
+    await this.handle({ action: a, texts: a.kind === 'message' ? [a.text] : [], replies: [reply] }, false);
   }
 
   /**
@@ -129,61 +112,95 @@ export class StepIn {
   }
 
   /**
-   * A child's run settled (its result is processed): a failed or canceled child's open requests are withdrawn;
-   * the controls that stopped the run are applied; a child left waiting whose answer came meanwhile continues.
+   * A child's run settled and the loop handled its result: a failed or canceled child's open requests are
+   * withdrawn; the controls that waited for the run are applied, in order, to the node as it is now; a child left
+   * waiting whose answer came meanwhile continues.
    */
   async settled(nodeId: string, result: NodeRunResult): Promise<void> {
     if (result.status === 'failed' || result.status === 'canceled') {
       this.run.flow?.withdraw(nodeId);
       this.held.delete(nodeId);
     }
-    const controls = this.waiting.get(nodeId) ?? [];
+    const queued = this.waiting.get(nodeId) ?? [];
     this.waiting.delete(nodeId);
-    for (const c of controls) await c.apply(result);
+    for (const q of queued) await this.handle(q, true);
     const node = getNode(this.run.db, nodeId)!;
     if (node.status === 'waiting_input' && this.held.has(nodeId) && !this.run.inFlight(nodeId)) this.continueChild(node);
   }
 
-  /** The child's merge is over (done or failed): a message the user left for it meanwhile is delivered now. */
+  /** The child's merge is over (done or failed): the messages the user left for it meanwhile are delivered now. */
   merged(node: NodeRecord): void {
-    const text = this.parked.get(node.id);
-    if (text === undefined) return;
-    this.parked.delete(node.id);
-    const r = this.message(node, text);
+    const texts = this.afterMerge.get(node.id);
+    if (texts === undefined) return;
+    this.afterMerge.delete(node.id);
+    const r = this.message(node, texts);
     if (!r.ok) this.run.notice(`Trellis could not deliver your message to node ${label(node)}: ${r.text}`);
   }
 
-  /** A message wakes the idle master at once, or cuts its turn in flight short; it hears the message next. */
-  private toMaster(a: ControlAction): ControlReply {
+  /**
+   * Applies a control to the node as it is now. `parked`: the control waited for the node's run to settle, so a
+   * pause that finds the node paused has done its job.
+   */
+  private async handle(q: Queued, parked: boolean): Promise<void> {
     const { run } = this;
-    if (a.kind !== 'message') {
-      const verb = { pause: 'paused', resume: 'resumed', rerun: 'rerun', revert: 'reverted' }[a.kind];
-      return refuse(`the master cannot be ${verb}; send it a message or cancel the task`);
-    }
-    this.inbox.push({ text: tag('user', a.text), user: true });
-    recordMetric(run.db, { taskId: run.taskId, nodeId: run.masterId, kind: 'human_nudge' });
-    if (!run.masterBusy) return ok('The master is woken with your message.');
-    run.interruptMaster();
-    return ok("The master's turn is interrupted; it continues with your message.");
+    const answer = (r: ControlReply): void => { for (const reply of q.replies) reply(r); };
+    const a = q.action;
+    const node = getNode(run.db, a.nodeId);
+    if (!node || node.taskId !== run.taskId) return answer(refuse(`no node ${a.nodeId} in this task`));
+    if (run.finishing) return answer(refuse('the task is finishing'));
+    if (node.id === run.masterId) return answer(this.toMaster(q));
+    if (supersededIds(listNodes(run.db, run.taskId)).has(node.id)) return answer(refuse(`node ${label(node)} has a newer version; use that one`));
+    if (run.inFlight(node.id)) return this.park(node, q);
+    answer(await this.toChild(node, q, parked));
   }
 
-  private toChild(node: NodeRecord, a: ControlAction): Promise<ControlReply> | ControlReply {
+  /**
+   * A control for a child whose run is in flight waits until the loop has handled the run's result: until then the
+   * stored status is the runner's, not the loop's (R10). Every control but resume stops the run first. A message
+   * joins the one already waiting.
+   */
+  private park(node: NodeRecord, q: Queued): void {
+    const list = this.waiting.get(node.id) ?? [];
+    const kind = q.action.kind;
+    const message = kind === 'message' ? list.find((w) => w.action.kind === 'message') : undefined;
+    if (message) {
+      message.texts.push(...q.texts);
+      message.replies.push(...q.replies);
+      return;
+    }
+    if (kind === 'pause' && list.some((w) => w.action.kind === 'pause')) {
+      for (const reply of q.replies) reply(refuse(`node ${label(node)} is being paused already`));
+      return;
+    }
+    if (kind !== 'resume') this.run.pauseRun(node.id);
+    list.push(q);
+    this.waiting.set(node.id, list);
+  }
+
+  /** A message waits for the master's turn in flight to end, or wakes the idle master at once (R10: no cut short). */
+  private toMaster(q: Queued): ControlReply {
+    const { run } = this;
+    const a = q.action;
+    if (a.kind !== 'message') {
+      const verb = { pause: 'paused', resume: 'resumed', rerun: 'rerun', revert: 'reverted' }[a.kind];
+      return refuse(`the master can't be ${verb}; cancel the task or message it instead`);
+    }
+    for (const text of q.texts) {
+      this.inbox.push({ text: tag('user', text), user: true });
+      recordMetric(run.db, { taskId: run.taskId, nodeId: run.masterId, kind: 'human_nudge' });
+    }
+    return ok(run.masterBusy ? 'The master gets your message when its current turn ends.' : 'The master is woken with your message.');
+  }
+
+  private toChild(node: NodeRecord, q: Queued, parked: boolean): Promise<ControlReply> | ControlReply {
+    const a = q.action;
     switch (a.kind) {
-      case 'pause': return refuse(this.pauseRefusal(node));
+      case 'pause': return parked && node.status === 'paused' ? ok(`Node ${label(node)} is paused.`) : refuse(this.pauseRefusal(node));
       case 'resume': return this.resume(node);
-      case 'message': return this.message(node, a.text);
+      case 'message': return this.message(node, q.texts);
       case 'rerun': return this.rerun(node, a.edits);
       case 'revert': return this.revert(node);
     }
-  }
-
-  /** The reply to a pause that stopped a run in flight, by how the run ended. */
-  private pauseOutcome(node: NodeRecord, r: NodeRunResult): ControlReply {
-    const key = label(node);
-    if (r.status === 'paused') return ok(`Node ${key} is paused.`);
-    return refuse(r.status === 'passed' ? `node ${key} passed its checks and is being merged`
-      : r.status === 'waiting' ? `node ${key} ended its turn and waits for your answer`
-        : r.status === 'failed' ? `node ${key} failed before it could be paused` : `node ${key} was canceled`);
   }
 
   /** Why a child between runs cannot be acted on now, or null. */
@@ -205,36 +222,36 @@ export class StepIn {
 
   private resume(node: NodeRecord): ControlReply {
     if (node.status !== 'paused') return refuse(`node ${label(node)} is not paused`);
-    this.continueChild(node, tag('user', 'Continue.'));
-    return ok(`Node ${label(node)} continues.`);
+    return this.continueChild(node, tag('user', 'Continue.')) ? ok(`Node ${label(node)} continues.`) : this.notContinued(node);
   }
 
   /**
-   * The user's message. A paused child, or one waiting for an answer, continues with it (it answers the open
-   * question); a failed or done child is reopened with it, with fresh fix attempts (a done one is merged again once
-   * its checks pass, D5); a child waiting for its merge gets it once merged.
+   * The user's message(s), in order, as one continuation. A paused child, or one waiting for an answer, continues
+   * with it (it answers the open question); a failed or done child is reopened with it, with fresh fix attempts (a
+   * done one is merged again once its checks pass, D5); a child waiting for its merge gets it once merged.
    */
-  private message(node: NodeRecord, text: string): ControlReply {
+  private message(node: NodeRecord, texts: string[]): ControlReply {
     const { run } = this;
     const key = label(node);
     if (node.status === 'verifying') {
-      this.parked.set(node.id, joined(this.parked.get(node.id), text));
+      this.afterMerge.set(node.id, [...(this.afterMerge.get(node.id) ?? []), ...texts]);
       return ok(`Node ${key} passed its checks and is being merged; it continues with your message once merged.`);
     }
     const why = this.between(node) ?? (node.status === 'canceled' ? `node ${key} was canceled; use rerun`
       : node.status === 'done' && node.readOnly ? `node ${key} is read-only and its worktree is gone; use rerun`
         : node.cwd === '' ? `node ${key} never got a worktree; use rerun` : null);
     if (why) return refuse(why);
-    const question = run.flow?.answer(node.id, text) ?? null;
-    this.chat.push(question === null ? chatMessage(key, text) : chatAnswer(key, question, text));
+    const question = run.flow?.answer(node.id, texts.join('\n\n')) ?? null;
+    if (question === null) for (const text of texts) this.chat.push(chatMessage(key, text));
+    else this.chat.push(chatAnswer(key, question, texts.join('\n\n')));
     const reopen = node.status === 'done' || node.status === 'failed';
     let current = node;
     if (reopen) {
-      this.forgetReports(node.id); // a newer report follows
+      // The reports the master has not heard yet stay: what was merged was merged (R10).
       current = updateNode(run.db, node.id, { gateAttempts: 0, error: null });
       recordMetric(run.db, { taskId: run.taskId, nodeId: node.id, kind: 'reopen' });
     }
-    this.continueChild(current, tag('user', text));
+    if (!this.continueChild(current, texts.map((t) => tag('user', t)).join('\n\n'))) return this.notContinued(node);
     return ok(reopen ? `Node ${key} is reopened with your message.` : `Node ${key} continues with your message.`);
   }
 
@@ -262,14 +279,22 @@ export class StepIn {
     return ok(`Node ${key} runs again as version ${next.version}.`);
   }
 
-  /** Discards an unmerged child's work: it ends `canceled`, its worktree and branch are removed, the master is told. */
+  /**
+   * Discards an unmerged child's work: it ends `canceled`, its worktree and branch are removed, the master is told.
+   * A child waiting for its merge is taken out of the merge queue first; one whose merge conflict is being resolved
+   * cannot be reverted.
+   */
   private async revert(node: NodeRecord): Promise<ControlReply> {
     const { run } = this;
     const key = label(node);
     if (node.status === 'done') return refuse('already merged; use rerun');
     if (node.status === 'canceled') return refuse(`node ${key} is already canceled`);
-    const why = this.between(node);
-    if (why) return refuse(why);
+    if (node.status === 'verifying') {
+      if (run.dropMerge(node.id) === 'merging') return refuse('a merge of this node is in progress');
+    } else {
+      const why = this.between(node);
+      if (why) return refuse(why);
+    }
     const reverted = this.stop(node, REVERTED);
     const problems = await run.ws!.discard(node.id, node.branch);
     this.forgetReports(node.id);
@@ -282,28 +307,33 @@ export class StepIn {
   /**
    * A child between runs (paused, waiting for an answer, or reopened from failed or done) continues its session in
    * its own worktree with `prompt`, after any answer held for it. Without a session, it starts afresh with its brief.
+   * False when nothing was started: the task is finishing, or the child already has a run (R10: never two).
    */
-  private continueChild(node: NodeRecord, prompt?: string): void {
-    if (this.run.finishing) return; // the task is ending; the child is closed with it
+  private continueChild(node: NodeRecord, prompt?: string): boolean {
+    if (this.run.finishing || this.run.inFlight(node.id)) return false;
     const text = joined(this.held.get(node.id), prompt);
     this.held.delete(node.id);
     const running = node.status === 'running' ? node : transitionNode(this.run.db, node.id, 'running');
-    this.run.launch(running, running.sessionId ? { prompt: text, resume: true } : { prompt: joined(running.brief, text), resume: false });
+    return this.run.launch(running, running.sessionId ? { prompt: text, resume: true } : { prompt: joined(running.brief, text), resume: false });
   }
 
-  /** Ends a child between runs (paused, waiting for an answer, or failed) as `canceled`, with its open requests. */
+  private notContinued(node: NodeRecord): ControlReply {
+    return refuse(this.run.finishing ? 'the task is finishing' : `internal error: node ${label(node)} already has a run in flight`);
+  }
+
+  /** Ends a child out of its run (paused, waiting, failed, or waiting for its merge) as `canceled`, with its requests. */
   private stop(node: NodeRecord, error: string): NodeRecord {
     const { run } = this;
     run.flow?.withdraw(node.id);
     this.held.delete(node.id);
-    this.parked.delete(node.id);
+    this.afterMerge.delete(node.id);
     return inTransaction(run.db, (): NodeRecord => {
       if (node.status === 'failed') transitionNode(run.db, node.id, 'running'); // failed ends only through running
       return transitionNode(run.db, node.id, 'canceled', { error });
     });
   }
 
-  /** Drops what the master has not heard yet about the node: it is out of date. */
+  /** Drops what the master has not heard yet about a reverted node: its canceled report replaces it. */
   private forgetReports(nodeId: string): void {
     const { reports } = this.run;
     for (let i = reports.length - 1; i >= 0; i--) if (reports[i]!.nodeId === nodeId) reports.splice(i, 1);

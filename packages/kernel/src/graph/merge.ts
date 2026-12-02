@@ -102,6 +102,18 @@ export class ChildMerges {
     return null;
   }
 
+  /**
+   * Takes a child out before its merge (the user reverted it): `dropped` when it was waiting in the queue, `merging`
+   * while its merge conflict is in progress (it stays), `none` when it is not here.
+   */
+  withdraw(nodeId: string): 'dropped' | 'merging' | 'none' {
+    if (this.conflict?.nodeId === nodeId) return 'merging';
+    const i = this.queue.findIndex((r) => r.nodeId === nodeId);
+    if (i < 0) return 'none';
+    this.queue.splice(i, 1);
+    return 'dropped';
+  }
+
   /** The run is ending: a merge still waiting for its resolution is aborted, leaving the parent's worktree clean. */
   async abandon(): Promise<void> {
     if (!this.conflict) return;

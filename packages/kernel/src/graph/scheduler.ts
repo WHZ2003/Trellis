@@ -16,7 +16,8 @@ export interface SchedNode {
   id: string; parentId: string | null; status: NodeStatus; dependsOn: string[]; superseded: boolean;
 }
 
-const ACTIVE: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['running', 'verifying', 'waiting_input', 'paused']);
+/** Children that hold a parallel slot and the barrier. A `paused` child holds neither: the user decides when it goes on (R10). */
+const ACTIVE: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['running', 'verifying', 'waiting_input']);
 
 const isActive = (x: SchedNode): boolean => !x.superseded && ACTIVE.has(x.status);
 

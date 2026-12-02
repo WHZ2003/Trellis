@@ -296,6 +296,17 @@ test('R9: plan_submit replies at once; the review outlives the master turn; the 
   expect(countMetrics(db, r.taskId)).toMatchObject({ kernel_nudge: 0, auto_approval: 0 });
 }, T);
 
+test('R10f: turns that carry the user\'s decisions do not count against maxMasterRounds', async () => {
+  webUser(approveAll);
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile, { limits: { maxMasterRounds: 2 } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(h.masterCalls().map((c) => (isPlanning(c.prompt) ? 'plan' : isPlanDecision(c.prompt) ? 'decision' : isWake(c.prompt) ? 'wake' : 'other')))
+    .toEqual(['plan', 'decision', 'wake']);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
 test('R9: ask_human does not block; the child waits without its gate and resumes with the answer', async () => {
   const trail = statusTrail();
   let reply: ToolReply | undefined;

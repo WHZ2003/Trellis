@@ -101,16 +101,16 @@ class GraphRun implements StepInHost {
   private readonly runAcs = new Map<string, AbortController>();
   private masterTurn: Promise<void> | null = null;
   private turnKind: TurnKind | null = null;
-  /** The master turn in flight's own abort; `interrupted` once the user's message cut it short. */
-  private masterAc: AbortController | null = null;
-  private interrupted = false;
   /** Children reopened in a master turn that has ended: they start at the next step. */
   private readonly reopenQueue: [string, string][] = [];
   readonly reports: ChildReport[] = [];
   ws: TaskWorkspace | null = null;
   private merges: ChildMerges | null = null;
   private stall: StallWatch | null = null;
+  /** Every master turn (the ledger's round number). */
   private rounds = 0;
+  /** The master turns that count against maxMasterRounds: not those carrying the user's word (R10). */
+  private kernelRounds = 0;
   private planNudges = 0;
   private finishNudges = 0;
   taskId = '';
@@ -138,11 +138,7 @@ class GraphRun implements StepInHost {
   get masterBusy(): boolean { return this.masterTurn !== null; }
   inFlight(nodeId: string): boolean { return this.runs.has(nodeId); }
   pauseRun(nodeId: string): void { this.runAcs.get(nodeId)?.abort(PAUSE); }
-  interruptMaster(): void {
-    if (this.interrupted) return;
-    this.interrupted = true;
-    this.masterAc?.abort('interrupted');
-  }
+  dropMerge(nodeId: string): 'dropped' | 'merging' | 'none' { return this.merges?.withdraw(nodeId) ?? 'none'; }
   private get limits(): GraphLimits { return this.input.limits; }
   /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
   private get kernelAsks(): HumanContext { return { taskId: this.taskId, nodeId: null, signal: this.ac.signal }; }
@@ -245,24 +241,25 @@ class GraphRun implements StepInHost {
       || listNodes(this.db, this.taskId).some((n) => n.status === 'paused' || n.status === 'waiting_input');
   }
 
+  private childPaused(): boolean {
+    return listNodes(this.db, this.taskId).some((n) => n.parentId !== null && n.status === 'paused');
+  }
+
   /**
-   * The master's turn ended: what it decided takes effect now (new and reopened nodes may start). A turn the user
-   * interrupted is not a failure. While the user's word is pending (a message, a decision, or an open request of the
-   * master), the master is neither nudged nor stall-counted (R9).
+   * The master's turn ended: what it decided takes effect now (new and reopened nodes may start). While the user's
+   * word is pending (a message, a decision, or an open request of the master), the master is neither nudged nor
+   * stall-counted (R9).
    */
   private async afterMasterTurn(outcome: TurnOutcome): Promise<Ending | null> {
     const kind = this.turnKind;
-    const interrupted = this.interrupted;
     this.masterTurn = null;
-    this.masterAc = null;
-    this.interrupted = false;
     this.turnKind = null;
     this.state.fresh.clear();
     this.reopenQueue.push(...this.state.reopens);
     this.state.reopens.clear();
     if (outcome.sessionId) setNodeSession(this.db, this.masterId, outcome.sessionId);
     if (this.state.finish) return { kind: 'finish', ...this.state.finish };
-    if (!outcome.ok && !(interrupted && outcome.canceled)) {
+    if (!outcome.ok) {
       const why = outcome.error ?? (outcome.timedOut ? 'turn timed out' : outcome.canceled ? 'turn canceled' : 'turn failed');
       return { kind: 'fail', error: `master turn failed: ${why}` };
     }
@@ -271,7 +268,7 @@ class GraphRun implements StepInHost {
       if (this.planNudges >= this.limits.planNudges) return { kind: 'fail', error: 'master produced no plan' };
       return this.nudge('plan', renderPlanNudge());
     }
-    return kind === 'wake' && !interrupted ? this.checkStall() : null;
+    return kind === 'wake' ? this.checkStall() : null;
   }
 
   /**
@@ -365,7 +362,8 @@ class GraphRun implements StepInHost {
       }
       return ending;
     }
-    if (reason === 'idle' && !this.flow?.pending(this.masterId)) {
+    // Not while the master waits for the user's decision (R9), nor while a child is paused (R10): both are the user's to end.
+    if (reason === 'idle' && !this.flow?.pending(this.masterId) && !this.childPaused()) {
       if (this.finishNudges >= this.limits.finishNudges) return { kind: 'fail', error: 'master did not finish' };
       return this.nudge('finish', renderFinishNudge());
     }
@@ -388,18 +386,19 @@ class GraphRun implements StepInHost {
   }
 
   private startMaster(prompt: string, kind: TurnKind): Ending | null {
-    if (this.rounds >= this.limits.maxMasterRounds) {
+    const counted = kind !== 'user' && kind !== 'human'; // the guard is for a runaway model, not for the user
+    if (counted && this.kernelRounds >= this.limits.maxMasterRounds) {
       return { kind: 'fail', error: `master exceeded ${this.limits.maxMasterRounds} rounds` };
     }
     if (this.ac.signal.aborted) return null;
+    if (counted) this.kernelRounds++;
     this.rounds++;
     this.state.round = this.rounds;
     this.turnKind = kind;
     const node = getNode(this.db, this.masterId)!;
-    const ac = this.masterAc = new AbortController();
     const turn: TurnInput = {
       node, prompt, resume: node.sessionId !== null, autonomy: 'edits', mcp: this.plannerEndpoint!, allowCommands: [],
-      noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: AbortSignal.any([this.ac.signal, ac.signal]),
+      noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: this.ac.signal,
     };
     this.masterTurn = this.turns.executor.run(turn)
       .catch((e: unknown): TurnOutcome => ({ ok: false, error: errText(e), exitCode: null, timedOut: false, canceled: false }))
@@ -446,8 +445,13 @@ class GraphRun implements StepInHost {
     if (node.status === 'running') this.launch(node, { prompt: tag('parent', message), resume: true });
   }
 
-  launch(node: NodeRecord, first: { prompt: string; resume: boolean }): void {
+  /** Starts a run of the child to its gate; refused (false, nothing started) while the child has a run (R10). */
+  launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean {
     const { input } = this;
+    if (this.runs.has(node.id)) {
+      this.notice(`Trellis internal error: node ${node.key ?? node.id} already has a run; no second run was started`);
+      return false;
+    }
     const mcp = this.host!.register(node.id, 'worker');
     const ac = new AbortController();
     this.runAcs.set(node.id, ac);
@@ -457,6 +461,7 @@ class GraphRun implements StepInHost {
       signal: AbortSignal.any([this.ac.signal, ac.signal]),
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
+    return true;
   }
 
   /** A merge is over: its report goes to the next wake-up; a message the user left meanwhile reopens the child. */

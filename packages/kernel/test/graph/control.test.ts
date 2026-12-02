@@ -52,7 +52,9 @@ const spec = (key: string, over: Partial<PlanNodeSpec> = {}): PlanNodeSpec => ({
 const isPlanning = (p: string): boolean => p.startsWith('[from: kernel]\nYou are the master agent');
 const isWake = (p: string): boolean => p.startsWith('[from: kernel]\nChild nodes have finished');
 const isUser = (p: string): boolean => p.startsWith('[from: user]\n');
-const turnKind = (p: string): string => (isPlanning(p) ? 'plan' : isWake(p) ? 'wake' : isUser(p) ? 'user' : 'other');
+const isConflict = (p: string): boolean => p.startsWith('[from: kernel]\nMerging the work of node');
+const turnKind = (p: string): string =>
+  (isPlanning(p) ? 'plan' : isWake(p) ? 'wake' : isUser(p) ? 'user' : isConflict(p) ? 'conflict' : 'other');
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 10_000): Promise<void> => {
   for (const end = Date.now() + ms; !cond() && Date.now() < end;) await sleep(10);
@@ -358,11 +360,16 @@ test('a pause after the gate passed is refused; the node is merged and reported 
 test('message while the master is mid-turn is delivered once, after that turn', async () => {
   let planned = (): void => {};
   const submitted = new Promise<void>((resolve) => { planned = resolve; });
+  let replied = false;
+  let planTurnCut: boolean | undefined;
   const h = harness(async (i, tools) => {
     if (isPlanning(i.prompt)) {
       await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
       planned();
-      return untilAborted(i.signal); // a long turn
+      await until(() => replied); // the turn goes on after the message came (R10: never interrupted)
+      await sleep(100);
+      planTurnCut = i.signal.aborted;
+      return {};
     }
     if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
     return {};
@@ -371,9 +378,11 @@ test('message while the master is mid-turn is delivered once, after that turn', 
   const run = runGraphTask(h.input);
   await submitted;
   const reply = await h.control().message(h.node('master').id, 'Also keep a changelog.');
+  replied = true;
   const r = await run;
 
-  expect(reply).toEqual({ ok: true, text: "The master's turn is interrupted; it continues with your message." });
+  expect(reply).toEqual({ ok: true, text: 'The master gets your message when its current turn ends.' });
+  expect(planTurnCut).toBe(false);
   const master = h.masterCalls();
   expect(master.filter((c) => c.prompt.includes('Also keep a changelog.'))).toHaveLength(1);
   expect(master.map((c) => turnKind(c.prompt))).toEqual(['plan', 'user', 'wake']);
@@ -441,7 +450,7 @@ test('controls the node cannot take are refused without side effects; after the 
   const r = await runGraphTask(h.input);
   const late = await h.control().message(r.masterNodeId, 'hello?');
 
-  expect(replies.masterPause).toEqual({ ok: false, text: 'the master cannot be paused; send it a message or cancel the task' });
+  expect(replies.masterPause).toEqual({ ok: false, text: "the master can't be paused; cancel the task or message it instead" });
   expect(replies.unknown).toEqual({ ok: false, text: 'no node no-such-node in this task' });
   expect(replies.resumeDone).toEqual({ ok: false, text: 'node alpha is not paused' });
   expect(replies.pauseDone).toEqual({ ok: false, text: 'node alpha is not running (done)' });
@@ -490,3 +499,268 @@ test('the control object checks its arguments before anything reaches the run', 
   const failing = createGraphControl(async () => { throw new Error('boom'); }, () => {}, ['claude']);
   expect(await failing.resume('n1')).toEqual({ ok: false, text: 'internal error: boom' });
 });
+
+// ---- Ruling R10 ----
+
+test('R10a: a message during the master\'s conflict turn waits for that turn; the conflict is resolved normally', async () => {
+  const replies: Record<string, ControlReply> = {};
+  let conflictTurnCut: boolean | undefined;
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) {
+      await tools.planSubmit(i.node.id, { nodes: [spec('left', { doneCommands: [exists('README.md')] }), spec('right', { doneCommands: [exists('README.md')] })] });
+    } else if (isConflict(i.prompt)) {
+      const key = /node "([a-z0-9-]+)"/.exec(i.prompt)![1]!;
+      replies.message = await control.message(i.node.id, 'Keep both lines.');
+      replies.revert = await control.revert(h.node(key).id); // its merge is in progress (R10d)
+      await sleep(100);
+      conflictTurnCut = i.signal.aborted;
+      return { writes: { 'README.md': '# left\n# right\n' } }; // resolved: no markers left
+    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    return {};
+  }, async (i) => ({ writes: { 'README.md': `# ${i.node.key}\n` }, finalText: `${i.node.key} rewrote README` }));
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies.message).toEqual({ ok: true, text: 'The master gets your message when its current turn ends.' });
+  expect(replies.revert).toEqual({ ok: false, text: 'a merge of this node is in progress' });
+  expect(conflictTurnCut).toBe(false);
+  expect(h.masterCalls().map((c) => turnKind(c.prompt))).toEqual(['plan', 'conflict', 'user', 'wake']);
+  expect(h.masterCalls()[2]!.prompt).toBe(tag('user', 'Keep both lines.'));
+  expect(listNodes(db, r.taskId).map((n) => [n.key, n.status])).toEqual([['master', 'done'], ['left', 'done'], ['right', 'done']]);
+  expect(fs.readFileSync(path.join(repo.dir, 'README.md'), 'utf8')).toBe('# left\n# right\n');
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('R10b: a resume sent while a pause is still stopping the run waits for it: the child never runs twice', async () => {
+  let releaseAlpha = (): void => {};
+  const alphaStopped = new Promise<void>((resolve) => { releaseAlpha = resolve; });
+  let decideReplan = (_: boolean): void => {};
+  let replanAsked = false;
+  const base = headlessHuman();
+  const human: HumanChannel = {
+    ...base,
+    approve: (ctx, kind, detail) => {
+      if (kind !== 'replan') return base.approve(ctx, kind, detail);
+      replanAsked = true; // the loop waits here: it is busy
+      return new Promise<boolean>((resolve) => { decideReplan = resolve; });
+    },
+  };
+  let pausing: Promise<ControlReply> | undefined;
+  let endpointWhileResumed: boolean | undefined;
+  let wakes = 0;
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) {
+      await tools.planSubmit(i.node.id, { nodes: [spec('alpha'), spec('beta', { doneCommands: [exists('never.txt')] })] });
+    } else if (isWake(i.prompt) && wakes++ === 0) {
+      pausing = control.pause(h.node('alpha').id); // stops alpha's turn; the run settles only when released
+      await until(() => h.childCalls('alpha')[0]!.signal.aborted);
+    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'beta failed' });
+    return {};
+  }, async (i) => {
+    if (i.node.key === 'beta') return { finalText: 'no luck' };
+    if (!isUser(i.prompt)) return untilAborted(i.signal);
+    await sleep(300); // the stale result of the first run has been handled by now
+    endpointWhileResumed = h.host.registered().has(i.node.id);
+    return writeOwnFile(i);
+  }, { human, limits: { barrier: false, stallThreshold: 1 } });
+  const scripted = h.input.exec;
+  h.input.exec = {
+    run: async (i) => {
+      const outcome = await scripted.run(i);
+      if (i.node.key === 'alpha' && outcome.canceled) await alphaStopped; // a CLI that takes its time to exit
+      return outcome;
+    },
+  };
+
+  const run = runGraphTask(h.input);
+  await until(() => replanAsked); // beta failed, the round made no progress: the loop waits for the replan decision
+  const resuming = h.control().resume(h.node('alpha').id);
+  await sleep(50);
+  releaseAlpha(); // the runner writes `paused` now, and its result queues behind the resume
+  await until(() => h.node('alpha').status === 'paused');
+  await sleep(50);
+  decideReplan(true);
+  const paused = await pausing!;
+  const resumed = await resuming;
+  const r = await run;
+
+  expect(paused).toEqual({ ok: true, text: 'Node alpha is paused.' });
+  expect(resumed).toEqual({ ok: true, text: 'Node alpha continues.' });
+  expect(h.childCalls('alpha').map((c) => c.prompt)).toEqual([expect.stringMatching(/^\[from: parent\]/), tag('user', 'Continue.')]);
+  expect(endpointWhileResumed).toBe(true);
+  expect(h.node('alpha').status).toBe('done');
+  expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
+}, T);
+
+test('R10c: a pause queued behind a message is applied to the node as the message left it', async () => {
+  let statusAtPauseReply: string | undefined;
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i) =>
+    (i.prompt === tag('user', 'Continue.') ? writeOwnFile(i) : untilAborted(i.signal)));
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha').id;
+  const [messaged, paused] = await Promise.all([
+    h.control().message(alpha, 'Use blue.'),
+    h.control().pause(alpha).then((x) => { statusAtPauseReply = getNode(db, alpha)!.status; return x; }),
+  ]);
+  const resumed = await h.control().resume(alpha);
+  const r = await run;
+
+  expect(messaged).toEqual({ ok: true, text: 'Node alpha continues with your message.' });
+  expect(paused).toEqual({ ok: true, text: 'Node alpha is paused.' });
+  expect(statusAtPauseReply).toBe('paused');
+  expect(resumed).toEqual({ ok: true, text: 'Node alpha continues.' });
+  expect(h.childCalls('alpha').map((c) => c.prompt).slice(1)).toEqual([tag('user', 'Use blue.'), tag('user', 'Continue.')]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('R10c: messages queued behind the run join into one continuation', async () => {
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i) =>
+    (isUser(i.prompt) ? writeOwnFile(i) : untilAborted(i.signal)));
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha').id;
+  const replies = await Promise.all([h.control().message(alpha, 'Use blue.'), h.control().message(alpha, 'And keep it short.')]);
+  const r = await run;
+
+  expect(replies).toEqual([
+    { ok: true, text: 'Node alpha continues with your message.' },
+    { ok: true, text: 'Node alpha continues with your message.' },
+  ]);
+  const calls = h.childCalls('alpha');
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ resume: true, prompt: `${tag('user', 'Use blue.')}\n\n${tag('user', 'And keep it short.')}` });
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(countMetrics(db, r.taskId).user_intervention).toBe(2);
+}, T);
+
+test('R10d: revert of a child waiting for its merge takes it out of the merge queue', async () => {
+  let wake = '';
+  let revertReply: ControlReply | undefined;
+  let messaged = false;
+  let alpha: NodeRecord | undefined;
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isUser(i.prompt)) {
+      // No merge happens while this turn runs: alpha passes its checks and waits in the merge queue.
+      alpha = h.node('alpha');
+      await until(() => git(alpha!.cwd, 'rev-parse', 'HEAD') !== alpha!.baseCommit);
+      await sleep(150);
+      revertReply = await control.revert(alpha.id);
+    } else if (isWake(i.prompt)) {
+      wake = i.prompt;
+      await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'alpha was reverted' });
+    }
+    return {};
+  }, async (i) => {
+    await until(() => messaged);
+    return writeOwnFile(i);
+  });
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  await h.control().message(h.node('master').id, 'Status?');
+  messaged = true;
+  const r = await run;
+
+  expect(revertReply).toEqual({ ok: true, text: 'Node alpha is reverted: its worktree and branch are removed.' });
+  expect(getNode(db, alpha!.id)).toMatchObject({ status: 'canceled', error: 'reverted by the user' });
+  expect(gitBranches(repo.dir, alpha!.branch!)).toEqual([]);
+  expect(fs.existsSync(alpha!.cwd)).toBe(false);
+  expect(fs.existsSync(path.join(getNode(db, r.masterNodeId)!.cwd, 'alpha.txt'))).toBe(false); // never merged
+  expect(wake).toContain('### alpha: Title alpha [canceled]');
+  expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
+}, T);
+
+test('R10e: a message left for a child during its merge does not lose the report of that merge', async () => {
+  const wakes: string[] = [];
+  let parkReply: ControlReply | undefined;
+  let messaged = false;
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isUser(i.prompt)) {
+      const alpha = h.node('alpha');
+      await until(() => git(alpha.cwd, 'rev-parse', 'HEAD') !== alpha.baseCommit);
+      await sleep(150);
+      parkReply = await control.message(alpha.id, 'Add a second line.'); // alpha waits for its merge
+    } else if (isWake(i.prompt)) {
+      wakes.push(i.prompt);
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, async (i) => {
+    if (isUser(i.prompt)) return { writes: { 'alpha.txt': 'alpha\nsecond\n' }, finalText: 'added the second line' };
+    await until(() => messaged);
+    return writeOwnFile(i);
+  });
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  await h.control().message(h.node('master').id, 'Status?');
+  messaged = true;
+  const r = await run;
+
+  expect(parkReply).toEqual({ ok: true, text: 'Node alpha passed its checks and is being merged; it continues with your message once merged.' });
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]!.split('### alpha: Title alpha [done]').length - 1).toBe(2); // the first merge's report too
+  expect(wakes[0]).toContain('[from: node alpha]\nwrote alpha.txt');
+  expect(wakes[0]).toContain('[from: node alpha]\nadded the second line');
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('R10f: the user\'s turns do not count against maxMasterRounds', async () => {
+  let release = (): void => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isUser(i.prompt)) release();
+    else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    return {};
+  }, async (i) => {
+    await released;
+    return writeOwnFile(i);
+  }, { limits: { maxMasterRounds: 2 } });
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  await h.control().message(h.node('master').id, 'Hello.');
+  const r = await run;
+
+  expect(h.masterCalls().map((c) => turnKind(c.prompt))).toEqual(['plan', 'user', 'wake']);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('R10g: a paused child holds neither a parallel slot nor the barrier', async () => {
+  const wakes: { prompt: string; alpha: string }[] = [];
+  let betaStartedWhileAlphaPaused: boolean | undefined;
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha'), spec('beta')] });
+    else if (isWake(i.prompt)) {
+      wakes.push({ prompt: i.prompt, alpha: h.node('alpha').status });
+      if (wakes.length === 2) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, async (i) => {
+    if (i.node.key === 'beta') betaStartedWhileAlphaPaused = h.node('alpha').status === 'paused';
+    return i.node.key === 'alpha' && !isUser(i.prompt) ? untilAborted(i.signal) : writeOwnFile(i);
+  }, { limits: { maxParallel: 1 } });
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const paused = await h.control().pause(h.node('alpha').id);
+  await until(() => wakes.length === 1); // beta ran and its report woke the master, alpha still paused
+  await sleep(200);
+  const nudgesWhilePaused = countMetrics(db, h.node('master').taskId).kernel_nudge;
+  const resumed = await h.control().resume(h.node('alpha').id);
+  const r = await run;
+
+  expect(paused.ok && resumed.ok).toBe(true);
+  expect(betaStartedWhileAlphaPaused).toBe(true);
+  expect(wakes[0]!.alpha).toBe('paused');
+  expect(wakes[0]!.prompt).toContain('### beta: Title beta [done]');
+  expect(wakes[0]!.prompt).toContain('- alpha: Title alpha — paused');
+  expect(nudgesWhilePaused).toBe(0); // a paused child is the user's business: the master is not told to finish
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
