@@ -204,7 +204,7 @@ async function hasStagedChanges(dir: string): Promise<boolean> {
 /** The untracked, not ignored paths of `dir`: whole directories come back with a trailing `/`, nothing is read. */
 async function untrackedPaths(dir: string, ...pathspec: string[]): Promise<string[]> {
   const out = await gitRaw(dir, ['ls-files', '-o', '--exclude-standard', '-z', ...pathspec], 'list untracked files');
-  return out.split(' ').filter((f) => f.length > 0);
+  return out.split('\0').filter((f) => f.length > 0);
 }
 
 /**
