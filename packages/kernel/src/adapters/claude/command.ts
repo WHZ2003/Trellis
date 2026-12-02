@@ -25,7 +25,13 @@ export function buildClaudeCommand(req: TurnRequest, ctx: AdapterContext): Comma
   const allowed: string[] = [];
   if (req.mcp) allowed.push(`mcp__${req.mcp.name}`);
   // Headless Claude cannot run shell commands without a rule; Windows uses the PowerShell tool, other platforms Bash.
-  for (const cmd of req.allowCommands ?? []) allowed.push(`Bash(${cmd}:*)`, `PowerShell(${cmd}:*)`);
+  // Entries with rule metacharacters are omitted, never escaped: a bad check command may only lose self-run
+  // permission, never widen it (`*` would become `Bash(*:*)`); the kernel's done gate still runs it.
+  for (const raw of req.allowCommands ?? []) {
+    const cmd = raw.trim();
+    if (cmd === '' || /[()*\r\n]/.test(cmd)) continue;
+    allowed.push(`Bash(${cmd}:*)`, `PowerShell(${cmd}:*)`);
+  }
   if (allowed.length > 0) args.push('--allowedTools', ...allowed);
   const disallowed: string[] = [];
   if (req.autonomy === 'read') disallowed.push(...EDIT_TOOLS);

@@ -34,6 +34,16 @@ test('mcp endpoint, allow-listed commands, no subagents; prompt stays off argv',
   expect(s.stdin).toContain('PROMPT-7f3a');
   expect(s.args.some((a) => a.includes('PROMPT-7f3a'))).toBe(false);
 });
+test('allowCommands: wildcard entry yields no shell rule at all', () => {
+  const s = buildClaudeCommand({ prompt: 'p', autonomy: 'edits', allowCommands: ['*'] }, {});
+  expect(s.args).not.toContain('--allowedTools');
+  expect(s.args.some((a) => /^(Bash|PowerShell)\(/.test(a))).toBe(false);
+});
+test('allowCommands: unsafe or empty entries are omitted, safe ones kept', () => {
+  const s = buildClaudeCommand({ prompt: 'p', autonomy: 'edits', mcp,
+    allowCommands: ['npm test', 'x)', 'a(b', 'rm -rf *', 'echo\nhi', '  '] }, {});
+  expect(listAfter(s.args, '--allowedTools')).toEqual(['mcp__trellis', 'Bash(npm test:*)', 'PowerShell(npm test:*)']);
+});
 test('read autonomy cannot edit', () => {
   const s = buildClaudeCommand({ prompt: 'p', autonomy: 'read' }, {});
   expect(s.args[s.args.indexOf('--permission-mode') + 1]).toBe('default');
