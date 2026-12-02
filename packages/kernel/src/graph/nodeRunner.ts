@@ -2,6 +2,7 @@ import type {
   AgentAdapter, AgentEvent, Autonomy, McpEndpoint, NodeRecord, TurnOutcome, TurnRequest, Vendor,
 } from '../core/types.js';
 import { getAdapter } from '../adapters/registry.js';
+import type { ApprovalAsk, InterjectResult } from '../adapters/session.js';
 import { runGate, gateEvidence, type GateResult } from '../gate/doneGate.js';
 import { commitAll } from '../git/git.js';
 import { runTurn } from '../proc/runTurn.js';
@@ -14,43 +15,64 @@ import { renderFixPrompt, tag } from './prompts.js';
 export interface TurnInput {
   node: NodeRecord; prompt: string; resume: boolean; autonomy: Autonomy; mcp?: McpEndpoint;
   allowCommands: string[]; noSubagents: boolean; timeoutMs: number; signal: AbortSignal;
+  approve?: ApproveFn;
 }
 
+/** Where a Codex node's vendor approvals go in an interactive run (D4) is `approve`; absent when headless. */
+export type ApproveFn = (ask: ApprovalAsk, signal: AbortSignal) => Promise<boolean>;
+
 /** Implementations persist events and the session id, and never reject. */
-export interface TurnExecutor { run(input: TurnInput): Promise<TurnOutcome> }
+export interface TurnExecutor {
+  run(input: TurnInput): Promise<TurnOutcome>;
+  /** Sends the user's words into the node's turn in flight (D3); 'no_turn' (and nothing done) when there is none. */
+  interject?(nodeId: string, text: string): InterjectResult;
+  /** Closes the node's persistent session, if any; idempotent, never rejects. */
+  release?(nodeId: string): Promise<void>;
+}
+
+/** Persists an event, records the session id and forwards it to onEvent; trouble here never affects the turn. */
+export function persistEvent(
+  db: Db, nodeId: string, e: AgentEvent, onEvent?: (nodeId: string, e: AgentEvent) => void,
+): void {
+  try {
+    appendEvent(db, nodeId, e);
+    if (e.kind === 'session_started') setNodeSession(db, nodeId, e.sessionId);
+    onEvent?.(nodeId, e);
+  } catch { /* persistence trouble must not kill the turn */ }
+}
+
+/** Maps a turn input to the CLI request minus the prompt (shared by the per-turn and session executors). */
+export function turnRequestFor(input: TurnInput): Omit<TurnRequest, 'prompt'> {
+  const { node } = input;
+  const req: Omit<TurnRequest, 'prompt'> = {
+    autonomy: input.autonomy, allowCommands: input.allowCommands, noSubagents: input.noSubagents,
+  };
+  if (node.model) req.model = node.model;
+  if (input.mcp) {
+    req.mcp = input.mcp;
+    // R9: a tool call may wait for a person for as long as the turn may last; never cut it off earlier.
+    req.toolTimeoutMs = input.timeoutMs;
+    // R1: Claude's permission prompts go to the human channel through the kernel's own MCP tool.
+    if (node.vendor === 'claude') req.permissionTool = `mcp__${input.mcp.name}__permission`;
+  }
+  if (input.resume && node.sessionId) req.resumeSessionId = node.sessionId;
+  return req;
+}
 
 export function createCliExecutor(deps: {
   db: Db; adapterFor?: (v: Vendor) => AgentAdapter; onEvent?: (nodeId: string, e: AgentEvent) => void;
 }): TurnExecutor {
   const adapterFor = deps.adapterFor ?? getAdapter;
-  const emit = (nodeId: string, e: AgentEvent): void => {
-    try {
-      appendEvent(deps.db, nodeId, e);
-      if (e.kind === 'session_started') setNodeSession(deps.db, nodeId, e.sessionId);
-      deps.onEvent?.(nodeId, e);
-    } catch { /* persistence trouble must not kill the turn */ }
-  };
+  const emit = (nodeId: string, e: AgentEvent): void => persistEvent(deps.db, nodeId, e, deps.onEvent);
   return {
     async run(input: TurnInput): Promise<TurnOutcome> {
       const { node } = input;
       try {
         const adapter = adapterFor(node.vendor as Vendor);
         emit(node.id, { kind: 'prompt', text: input.prompt });
-        const req: TurnRequest = {
-          prompt: input.prompt, autonomy: input.autonomy, allowCommands: input.allowCommands,
-          noSubagents: input.noSubagents,
-        };
-        if (node.model) req.model = node.model;
-        if (input.mcp) {
-          req.mcp = input.mcp;
-          // R9: a tool call may wait for a person for as long as the turn may last; never cut it off earlier.
-          req.toolTimeoutMs = input.timeoutMs;
-          // R1: Claude's permission prompts go to the human channel through the kernel's own MCP tool.
-          if (node.vendor === 'claude') req.permissionTool = `mcp__${input.mcp.name}__permission`;
-        }
-        if (input.resume) {
-          if (node.sessionId) req.resumeSessionId = node.sessionId;
-          else emit(node.id, { kind: 'notice', level: 'warning', message: 'resume requested but the node has no session id; starting a fresh session' });
+        const req: TurnRequest = { ...turnRequestFor(input), prompt: input.prompt };
+        if (input.resume && !node.sessionId) {
+          emit(node.id, { kind: 'notice', level: 'warning', message: 'resume requested but the node has no session id; starting a fresh session' });
         }
         const spec = adapter.buildCommand(req, {});
         return await runTurn(spec, (l) => adapter.parseLine(l), {

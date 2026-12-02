@@ -24,7 +24,7 @@ export type AgentEvent =
   | { kind: 'turn_completed'; ok: boolean; resultText?: string; error?: string }
   | { kind: 'raw_unparsed'; line: string }
   /** The full prompt sent to the CLI for a turn (already carries source tags); persisted so the UI can show the conversation. */
-  | { kind: 'prompt'; text: string };
+  | { kind: 'prompt'; text: string; /** A user message sent into a turn already in flight (D3). */ interjected?: true };
 
 export interface TurnRequest {
   prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;
