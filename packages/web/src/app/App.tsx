@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChangeBusProvider, createChangeBus } from '../api/changeBus';
 import { createApi, type Api } from '../api/client';
 import { useChanges } from '../api/useChanges';
+import { NodePanel } from '../panel/NodePanel';
 import { S } from '../strings';
 import { NewTaskForm } from './NewTaskForm';
 import { TaskList } from './TaskList';
@@ -37,7 +38,8 @@ export function App(props: { api?: Api }) {
       {status === 'reconnecting' && <div className="banner" role="status">{S.disconnected}</div>}
       <div className="app">
         {route.page === 'task' ? (
-          <TaskView api={api} taskId={route.id} onBack={() => go('#/')} />
+          <TaskView api={api} taskId={route.id} onBack={() => go('#/')}
+            panel={(snapshot, selectedId, pin) => <NodePanel api={api} snapshot={snapshot} selectedId={selectedId} pin={pin} />} />
         ) : (
           <>
             <TopBar title={S.appName} onBack={route.page === 'new' ? () => go('#/') : undefined}

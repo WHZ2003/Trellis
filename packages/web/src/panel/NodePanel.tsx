@@ -1,0 +1,116 @@
+import { useState, type CSSProperties, type ReactNode } from 'react';
+import type { HumanRequestView, NodeView, TaskSnapshot } from '@trellis/api';
+import type { Api } from '../api/client';
+import { S } from '../strings';
+import { Actions, MODEL_CHOICES, type Draft } from './Actions';
+import { ChangesTab } from './ChangesTab';
+import { Conversation } from './Conversation';
+
+export type PanelApi = Pick<Api, 'getEvents' | 'getDiff' | 'nodeAction'>;
+/** The pinned second conversation; its state lives in the task view. */
+export interface PinControl { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
+
+type Tab = 'conversation' | 'changes' | 'memory';
+const TABS: Tab[] = ['conversation', 'changes', 'memory'];
+
+const vendorLabel = (v: NodeView['vendor']): string => (v === 'fake' ? 'fake' : S.vendor[v]);
+
+function NodeColumn(props: {
+  api: PanelApi; node: NodeView; taskRunning: boolean; requests: HumanRequestView[]; pin: PinControl;
+  renderRequest?: (request: HumanRequestView) => ReactNode;
+}) {
+  const { api, node, taskRunning, requests, pin, renderRequest } = props;
+  const [tab, setTab] = useState<Tab>('conversation');
+  const [visited, setVisited] = useState<ReadonlySet<Tab>>(new Set<Tab>(['conversation']));
+  const [draft, setDraft] = useState<Draft>({ role: node.role, model: node.model ?? '' });
+  const choices = node.vendor === 'fake' ? [] : MODEL_CHOICES[node.vendor];
+  const pinned = pin.pinnedId === node.id;
+  const select = (t: Tab): void => { setTab(t); setVisited((v) => new Set([...v, t])); };
+  const style = { '--vendor': `var(--vendor-${node.vendor})` } as CSSProperties;
+
+  return (
+    <section className="node-column" aria-label={node.title}>
+      <header className="node-header" style={style}>
+        <div className="node-header-top">
+          <h3 className="node-header-title">{node.title}</h3>
+          <span className="vendor-mark">{vendorLabel(node.vendor)}</span>
+          <span className={`status-tag status-${node.status}`}><span className="status-dot" aria-hidden="true" />{S.node.status[node.status]}</span>
+          {node.parentId === null && <span className="node-badge">{S.panel.master}</span>}
+          <button type="button" className="btn btn-quiet" onClick={() => (pinned ? pin.onUnpin() : pin.onPin(node.id))}>
+            {pinned ? S.panel.unpin : S.panel.pin}
+          </button>
+        </div>
+        <div className="node-controls">
+          <label className="field"><span>{S.panel.role}</span>
+            <input type="text" value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })} /></label>
+          <label className="field"><span>{S.panel.model}</span>
+            <input type="text" list={`panel-models-${node.id}`} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} />
+            <datalist id={`panel-models-${node.id}`}>{choices.map((m) => <option key={m} value={m} />)}</datalist></label>
+          <label className="field"><span>{S.panel.account}</span>
+            <select disabled defaultValue=""><option value="">—</option></select></label>
+        </div>
+        <p className="muted node-hint"><span>{S.panel.accountHint}</span> <span>{S.panel.applyHint}</span></p>
+      </header>
+
+      {requests.length > 0 && (
+        <div className="node-requests" role="group" aria-label={S.panel.openRequests}>
+          {requests.map((r) => (
+            <div key={r.id}>{renderRequest ? renderRequest(r) : <p className="notice notice-warn">{S.panel.openRequestPlaceholder(S.panel.requestKind[r.kind])}</p>}</div>
+          ))}
+        </div>
+      )}
+
+      <Actions api={api} node={node} taskRunning={taskRunning} draft={draft} />
+
+      <div role="tablist" aria-label={S.panel.tabs.group} className="tabs">
+        {TABS.map((t) => (
+          <button key={t} type="button" role="tab" id={`tab-${node.id}-${t}`} aria-selected={tab === t} aria-controls={`tabpanel-${node.id}-${t}`}
+            className={tab === t ? 'tab is-active' : 'tab'} onClick={() => select(t)}>{S.panel.tabs[t]}</button>
+        ))}
+      </div>
+      {TABS.filter((t) => visited.has(t)).map((t) => (
+        <div key={t} role="tabpanel" id={`tabpanel-${node.id}-${t}`} aria-labelledby={`tab-${node.id}-${t}`} className="tabpanel" hidden={tab !== t}>
+          {t === 'conversation' && <Conversation api={api} nodeId={node.id} />}
+          {t === 'changes' && <ChangesTab api={api} nodeId={node.id} />}
+          {t === 'memory' && <p className="muted">{S.panel.memoryPlaceholder}</p>}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/**
+ * The right-hand panel: header with the editable role and model, step-in actions, and the conversation, changes and
+ * memory tabs of the selected node. A pinned second node shows its conversation in a column beside it. `renderRequest`
+ * is the seam for human requests: it gets each open request of the selected node (plain text placeholders until set).
+ */
+export function NodePanel(props: {
+  api: PanelApi; snapshot: TaskSnapshot; selectedId: string | null; pin: PinControl;
+  renderRequest?: (request: HumanRequestView) => ReactNode;
+}) {
+  const { api, snapshot, selectedId, pin, renderRequest } = props;
+  const node = selectedId === null ? undefined : snapshot.nodes.find((n) => n.id === selectedId);
+  const pinnedNode = pin.pinnedId === null || pin.pinnedId === selectedId ? undefined : snapshot.nodes.find((n) => n.id === pin.pinnedId);
+  if (!node && !pinnedNode) return <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>;
+
+  return (
+    <div className="node-panel">
+      {node
+        ? <NodeColumn key={node.id} api={api} node={node} taskRunning={snapshot.task.status === 'running'}
+            requests={snapshot.requests.filter((r) => r.nodeId === node.id)} pin={pin} {...(renderRequest ? { renderRequest } : {})} />
+        : <p className="muted placeholder node-column">{S.taskView.panelPlaceholder}</p>}
+      {pinnedNode && (
+        <section className="node-column pinned-column" aria-label={S.panel.pinnedTitle(pinnedNode.title)}>
+          <header className="node-header">
+            <div className="node-header-top">
+              <h3 className="node-header-title">{pinnedNode.title}</h3>
+              <span className="vendor-mark">{vendorLabel(pinnedNode.vendor)}</span>
+              <button type="button" className="btn btn-quiet" onClick={pin.onUnpin}>{S.panel.unpin}</button>
+            </div>
+          </header>
+          <Conversation key={pinnedNode.id} api={api} nodeId={pinnedNode.id} />
+        </section>
+      )}
+    </div>
+  );
+}

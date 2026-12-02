@@ -1,0 +1,185 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
+import type { AgentEvent, EventsPage, StoredEvent } from '@trellis/api';
+import { ChangeBusProvider, createChangeBus } from '../src/api/changeBus';
+import { Conversation } from '../src/panel/Conversation';
+import { groupConversation, OUTPUT_LIMIT, type ConversationItem } from '../src/panel/groupConversation';
+import { S } from '../src/strings';
+
+afterEach(cleanup);
+
+const ev = (seq: number, event: AgentEvent): StoredEvent => ({ seq, at: '2026-01-01T00:00:00Z', event });
+const text = (seq: number, t: string, parentToolUseId?: string): StoredEvent =>
+  ev(seq, { kind: 'assistant_text', text: t, ...(parentToolUseId ? { parentToolUseId } : {}) });
+
+test('groupConversation pairs a tool call with its result into one item', () => {
+  const items = groupConversation([
+    ev(1, { kind: 'tool_call', id: 'c1', name: 'Bash', input: { command: 'ls' } }),
+    text(2, 'between'),
+    ev(3, { kind: 'tool_result', toolCallId: 'c1', isError: false, output: 'a.txt' }),
+  ]);
+  expect(items).toHaveLength(2);
+  const tool = items[0] as Extract<ConversationItem, { type: 'tool' }>;
+  expect(tool.type).toBe('tool');
+  expect(tool.name).toBe('Bash');
+  expect(tool.result).toMatchObject({ isError: false, preview: 'a.txt', truncated: false });
+  expect(items[1]).toMatchObject({ type: 'text', text: 'between' });
+});
+
+test('a tool call without a result yet has result null; an orphan result becomes its own item', () => {
+  const items = groupConversation([
+    ev(5, { kind: 'tool_call', id: 'c1', name: 'Read', input: {} }),
+    ev(6, { kind: 'tool_result', toolCallId: 'gone', isError: true, output: 'boom' }),
+  ]);
+  expect(items[0]).toMatchObject({ type: 'tool', id: 'c1', result: null });
+  expect(items[1]).toMatchObject({ type: 'tool', name: null, result: { isError: true, preview: 'boom' } });
+});
+
+test('events with a parentToolUseId nest under their parent tool call', () => {
+  const items = groupConversation([
+    ev(1, { kind: 'tool_call', id: 'task1', name: 'Task', input: {} }),
+    ev(2, { kind: 'tool_call', id: 'inner', name: 'Grep', input: {}, parentToolUseId: 'task1' }),
+    text(3, 'sub says hi', 'task1'),
+    ev(4, { kind: 'tool_result', toolCallId: 'inner', isError: false, output: 'x', parentToolUseId: 'task1' }),
+    ev(5, { kind: 'tool_result', toolCallId: 'task1', isError: false, output: 'done' }),
+  ]);
+  expect(items).toHaveLength(1);
+  const parent = items[0] as Extract<ConversationItem, { type: 'tool' }>;
+  expect(parent.children).toHaveLength(2);
+  expect(parent.children[0]).toMatchObject({ type: 'tool', name: 'Grep', result: { preview: 'x' } });
+  expect(parent.children[1]).toMatchObject({ type: 'text', text: 'sub says hi' });
+  expect(parent.result?.preview).toBe('done');
+});
+
+test('a child whose parent is unknown stays at the top level', () => {
+  const items = groupConversation([text(1, 'orphan child', 'missing')]);
+  expect(items).toEqual([expect.objectContaining({ type: 'text', text: 'orphan child' })]);
+});
+
+test('long tool output is cut to the limit but keeps the full text', () => {
+  const long = 'x'.repeat(OUTPUT_LIMIT + 500);
+  const [tool] = groupConversation([
+    ev(1, { kind: 'tool_call', id: 'c', name: 'Bash', input: {} }),
+    ev(2, { kind: 'tool_result', toolCallId: 'c', isError: false, output: long }),
+  ]) as Extract<ConversationItem, { type: 'tool' }>[];
+  expect(tool?.result?.truncated).toBe(true);
+  expect(tool?.result?.preview).toHaveLength(OUTPUT_LIMIT);
+  expect(tool?.result?.full).toBe(long);
+});
+
+test('prompt source tags become a source and are stripped from the text', () => {
+  const items = groupConversation([
+    ev(1, { kind: 'prompt', text: '[from: user] 请继续' }),
+    ev(2, { kind: 'prompt', text: '[from: parent]\n做A' }),
+    ev(3, { kind: 'prompt', text: '[from: kernel] 提醒' }),
+    ev(4, { kind: 'prompt', text: '[from: node build-ui] 结果如下' }),
+    ev(5, { kind: 'prompt', text: '没有标签' }),
+  ]);
+  expect(items.map((i) => (i.type === 'prompt' ? i.source : 'x'))).toEqual([
+    { kind: 'user' }, { kind: 'parent' }, { kind: 'kernel' }, { kind: 'node', key: 'build-ui' }, null,
+  ]);
+  expect(items.map((i) => (i.type === 'prompt' ? i.text : ''))).toEqual(['请继续', '做A', '提醒', '结果如下', '没有标签']);
+});
+
+test('file changes, usage and notices are system rows; a failed turn too; session_started and raw lines are hidden', () => {
+  const items = groupConversation([
+    ev(1, { kind: 'session_started', sessionId: 's' }),
+    ev(2, { kind: 'file_change', path: 'a.ts', op: 'edit' }),
+    ev(3, { kind: 'usage', inputTokens: 1, outputTokens: 2, cachedInputTokens: 0, costUsd: 0.01 }),
+    ev(4, { kind: 'notice', level: 'warning', message: 'w' }),
+    ev(5, { kind: 'raw_unparsed', line: '???' }),
+    ev(6, { kind: 'turn_completed', ok: true }),
+    ev(7, { kind: 'turn_completed', ok: false, error: 'bad' }),
+  ]);
+  expect(items.map((i) => i.type)).toEqual(['system', 'system', 'system', 'system']);
+});
+
+const page = (events: StoredEvent[], nextAfter: number | null): EventsPage => ({ events, nextAfter });
+const many = (from: number, to: number): StoredEvent[] => Array.from({ length: to - from + 1 }, (_, i) => text(from + i, `msg ${from + i}`));
+
+/** A fake API holding `total` events; pages forward by `after` like the service. */
+function fakeApi(total: number) {
+  const all = many(1, total);
+  const getEvents = vi.fn(async (_id: string, after = 0, limit = 100): Promise<EventsPage> => {
+    const rest = all.filter((e) => e.seq > after);
+    const events = rest.slice(0, limit);
+    return page(events, rest.length > limit ? events[events.length - 1]!.seq : null);
+  });
+  return { api: { getEvents }, all };
+}
+
+test('Conversation renders only the latest 500 of 3000 events and reveals earlier ones on demand', async () => {
+  const { api } = fakeApi(3000);
+  const { container } = render(<Conversation api={api} nodeId="n1" />);
+  await screen.findByText('msg 3000');
+  expect(container.querySelectorAll('.conv-text')).toHaveLength(500);
+  expect(screen.queryByText('msg 2500')).toBeNull();
+  expect(screen.getByText('msg 2501')).toBeTruthy();
+  const calls = api.getEvents.mock.calls.length;
+  expect(calls).toBeGreaterThanOrEqual(3); // pages of 1000 until nextAfter is null
+
+  fireEvent.click(screen.getByRole('button', { name: S.conversation.loadOlder }));
+  await waitFor(() => expect(container.querySelectorAll('.conv-text')).toHaveLength(1000));
+  expect(api.getEvents.mock.calls.length).toBeGreaterThan(calls);
+  expect(screen.getByText('msg 2001')).toBeTruthy();
+});
+
+test('scrolling to the top loads the earlier page too; no button when nothing is earlier', async () => {
+  const { api } = fakeApi(700);
+  const { container } = render(<Conversation api={api} nodeId="n1" />);
+  await screen.findByText('msg 700');
+  const list = container.querySelector('.conversation') as HTMLElement;
+  fireEvent.scroll(list, { target: { scrollTop: 0 } });
+  await waitFor(() => expect(container.querySelectorAll('.conv-text')).toHaveLength(700));
+  expect(screen.queryByRole('button', { name: S.conversation.loadOlder })).toBeNull();
+});
+
+test('a change message for the node appends the new events; other nodes are ignored', async () => {
+  const { api, all } = fakeApi(3);
+  const bus = createChangeBus();
+  render(<ChangeBusProvider bus={bus}><Conversation api={api} nodeId="n1" /></ChangeBusProvider>);
+  await screen.findByText('msg 3');
+  all.push(text(4, 'msg 4'));
+  const before = api.getEvents.mock.calls.length;
+  act(() => bus.emit({ type: 'change', taskId: 't', nodeId: 'other', kind: 'event' }));
+  expect(api.getEvents.mock.calls.length).toBe(before);
+  act(() => bus.emit({ type: 'change', taskId: 't', nodeId: 'n1', kind: 'event' }));
+  await screen.findByText('msg 4');
+  expect(api.getEvents.mock.calls.at(-1)?.[1]).toBe(3); // after the last seq it already has
+  expect(screen.getAllByText(/^msg \d$/)).toHaveLength(4);
+});
+
+test('tool rows are collapsed until opened; long output shows the start and an expand button', async () => {
+  const long = 'y'.repeat(OUTPUT_LIMIT + 10);
+  const api = { getEvents: async () => page([
+    ev(1, { kind: 'tool_call', id: 'c', name: 'Bash', input: { command: 'echo' } }),
+    ev(2, { kind: 'tool_result', toolCallId: 'c', isError: false, output: long }),
+  ], null) };
+  const { container } = render(<Conversation api={api} nodeId="n1" />);
+  const summary = await screen.findByText(S.conversation.tool('Bash'));
+  const details = summary.closest('details') as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  details.open = true;
+  const out = container.querySelector('.tool-output') as HTMLElement;
+  expect(out.textContent).toHaveLength(OUTPUT_LIMIT);
+  fireEvent.click(screen.getByRole('button', { name: S.conversation.expand }));
+  expect((container.querySelector('.tool-output') as HTMLElement).textContent).toHaveLength(OUTPUT_LIMIT + 10);
+});
+
+test('prompt rows show a labelled source badge and never the raw tag', async () => {
+  const api = { getEvents: async () => page([
+    ev(1, { kind: 'prompt', text: '[from: user] 你好' }),
+    ev(2, { kind: 'prompt', text: '[from: node abc] 结果' }),
+  ], null) };
+  render(<Conversation api={api} nodeId="n1" />);
+  await screen.findByText('你好');
+  expect(screen.getByText(S.source.user)).toBeTruthy();
+  expect(screen.getByText(S.source.node('abc'))).toBeTruthy();
+  expect(screen.queryByText(/\[from:/)).toBeNull();
+});
+
+test('load failure is shown', async () => {
+  const api = { getEvents: async (): Promise<EventsPage> => { throw new Error('nope'); } };
+  render(<Conversation api={api} nodeId="n1" />);
+  expect((await screen.findByRole('alert')).textContent).toContain('nope');
+});

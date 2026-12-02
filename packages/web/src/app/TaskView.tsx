@@ -5,6 +5,7 @@ import { concerns } from '../api/changeBus';
 import { useLoad } from '../api/useLoad';
 import { GraphPane } from '../graph/GraphPane';
 import { S } from '../strings';
+import { resolveSelection } from './selection';
 import { TopBar } from './TopBar';
 
 export const MIN_GRAPH_WIDTH = 320;
@@ -30,11 +31,16 @@ function saveWidth(w: number): void {
 /**
  * Layout A: the graph on the left, a draggable splitter, the panel on the right. The graph is the task graph; the
  * panel area is filled by `panel` (it gets the snapshot and the selected node id) and shows a placeholder until then.
- * The selected node and the collapsed nodes live here, per task, in memory.
+ * The selected node, the collapsed nodes and the pinned node live here, per task, in memory. A selection that is no
+ * longer on the graph (superseded by a rerun, collapsed away, removed) is followed to the newest version of the same
+ * node, or cleared; the panel always gets that resolved id.
  */
+/** The pinned second conversation, kept here per task so it survives selection changes. */
+export interface PinState { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
+
 export function TaskView(props: {
   api: Pick<Api, 'getTask'>; taskId: string; onBack: () => void;
-  panel?: (snapshot: TaskSnapshot, selectedId: string | null) => ReactNode;
+  panel?: (snapshot: TaskSnapshot, selectedId: string | null, pin: PinState) => ReactNode;
 }) {
   const { api, taskId } = props;
   const snap = useLoad<TaskSnapshot>(() => api.getTask(taskId), (m) => concerns(m, taskId), [api, taskId]);
@@ -43,8 +49,16 @@ export function TaskView(props: {
   const area = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<{ taskId: string; id: string | null }>({ taskId, id: null });
   const [collapsedState, setCollapsedState] = useState<{ taskId: string; ids: ReadonlySet<string> }>({ taskId, ids: new Set() });
-  const selectedId = selection.taskId === taskId ? selection.id : null;
+  const [pinState, setPinState] = useState<{ taskId: string; id: string | null }>({ taskId, id: null });
+  const pinnedId = pinState.taskId === taskId ? pinState.id : null;
+  const pin = useMemo<PinState>(() => ({
+    pinnedId, onPin: (id) => setPinState({ taskId, id }), onUnpin: () => setPinState({ taskId, id: null }),
+  }), [pinnedId, taskId]);
+  const rememberedId = selection.taskId === taskId ? selection.id : null;
   const collapsed = useMemo(() => (collapsedState.taskId === taskId ? collapsedState.ids : new Set<string>()), [collapsedState, taskId]);
+  const selectedId = useMemo(
+    () => (snap.data === null ? rememberedId : resolveSelection(snap.data.nodes, collapsed, rememberedId)),
+    [snap.data, collapsed, rememberedId]);
   const onSelect = useCallback((id: string): void => setSelection({ taskId, id }), [taskId]);
   const onToggleCollapse = useCallback((id: string): void => setCollapsedState((prev) => {
     const ids = new Set(prev.taskId === taskId ? prev.ids : []);
@@ -113,7 +127,7 @@ export function TaskView(props: {
             onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onKeyDown={onKeyDown} />
         )}
         <aside className="panel-area" style={maximized ? { flex: 1 } : { width: panelWidth, minWidth: MIN_PANEL_WIDTH }}>
-          {props.panel ? props.panel(task, selectedId) : <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>}
+          {props.panel ? props.panel(task, selectedId, pin) : <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>}
         </aside>
       </div>
     </div>
