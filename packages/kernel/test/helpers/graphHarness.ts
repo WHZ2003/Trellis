@@ -2,10 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { TurnOutcome } from '../../src/core/types.js';
 import type { TurnExecutor, TurnInput } from '../../src/graph/nodeRunner.js';
+import type { StartTools, ToolHandlers, Toolset } from '../../src/mcp/toolServer.js';
 
 export type ScriptResult = Partial<TurnOutcome> & { writes?: Record<string, string> };
 
-/** Scripted TurnExecutor: writes files into the node's cwd, records every call, never touches the database. */
+const CANCELED: TurnOutcome = { ok: false, exitCode: null, timedOut: false, canceled: true };
+
+/**
+ * Scripted TurnExecutor: writes files into the node's cwd, records every call, never touches the database.
+ * Like the real executor it honours `input.signal`: an abort before the script settles resolves `canceled`.
+ */
 export function scriptedExecutor(
   script: (input: TurnInput) => Promise<ScriptResult>,
 ): TurnExecutor & { calls: TurnInput[] } {
@@ -14,7 +20,18 @@ export function scriptedExecutor(
     calls,
     async run(input: TurnInput): Promise<TurnOutcome> {
       calls.push(input);
-      const { writes, ...result } = await script(input);
+      if (input.signal.aborted) return { ...CANCELED };
+      let onAbort = (): void => {};
+      const aborted = new Promise<null>((resolve) => { onAbort = () => resolve(null); });
+      input.signal.addEventListener('abort', onAbort, { once: true });
+      let scripted: ScriptResult | null;
+      try {
+        scripted = await Promise.race([script(input), aborted]);
+      } finally {
+        input.signal.removeEventListener('abort', onAbort);
+      }
+      if (scripted === null) return { ...CANCELED };
+      const { writes, ...result } = scripted;
       for (const [rel, content] of Object.entries(writes ?? {})) {
         const file = path.join(input.node.cwd, rel);
         fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -25,5 +42,36 @@ export function scriptedExecutor(
         exitCode: 0, timedOut: false, canceled: false, ...result,
       };
     },
+  };
+}
+
+/**
+ * In-memory ToolHost: no server, endpoints are fake `memory://<nodeId>` addresses. Scripts reach the
+ * orchestrator's handlers through `handlers()` to simulate the model calling tools.
+ */
+export function memoryToolHost(): {
+  start: StartTools; handlers(): ToolHandlers; registered(): Map<string, Toolset>; closed(): boolean;
+} {
+  let current: ToolHandlers | undefined;
+  const endpoints = new Map<string, Toolset>();
+  let isClosed = false;
+  return {
+    start: async (h) => {
+      current = h;
+      return {
+        register(nodeId, toolset) {
+          endpoints.set(nodeId, toolset);
+          return { name: 'trellis', url: `memory://${nodeId}` };
+        },
+        unregister(nodeId) { endpoints.delete(nodeId); },
+        async close() { isClosed = true; },
+      };
+    },
+    handlers() {
+      if (!current) throw new Error('memoryToolHost: the orchestrator has not started the tool host');
+      return current;
+    },
+    registered: () => endpoints,
+    closed: () => isClosed,
   };
 }
