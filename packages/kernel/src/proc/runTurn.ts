@@ -70,8 +70,8 @@ export function runTurn(
       }
     };
 
-    const handleLine = (raw: string) => {
-      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    // The line splitter already strips one trailing CR.
+    const handleLine = (line: string) => {
       if (line.trim() === '') return;
       let events: AgentEvent[];
       try {
