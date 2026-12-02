@@ -272,6 +272,21 @@ describe('internal commits and merges skip the user\'s hooks and signing (F5)', 
     expect(g(r.dir, 'log', '-1', '--format=%s')).toBe('trellis: resolved');
   });
 
+  test('an internal mergeBranch ignores merge.verifySignatures (R2)', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt v');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/v-v1', base: r.head! });
+    fs.writeFileSync(path.join(wt, 'v.txt'), 'v');
+    await commitAll(wt, 'trellis(v): V'); // unsigned
+    fs.writeFileSync(path.join(r.dir, 'other.txt'), 'o');
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'user work');
+    g(r.dir, 'config', 'merge.verifySignatures', 'true');
+    const m = await mergeBranch(r.dir, 'trellis/t1/v-v1', 'trellis: merge v', INTERNAL);
+    expect(m.ok).toBe(true);
+    expect(g(r.dir, 'log', '-1', '--format=%s')).toBe('trellis: merge v');
+  });
+
   test('a merge that is not internal (the final merge into the target) still runs the user\'s hooks', async () => {
     const r = await makeTempRepo();
     const wt = tempWorktreePath(r.dir, 'wt f');
@@ -323,6 +338,26 @@ describe('kernel commits leave new build artefacts out (F2)', () => {
     put(wt, { 'node_modules/dep/index.js': 'x', 'src/__pycache__/m.pyc': 'x' });
     expect(await commitAll(wt, 'nothing')).toEqual({ commit: null, skipped: ['node_modules/', 'src/__pycache__/'] });
     expect(await headCommit(wt)).toBe(r.head);
+  });
+
+  test('a large node_modules is neither staged nor hashed into the object store (R5)', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt big');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/big-v1', base: r.head! });
+    const objects = (): number => {
+      const v = Object.fromEntries(g(wt, 'count-objects', '-v').split('\n').map((l) => l.split(': ') as [string, string]));
+      return Number(v['count']) + Number(v['in-pack']);
+    };
+    const before = objects();
+    const files: Record<string, string> = { 'src/a.ts': 'a\n', 'src/b.ts': 'b\n' };
+    for (let i = 0; i < 2000; i++) files[`node_modules/dep${i % 50}/f${i}.js`] = `module.exports = ${i};\n`;
+    put(wt, files);
+    const c = await commitAll(wt, 'trellis(big): B');
+    expect(c.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(committed(wt)).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(c.skipped).toEqual(['node_modules/']);
+    // 2 blobs, 1 tree for src, 1 root tree, 1 commit: far below the 2000 files of node_modules.
+    expect(objects() - before).toBeLessThanOrEqual(2 + 3);
   });
 
   test('a tracked file under an artefact directory is still committed when modified', async () => {

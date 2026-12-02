@@ -152,22 +152,26 @@ async function stagedChanges(dir: string, against?: string): Promise<Map<string,
   return changes;
 }
 
-/** `git reset` of exact paths (no pathspec magic) in batches that keep every command line short. */
-async function unstage(dir: string, paths: string[]): Promise<void> {
+/** Runs `run` over `paths` in batches that keep every command line short. */
+async function inBatches(paths: string[], run: (batch: string[]) => Promise<unknown>): Promise<void> {
   for (let i = 0; i < paths.length;) {
     const batch: string[] = [];
     for (let chars = 0; i < paths.length && (batch.length === 0 || chars + paths[i]!.length <= MAX_PATH_ARGS_CHARS); i++) {
       batch.push(paths[i]!);
       chars += paths[i]!.length + 3;
     }
-    await gitOk(dir, ['--literal-pathspecs', 'reset', '-q', '--', ...batch], 'unstage build artefacts');
+    await run(batch);
   }
 }
 
+/** `git reset` of exact paths (no pathspec magic). */
+const unstage = (dir: string, paths: string[]): Promise<void> =>
+  inBatches(paths, (batch) => gitOk(dir, ['--literal-pathspecs', 'reset', '-q', '--', ...batch], 'unstage build artefacts'));
+
 /**
- * `git add -A`, then unstages the NEWLY added build artefacts (see ARTEFACT_DIRS; `.pyc`/`.pyo` files), which stay
- * untracked in the worktree; changes to tracked files are always kept. With `alsoNewTo` (MERGE_HEAD) an artefact
- * must be new to that commit too, so files a merged branch brings stay. Returns the artefact roots left out.
+ * For concluding a merge: `git add -A`, then unstages the NEWLY added build artefacts (see ARTEFACT_DIRS;
+ * `.pyc`/`.pyo` files), which stay untracked in the worktree; changes to tracked files are always kept. An
+ * artefact must be new to `alsoNewTo` (MERGE_HEAD) too, so files a merged branch brings stay. Returns the roots.
  */
 async function stageAllButArtefacts(dir: string, what: string, alsoNewTo?: string): Promise<string[]> {
   await gitOk(dir, ['add', '-A'], what);
@@ -197,12 +201,39 @@ async function hasStagedChanges(dir: string): Promise<boolean> {
   return r.code === 1;
 }
 
+/** The untracked, not ignored paths of `dir`: whole directories come back with a trailing `/`, nothing is read. */
+async function untrackedPaths(dir: string, ...pathspec: string[]): Promise<string[]> {
+  const out = await gitRaw(dir, ['ls-files', '-o', '--exclude-standard', '-z', ...pathspec], 'list untracked files');
+  return out.split(' ').filter((f) => f.length > 0);
+}
+
+/**
+ * Stages the changes to tracked files (`git add -u`) and every untracked path except build artefacts, which are
+ * never handed to git (so a huge `node_modules` is not even hashed). Returns the artefact roots left out.
+ */
+async function stageNewButArtefacts(dir: string, what: string): Promise<string[]> {
+  await gitOk(dir, ['add', '-u'], what);
+  const roots = new Set<string>();
+  const add: string[] = [];
+  const consider = (p: string): void => {
+    const root = artefactRoot(p);
+    if (root === null) add.push(p);
+    else roots.add(root);
+  };
+  for (const p of await untrackedPaths(dir, '--directory', '--no-empty-directory')) {
+    if (!p.endsWith('/') || artefactRoot(p) !== null) consider(p);
+    else for (const file of await untrackedPaths(dir, '--', p)) consider(file); // may hold artefacts deeper down
+  }
+  await inBatches(add, (batch) => gitOk(dir, ['--literal-pathspecs', 'add', '--', ...batch], what));
+  return [...roots].sort();
+}
+
 /**
  * Commits everything in `dir`, an internal Trellis worktree (no hooks, no signing), except new build artefacts,
  * which stay untracked there. `commit` is null when nothing was left to commit; `skipped` lists the artefact roots.
  */
 export async function commitAll(dir: string, message: string): Promise<{ commit: string | null; skipped: string[] }> {
-  const skipped = await stageAllButArtefacts(dir, 'stage changes');
+  const skipped = await stageNewButArtefacts(dir, 'stage changes');
   if (!(await hasStagedChanges(dir))) return { commit: null, skipped };
   await gitOk(dir, [...(await identityArgs(dir)), ...NO_SIGNING, 'commit', '--no-verify', '-m', message], 'commit changes');
   return { commit: await headCommit(dir), skipped };
@@ -226,7 +257,7 @@ export async function mergeBranch(dir: string, branch: string, message: string,
 
   const merged = await git(dir, [
     ...(await identityArgs(dir)), ...(opts.internal ? NO_SIGNING : []),
-    'merge', ...(opts.internal ? ['--no-verify'] : []), '--no-ff', '-m', message, branch,
+    'merge', ...(opts.internal ? ['--no-verify', '--no-verify-signatures'] : []), '--no-ff', '-m', message, branch,
   ]);
   if (merged.code === 0) return { ok: true, commit: await headCommit(dir) };
 
