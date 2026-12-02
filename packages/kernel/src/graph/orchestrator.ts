@@ -258,7 +258,14 @@ class GraphRun implements StepInHost {
     this.reopenQueue.push(...this.state.reopens);
     this.state.reopens.clear();
     if (outcome.sessionId) setNodeSession(this.db, this.masterId, outcome.sessionId);
-    if (this.state.finish) return { kind: 'finish', ...this.state.finish };
+    if (this.state.finish) {
+      if (!this.steps.masterMail) return { kind: 'finish', ...this.state.finish };
+      // R11: the user's word for the master came before its turn ended: it hears that first; the finish is set
+      // aside, and a later task_finish (with nothing waiting) ends the task.
+      this.state.finish = null;
+      this.steps.finishSetAside();
+      return null;
+    }
     if (!outcome.ok) {
       const why = outcome.error ?? (outcome.timedOut ? 'turn timed out' : outcome.canceled ? 'turn canceled' : 'turn failed');
       return { kind: 'fail', error: `master turn failed: ${why}` };

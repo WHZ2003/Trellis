@@ -296,6 +296,41 @@ test('R9: plan_submit replies at once; the review outlives the master turn; the 
   expect(countMetrics(db, r.taskId)).toMatchObject({ kernel_nudge: 0, auto_approval: 0 });
 }, T);
 
+test.each([
+  ['refused before', false, 'Not approved.', 'Continue with the nodes you have, or revise the addition.'],
+  ['approved after', true, 'Approved.', 'You had already called task_finish, so the nodes were not added. Call node_add again if you still need them.'],
+] as const)('R11: a decision on the master\'s request %s its task_finish call is delivered before the task finishes', async (_when, approve, word, after) => {
+  const finishes: ToolReply[] = [];
+  const mail: string[] = [];
+  let wakes = 0;
+  webUser((x) => (x.approvalKind === 'node_add' ? { approved: approve } : approveAll(x)));
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt) && wakes++ === 0) {
+      await tools.nodeAdd(i.node.id, { nodes: [spec('beta')] });
+      const request = await openRequest(i.node.taskId, 'approval', (x) => x.approvalKind === 'node_add');
+      if (!approve) await until(() => getHumanRequest(db, request.id)!.status === 'answered');
+      finishes.push(await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'alpha is enough' }));
+      if (approve) await until(() => getHumanRequest(db, request.id)!.status === 'answered');
+      await sleep(100); // the loop has handled the decision: it waits in the master's inbox
+    } else if (i.prompt.startsWith(tag('kernel', 'You called task_finish'))) {
+      mail.push(i.prompt);
+      finishes.push(await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'alpha is enough, really' }));
+    }
+    return {};
+  }, writeOwnFile, { limits: { autoMaxFanout: 1 } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(finishes.map((f) => f.ok)).toEqual([true, true]);
+  expect(mail).toEqual([[
+    tag('kernel', 'You called task_finish, but the user sent the message below before you finished. Read it, act on it, and call task_finish again if it still applies.'),
+    tag('kernel', ['The user decided on the nodes you asked to add:', tag('user', word), '', after].join('\n')),
+  ].join('\n\n')]);
+  expect(statuses(r.taskId)).toEqual([['master', 'done'], ['alpha', 'done']]); // beta was never added
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true, summary: 'alpha is enough, really' });
+}, T);
+
 test('R10f: turns that carry the user\'s decisions do not count against maxMasterRounds', async () => {
   webUser(approveAll);
   const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile, { limits: { maxMasterRounds: 2 } });

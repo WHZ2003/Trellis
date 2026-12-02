@@ -7,7 +7,7 @@ import { refuse, type ControlAction, type ControlReply, type RerunEdits } from '
 import type { HumanEvent, HumanFlow } from './humanFlow.js';
 import type { NodeRunResult } from './nodeRunner.js';
 import { doneCommandsErrors } from './plan.js';
-import { chatAnswer, chatMessage, renderChatNote, tag } from './prompts.js';
+import { chatAnswer, chatMessage, FINISH_WITHDRAWN, renderChatNote, tag } from './prompts.js';
 import { buildChildReport, type ChildReport } from './summary.js';
 import { rerunChild, supersededIds, type HandlerContext } from './toolHandlers.js';
 import type { TaskWorkspace } from './workspace.js';
@@ -59,6 +59,8 @@ const joined = (...parts: (string | undefined)[]): string => parts.filter((p) =>
 export class StepIn {
   /** For the master's next turn: the user's messages and the user's decisions on its requests. */
   private readonly inbox: { text: string; user: boolean }[] = [];
+  /** R11: the master's task_finish was set aside for this mail; the mail says so. */
+  private finishWithdrawn = false;
   /** The user's exchanges with children since the master's last wake-up. */
   private readonly chat: string[] = [];
   /** Answers for children whose run was in flight when they came: delivered when the run settles. */
@@ -73,10 +75,16 @@ export class StepIn {
   /** The master's next turn, when the user has something for it: the prompt, and whether the user wrote any of it. */
   get masterMail(): { prompt: string; fromUser: boolean } | null {
     if (this.inbox.length === 0) return null;
-    return { prompt: joined(...this.inbox.map((m) => m.text)), fromUser: this.inbox.some((m) => m.user) };
+    const note = this.finishWithdrawn ? tag('kernel', FINISH_WITHDRAWN) : undefined;
+    return { prompt: joined(note, ...this.inbox.map((m) => m.text)), fromUser: this.inbox.some((m) => m.user) };
   }
   /** The master's turn with its mail has started. */
-  mailSent(): void { this.inbox.length = 0; }
+  mailSent(): void {
+    this.inbox.length = 0;
+    this.finishWithdrawn = false;
+  }
+  /** R11: the master's task_finish was set aside because this mail came first; the mail starts with a note saying so. */
+  finishSetAside(): void { this.finishWithdrawn = true; }
 
   /** The note on the user's exchanges with children for the master's next wake-up, if there were any. */
   get chatNote(): string | undefined { return this.chat.length > 0 ? renderChatNote(this.chat) : undefined; }
@@ -156,19 +164,20 @@ export class StepIn {
 
   /**
    * A control for a child whose run is in flight waits until the loop has handled the run's result: until then the
-   * stored status is the runner's, not the loop's (R10). Every control but resume stops the run first. A message
-   * joins the one already waiting.
+   * stored status is the runner's, not the loop's (R10). Every control but resume stops the run first. The order is
+   * kept: a message joins the waiting message only when that is the last control waiting (R11), and a pause right
+   * after a pause is a double click.
    */
   private park(node: NodeRecord, q: Queued): void {
     const list = this.waiting.get(node.id) ?? [];
     const kind = q.action.kind;
-    const message = kind === 'message' ? list.find((w) => w.action.kind === 'message') : undefined;
-    if (message) {
-      message.texts.push(...q.texts);
-      message.replies.push(...q.replies);
+    const last = list.at(-1);
+    if (kind === 'message' && last?.action.kind === 'message') {
+      last.texts.push(...q.texts);
+      last.replies.push(...q.replies);
       return;
     }
-    if (kind === 'pause' && list.some((w) => w.action.kind === 'pause')) {
+    if (kind === 'pause' && last?.action.kind === 'pause') {
       for (const reply of q.replies) reply(refuse(`node ${label(node)} is being paused already`));
       return;
     }
@@ -307,10 +316,11 @@ export class StepIn {
   /**
    * A child between runs (paused, waiting for an answer, or reopened from failed or done) continues its session in
    * its own worktree with `prompt`, after any answer held for it. Without a session, it starts afresh with its brief.
-   * False when nothing was started: the task is finishing, or the child already has a run (R10: never two).
+   * False when nothing was started: the child already has a run (R10: never two). (Controls are refused while the
+   * master finishes; an answer that comes then still continues its child, since that finish may be set aside, R11.)
    */
   private continueChild(node: NodeRecord, prompt?: string): boolean {
-    if (this.run.finishing || this.run.inFlight(node.id)) return false;
+    if (this.run.inFlight(node.id)) return false;
     const text = joined(this.held.get(node.id), prompt);
     this.held.delete(node.id);
     const running = node.status === 'running' ? node : transitionNode(this.run.db, node.id, 'running');
@@ -318,7 +328,7 @@ export class StepIn {
   }
 
   private notContinued(node: NodeRecord): ControlReply {
-    return refuse(this.run.finishing ? 'the task is finishing' : `internal error: node ${label(node)} already has a run in flight`);
+    return refuse(`internal error: node ${label(node)} already has a run in flight`);
   }
 
   /** Ends a child out of its run (paused, waiting, failed, or waiting for its merge) as `canceled`, with its requests. */

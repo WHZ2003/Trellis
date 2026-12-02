@@ -96,6 +96,10 @@ export function renderDecision(intro: string, decision: string, after?: string):
   return tag('kernel', [intro, tag('user', decision), ...(after ? ['', after] : [])].join('\n'));
 }
 
+/** R11: the master called task_finish while the user's word for it was waiting; it hears that word first. */
+export const FINISH_WITHDRAWN =
+  'You called task_finish, but the user sent the message below before you finished. Read it, act on it, and call task_finish again if it still applies.';
+
 /** What the user and the parent's children said to each other, for the parent's next wake-up (§7.5). */
 export function renderChatNote(lines: string[]): string {
   return ['The user talked to your child nodes directly since your last wake-up:', ...lines].join('\n\n');

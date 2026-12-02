@@ -764,3 +764,79 @@ test('R10g: a paused child holds neither a parallel slot nor the barrier', async
   expect(nudgesWhilePaused).toBe(0); // a paused child is the user's business: the master is not told to finish
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
 }, T);
+
+// ---- Ruling R11 ----
+
+const FINISH_WITHDRAWN = 'You called task_finish, but the user sent the message below before you finished. Read it, act on it, and call task_finish again if it still applies.';
+const isFinishWithdrawn = (p: string): boolean => p.startsWith(tag('kernel', 'You called task_finish'));
+
+test('R11: a message that reaches the master during the turn in which it calls task_finish is delivered before the task finishes', async () => {
+  const finishes: { ok: boolean; text: string }[] = [];
+  let reply: ControlReply | undefined;
+  const kinds: string[] = [];
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) {
+      kinds.push('plan');
+      await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    } else if (isWake(i.prompt)) {
+      kinds.push('wake');
+      reply = await control.message(i.node.id, 'Add a changelog entry.'); // the master is busy: it waits
+      finishes.push(await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'first try' }));
+    } else if (isFinishWithdrawn(i.prompt)) {
+      kinds.push('mail');
+      finishes.push(await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'after the changelog' }));
+    } else kinds.push('other');
+    return {};
+  }, writeOwnFile);
+
+  const r = await runGraphTask(h.input);
+
+  expect(reply).toEqual({ ok: true, text: 'The master gets your message when its current turn ends.' });
+  expect(kinds).toEqual(['plan', 'wake', 'mail']);
+  expect(h.masterCalls()[2]!.prompt).toBe(`${tag('kernel', FINISH_WITHDRAWN)}\n\n${tag('user', 'Add a changelog entry.')}`);
+  expect(h.masterCalls().filter((c) => c.prompt.includes('Add a changelog entry.'))).toHaveLength(1);
+  expect(finishes.map((f) => f.ok)).toEqual([true, true]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true, summary: 'after the changelog' });
+}, T);
+
+test('R11: messages queued behind a run keep their order: [message A, pause, message B]', async () => {
+  const trail = statusTrail();
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i) =>
+    (i.prompt === tag('user', 'B.') ? writeOwnFile(i) : untilAborted(i.signal)));
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha').id;
+  const replies = await Promise.all([h.control().message(alpha, 'A.'), h.control().pause(alpha), h.control().message(alpha, 'B.')]);
+  const r = await run;
+
+  // A continues the node, the pause stops that turn, then B continues the paused node (a message continues a paused child).
+  expect(replies).toEqual([
+    { ok: true, text: 'Node alpha continues with your message.' },
+    { ok: true, text: 'Node alpha is paused.' },
+    { ok: true, text: 'Node alpha continues with your message.' },
+  ]);
+  expect(h.childCalls('alpha').map((c) => c.prompt).slice(1)).toEqual([tag('user', 'A.'), tag('user', 'B.')]);
+  // brief, stopped for A; A, stopped by the pause; B, to the end
+  expect(trail.get('alpha')).toEqual(['queued', 'running', 'paused', 'running', 'paused', 'running', 'verifying', 'done']);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('R11: messages queued behind a run keep their order: [message A, revert, message B]', async () => {
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }, 'failed'), async (i) => untilAborted(i.signal));
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha').id;
+  const replies = await Promise.all([h.control().message(alpha, 'A.'), h.control().revert(alpha), h.control().message(alpha, 'B.')]);
+  const r = await run;
+
+  expect(replies).toEqual([
+    { ok: true, text: 'Node alpha continues with your message.' },
+    { ok: true, text: 'Node alpha is reverted: its worktree and branch are removed.' },
+    { ok: false, text: 'node alpha was canceled; use rerun' },
+  ]);
+  expect(h.childCalls('alpha').map((c) => c.prompt).slice(1)).toEqual([tag('user', 'A.')]);
+  expect(getNode(db, alpha)).toMatchObject({ status: 'canceled', error: 'reverted by the user' });
+  expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
+}, T);

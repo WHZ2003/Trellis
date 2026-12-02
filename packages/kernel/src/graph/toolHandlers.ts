@@ -207,7 +207,9 @@ function settleReview(ctx: HandlerContext, flow: HumanFlow, nodeId: string, subm
   if (review.decision === 'revise') {
     return { text: renderDecision('The user reviewed your plan and asked you to revise it:', review.feedback, `Revise the plan. ${again}`) };
   }
-  if (planClosed(ctx)) return null; // the master finished meanwhile
+  // The master called task_finish meanwhile: it still hears the decision (R11), but nothing is created.
+  if (ctx.state.finish) return { text: renderDecision('The user reviewed your plan:', 'Approved.', `You had already called task_finish, so the plan was not used. ${again}`) };
+  if (planClosed(ctx)) return null;
   const check = checkPlan(ctx, nodeId, review.plan, 'plan_submit');
   if (!check.ok) {
     openReview(ctx, flow, nodeId, submitted, review.plan, check.errors);
@@ -280,7 +282,10 @@ function settleNodeAdd(ctx: HandlerContext, nodeId: string, plan: PlanSpec, o: O
   const next = 'Continue with the nodes you have, or revise the addition.';
   if (!('value' in o)) return lapsed('approval of your new nodes', next, 'error' in o ? o.error : undefined);
   if (!o.value) return { text: renderDecision(intro, 'Not approved.', next) };
-  if (ctx.state.finish) return null;
+  if (ctx.state.finish) {
+    // The master called task_finish meanwhile: it still hears the decision (R11), but nothing is added.
+    return { text: renderDecision(intro, 'Approved.', 'You had already called task_finish, so the nodes were not added. Call node_add again if you still need them.') };
+  }
   const check = checkPlan(ctx, nodeId, plan, 'node_add');
   if (!check.ok) return { text: renderDecision(intro, 'Approved.', check.reply.text) };
   addNodes(ctx, nodeId, plan, check.nodes, false);
@@ -409,7 +414,10 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
       const intro = `The user decided on your request to rerun ${a.key}:`;
       if (!('value' in o)) return lapsed(`approval of the rerun of ${a.key}`, 'Ask again if you still need it.', 'error' in o ? o.error : undefined);
       if (!o.value) return { text: renderDecision(intro, 'Not approved.', `Node ${a.key} stays as it is.`) };
-      return state.finish ? null : { text: renderDecision(intro, 'Approved.', apply(false).text) };
+      // After the master called task_finish it still hears the decision (R11), but nothing is rerun.
+      return { text: renderDecision(intro, 'Approved.', state.finish
+        ? `You had already called task_finish, so ${a.key} was not rerun. Call node_rerun again if you still need it.`
+        : apply(false).text) };
     });
     return APPROVAL_NEEDED;
   }
