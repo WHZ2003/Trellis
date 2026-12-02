@@ -1,0 +1,46 @@
+/* Colour tokens: light by default, dark when the system asks for it. No external fonts or resources. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --border: #dfe3e8;
+  --text: #1f2933;
+  --text-muted: #667085;
+  --accent: #3b6fd4;
+  --accent-contrast: #ffffff;
+  --ok: #1a7f4b;
+  --warn: #9a6700;
+  --warn-bg: #fff6df;
+  --danger: #c4392d;
+  --danger-bg: #fdecea;
+  --banner-bg: #fff2c6;
+  --banner-text: #5c4400;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.08);
+  --radius: 8px;
+  --vendor-claude: #d97757;
+  --vendor-codex: #10a37f;
+  --font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c;
+    --surface: #1c2027;
+    --surface-2: #242932;
+    --border: #323946;
+    --text: #e6e9ee;
+    --text-muted: #9aa4b2;
+    --accent: #6c97ec;
+    --accent-contrast: #0e1116;
+    --ok: #4cc38a;
+    --warn: #e3b341;
+    --warn-bg: #3a3012;
+    --danger: #f0776b;
+    --danger-bg: #3d1f1c;
+    --banner-bg: #4a3b0d;
+    --banner-text: #ffe9a8;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  }
+}

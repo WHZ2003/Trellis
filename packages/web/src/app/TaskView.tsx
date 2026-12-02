@@ -1,0 +1,108 @@
+import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import type { TaskSnapshot } from '@trellis/api';
+import type { Api } from '../api/client';
+import { concerns } from '../api/changeBus';
+import { useLoad } from '../api/useLoad';
+import { S } from '../strings';
+import { TopBar } from './TopBar';
+
+export const MIN_GRAPH_WIDTH = 320;
+export const MIN_PANEL_WIDTH = 300;
+export const DEFAULT_PANEL_WIDTH = 420;
+const STORAGE_KEY = 'trellis.panelWidth';
+const KEY_STEP = 24;
+
+/** The panel width kept inside both minimums for a workspace `total` px wide (the minimum panel wins when it cannot fit). */
+export const clampPanelWidth = (w: number, total: number): number =>
+  Math.max(MIN_PANEL_WIDTH, Math.min(w, total - MIN_GRAPH_WIDTH));
+
+function loadWidth(): number {
+  try {
+    const n = Number(window.localStorage.getItem(STORAGE_KEY));
+    return Number.isFinite(n) && n >= MIN_PANEL_WIDTH ? n : DEFAULT_PANEL_WIDTH;
+  } catch { return DEFAULT_PANEL_WIDTH; }
+}
+function saveWidth(w: number): void {
+  try { window.localStorage.setItem(STORAGE_KEY, String(Math.round(w))); } catch { /* storage may be blocked */ }
+}
+
+/**
+ * Layout A: the graph on the left, a draggable splitter, the panel on the right. The graph and panel areas are filled
+ * by `graph` and `panel` (they get the task snapshot); until then they show placeholders.
+ */
+export function TaskView(props: {
+  api: Pick<Api, 'getTask'>; taskId: string; onBack: () => void;
+  graph?: (snapshot: TaskSnapshot) => ReactNode; panel?: (snapshot: TaskSnapshot) => ReactNode;
+}) {
+  const { api, taskId } = props;
+  const snap = useLoad<TaskSnapshot>(() => api.getTask(taskId), (m) => concerns(m, taskId), [api, taskId]);
+  const [panelWidth, setPanelWidth] = useState(loadWidth);
+  const [maximized, setMaximized] = useState(false);
+  const area = useRef<HTMLDivElement>(null);
+
+  const setWidth = useCallback((w: number, persist: boolean): void => {
+    const total = area.current?.clientWidth ?? 0;
+    const next = total > 0 ? clampPanelWidth(w, total) : Math.max(MIN_PANEL_WIDTH, w);
+    setPanelWidth(next);
+    if (persist) saveWidth(next);
+  }, []);
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>): void => {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>): void => {
+    if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) return;
+    const rect = area.current?.getBoundingClientRect();
+    if (rect) setWidth(rect.right - e.clientX, false);
+  };
+  const onPointerUp = (e: PointerEvent<HTMLDivElement>): void => {
+    if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) return;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    saveWidth(panelWidth);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setWidth(panelWidth + KEY_STEP, true); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setWidth(panelWidth - KEY_STEP, true); }
+  };
+
+  const task = snap.data;
+  if (task === null) {
+    return (
+      <>
+        <TopBar title={S.appName} onBack={props.onBack} />
+        {snap.error !== null
+          ? <div className="notice notice-error" role="alert">{S.loadFailed}：{snap.error}</div>
+          : <p className="muted">{S.loading}</p>}
+      </>
+    );
+  }
+
+  return (
+    <div className="task-view">
+      <TopBar title={task.task.title} onBack={props.onBack}>
+        <span className={`badge badge-${task.task.status}`}>{S.status[task.task.status]}</span>
+        <span className="muted">{S.taskList.progress(task.task.doneNodes, task.task.totalNodes)}</span>
+        <span className="muted">{S.taskList.cost(task.task.costUsd)}</span>
+        <button type="button" className="btn btn-quiet" aria-pressed={maximized} onClick={() => setMaximized((m) => !m)}>
+          {maximized ? S.taskView.restore : S.taskView.maximize}
+        </button>
+      </TopBar>
+      <div className="workspace" ref={area}>
+        {!maximized && (
+          <section className="graph-area" style={{ minWidth: MIN_GRAPH_WIDTH }}>
+            {props.graph ? props.graph(task) : <p className="muted placeholder">{S.taskView.graphPlaceholder}</p>}
+          </section>
+        )}
+        {!maximized && (
+          <div role="separator" aria-orientation="vertical" aria-label={S.taskView.splitter} aria-valuenow={Math.round(panelWidth)}
+            aria-valuemin={MIN_PANEL_WIDTH} tabIndex={0} className="splitter"
+            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onKeyDown={onKeyDown} />
+        )}
+        <aside className="panel-area" style={maximized ? { flex: 1 } : { width: panelWidth, minWidth: MIN_PANEL_WIDTH }}>
+          {props.panel ? props.panel(task) : <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>}
+        </aside>
+      </div>
+    </div>
+  );
+}

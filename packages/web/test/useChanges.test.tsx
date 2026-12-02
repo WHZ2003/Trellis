@@ -1,0 +1,79 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { ChangeMessage } from '@trellis/api';
+import { useChanges } from '../src/api/useChanges';
+
+class FakeSocket {
+  static all: FakeSocket[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  closed = false;
+  constructor(public url: string) { FakeSocket.all.push(this); }
+  close(): void { this.closed = true; this.onclose?.(); }
+  open(): void { this.onopen?.(); }
+  send(m: ChangeMessage): void { this.onmessage?.({ data: JSON.stringify(m) }); }
+  drop(): void { this.onclose?.(); }
+}
+
+beforeEach(() => { FakeSocket.all = []; vi.useFakeTimers(); vi.stubGlobal('WebSocket', FakeSocket); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+const last = (): FakeSocket => FakeSocket.all[FakeSocket.all.length - 1] as FakeSocket;
+
+test('useChanges reconnects with backoff and requests a full refresh when serverId changes', () => {
+  const seen: ChangeMessage[] = [];
+  const { result, unmount } = renderHook(() => useChanges((m) => seen.push(m)));
+  expect(FakeSocket.all).toHaveLength(1);
+  expect(last().url).toMatch(/^ws:\/\/.+\/ws$/);
+  expect(result.current.connected).toBe(false);
+
+  act(() => { last().open(); last().send({ type: 'hello', serverId: 'A' }); });
+  expect(result.current.connected).toBe(true);
+  act(() => { last().send({ type: 'change', taskId: 't1', kind: 'node' }); last().send({ type: 'ping' }); });
+  expect(seen).toEqual([{ type: 'change', taskId: 't1', kind: 'node' }]);
+
+  // Drops: wait 1 s, then 2 s, then 4 s (the failed attempts never open).
+  act(() => { last().drop(); });
+  expect(result.current.connected).toBe(false);
+  act(() => { vi.advanceTimersByTime(999); });
+  expect(FakeSocket.all).toHaveLength(1);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(FakeSocket.all).toHaveLength(2);
+  act(() => { last().drop(); vi.advanceTimersByTime(1999); });
+  expect(FakeSocket.all).toHaveLength(2);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(FakeSocket.all).toHaveLength(3);
+  act(() => { last().drop(); vi.advanceTimersByTime(3999); });
+  expect(FakeSocket.all).toHaveLength(3);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(FakeSocket.all).toHaveLength(4);
+
+  // Same server: no refresh. The backoff resets after a successful hello.
+  act(() => { last().open(); last().send({ type: 'hello', serverId: 'A' }); });
+  expect(seen).toHaveLength(1);
+  act(() => { last().drop(); vi.advanceTimersByTime(1000); });
+  expect(FakeSocket.all).toHaveLength(5);
+
+  // A different server: one full refresh.
+  act(() => { last().open(); last().send({ type: 'hello', serverId: 'B' }); });
+  expect(seen).toHaveLength(2);
+  expect(seen[1]).toEqual({ type: 'change', taskId: '*', kind: 'task' });
+
+  unmount();
+  expect(last().closed).toBe(true);
+  act(() => { vi.advanceTimersByTime(60_000); });
+  expect(FakeSocket.all).toHaveLength(5);
+});
+
+test('useChanges backoff caps at 30 s', () => {
+  renderHook(() => useChanges(() => {}));
+  const waits = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
+  waits.forEach((w, i) => {
+    act(() => { last().drop(); vi.advanceTimersByTime(w - 1); });
+    expect(FakeSocket.all).toHaveLength(i + 1);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(FakeSocket.all).toHaveLength(i + 2);
+  });
+});

@@ -4,8 +4,8 @@
   "workspaces": ["packages/*"],
   "engines": { "node": ">=22" },
   "scripts": {
-    "build": "npm run build -w @trellis/kernel",
-    "test": "npm test -w @trellis/kernel",
-    "typecheck": "npm run typecheck -w @trellis/kernel"
+    "build": "npm run build -w @trellis/web && npm run build -w @trellis/kernel",
+    "test": "npm test -w @trellis/web && npm test -w @trellis/kernel",
+    "typecheck": "npm run typecheck -w @trellis/web && npm run typecheck -w @trellis/kernel"
   }
 }

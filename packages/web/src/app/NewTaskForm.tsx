@@ -1,0 +1,131 @@
+import { useState, type FormEvent } from 'react';
+import type { NewTaskRequest, Vendor } from '@trellis/api';
+import type { Api } from '../api/client';
+import { S } from '../strings';
+
+const VENDORS: readonly Vendor[] = ['claude', 'codex'];
+
+/** Full autonomy has no sandbox on Windows; the page says so before the task starts. */
+function onWindows(): boolean {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return /win/i.test(nav.userAgentData?.platform ?? nav.platform ?? '');
+}
+
+const isInt = (raw: string, min: number, max: number): boolean => {
+  const n = Number(raw);
+  return raw.trim() !== '' && Number.isInteger(n) && n >= min && n <= max;
+};
+
+/** The same rules as the command line's graph mode; returns the request, or the first problem found. */
+function build(f: {
+  title: string; text: string; master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
+  autonomy: 'edits' | 'full'; maxParallel: string; gateFixMax: string;
+}): { request: NewTaskRequest } | { error: string } {
+  if (f.text.trim() === '') return { error: S.newTask.errTextRequired };
+  if (f.vendors.length === 0) return { error: S.newTask.errVendorsRequired };
+  if (!f.vendors.includes(f.master)) return { error: S.newTask.errMasterNotInVendors };
+  if (!isInt(f.maxParallel, 1, 8)) return { error: S.newTask.errMaxParallel };
+  if (!isInt(f.gateFixMax, 0, 5)) return { error: S.newTask.errGateFixMax };
+  const models: Partial<Record<Vendor, string>> = {};
+  for (const v of f.vendors) {
+    const m = (f.models[v] ?? '').trim();
+    if (m !== '') models[v] = m;
+  }
+  const request: NewTaskRequest = {
+    text: f.text, masterVendor: f.master, vendors: f.vendors, autonomy: f.autonomy,
+    maxParallel: Number(f.maxParallel), gateFixMax: Number(f.gateFixMax),
+  };
+  if (f.title.trim() !== '') request.title = f.title.trim();
+  if (Object.keys(models).length > 0) request.models = models;
+  return { request };
+}
+
+export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (taskId: string) => void; onCancel?: () => void }) {
+  const [title, setTitle] = useState('');
+  const [text, setText] = useState('');
+  const [master, setMaster] = useState<Vendor>('claude');
+  const [vendors, setVendors] = useState<Vendor[]>([...VENDORS]);
+  const [models, setModels] = useState<Partial<Record<Vendor, string>>>({});
+  const [autonomy, setAutonomy] = useState<'edits' | 'full'>('edits');
+  const [maxParallel, setMaxParallel] = useState('2');
+  const [gateFixMax, setGateFixMax] = useState('2');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const toggle = (v: Vendor): void => {
+    setVendors((cur) => VENDORS.filter((x) => (x === v ? !cur.includes(x) : cur.includes(x))));
+  };
+
+  const submit = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const built = build({ title, text, master, vendors, models, autonomy, maxParallel, gateFixMax });
+    if ('error' in built) { setError(built.error); return; }
+    setError(null);
+    setBusy(true);
+    try {
+      const { taskId } = await props.api.createTask(built.request);
+      props.onCreated(taskId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="card form" onSubmit={(e) => { void submit(e); }} noValidate>
+      <label className="field">
+        <span>{S.newTask.title}</span>
+        <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={S.newTask.titleHint} />
+      </label>
+      <label className="field">
+        <span>{S.newTask.text}</span>
+        <textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={S.newTask.textHint} />
+      </label>
+      <label className="field">
+        <span>{S.newTask.master}</span>
+        <select value={master} onChange={(e) => setMaster(e.target.value as Vendor)}>
+          {VENDORS.map((v) => <option key={v} value={v}>{S.vendor[v]}</option>)}
+        </select>
+      </label>
+      <fieldset className="field">
+        <legend>{S.newTask.vendors}</legend>
+        {VENDORS.map((v) => (
+          <label key={v} className="check">
+            <input type="checkbox" checked={vendors.includes(v)} onChange={() => toggle(v)} />
+            {S.vendor[v]}
+          </label>
+        ))}
+      </fieldset>
+      {VENDORS.map((v) => (
+        <label key={v} className="field">
+          <span>{`${S.vendor[v]} ${S.newTask.model}`}</span>
+          <input type="text" value={models[v] ?? ''} disabled={!vendors.includes(v)}
+            onChange={(e) => setModels((cur) => ({ ...cur, [v]: e.target.value }))} />
+        </label>
+      ))}
+      <label className="field">
+        <span>{S.newTask.autonomy}</span>
+        <select value={autonomy} onChange={(e) => setAutonomy(e.target.value as 'edits' | 'full')}>
+          <option value="edits">{S.newTask.autonomyEdits}</option>
+          <option value="full">{S.newTask.autonomyFull}</option>
+        </select>
+      </label>
+      {autonomy === 'full' && onWindows() && <p className="notice notice-warn">{S.newTask.fullWindowsWarning}</p>}
+      <div className="field-row">
+        <label className="field">
+          <span>{S.newTask.maxParallel}</span>
+          <input type="number" min={1} max={8} value={maxParallel} onChange={(e) => setMaxParallel(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>{S.newTask.gateFixMax}</span>
+          <input type="number" min={0} max={5} value={gateFixMax} onChange={(e) => setGateFixMax(e.target.value)} />
+        </label>
+      </div>
+      {error !== null && <p className="notice notice-error" role="alert">{error}</p>}
+      <div className="form-actions">
+        {props.onCancel && <button type="button" className="btn" onClick={props.onCancel}>{S.newTask.cancel}</button>}
+        <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? S.newTask.submitting : S.newTask.submit}</button>
+      </div>
+    </form>
+  );
+}

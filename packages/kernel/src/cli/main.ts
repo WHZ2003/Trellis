@@ -49,6 +49,19 @@ async function cmdRun(argv: string[]): Promise<number> {
   }
 }
 
+async function cmdServe(argv: string[]): Promise<number> {
+  const { runServe } = await import('./serve.js');
+  const ac = new AbortController();
+  const onSignal = (): void => ac.abort();
+  const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const s of signals) process.on(s, onSignal);
+  try {
+    return await runServe({ argv, cwd: process.cwd(), signal: ac.signal });
+  } finally {
+    for (const s of signals) process.off(s, onSignal);
+  }
+}
+
 const firstLine = (t: string): string => (t.trim().split(String.fromCharCode(10))[0] ?? '').trim();
 
 function versionLine(file: string, args: string[]): Promise<string | undefined> {
@@ -82,6 +95,7 @@ async function main(): Promise<number> {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     if (cmd === 'run') return await cmdRun(rest);
+    if (cmd === 'serve') return await cmdServe(rest);
     if (cmd === 'doctor') return await cmdDoctor();
     throw new UsageError(cmd === undefined ? 'missing command' : `unknown command: ${cmd}`);
   } catch (e) {

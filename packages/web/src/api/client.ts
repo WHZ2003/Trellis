@@ -1,0 +1,65 @@
+import type {
+  ControlReply, DiffView, EventsPage, GraphMetricsJson, HumanResponse, NewTaskRequest, RerunEdits, TaskSnapshot, TaskSummary,
+} from '@trellis/api';
+
+/** A non-2xx reply; `message` is the service's `error` text when it sent one. */
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/** A step-in action answered with 202: the node acts on it when its current step ends. */
+export interface QueuedReply { ok: true; queued: true; text: string }
+export type NodeActionBody =
+  | { action: 'pause' | 'resume' | 'revert' }
+  | { action: 'message'; text: string }
+  | { action: 'rerun'; edits: RerunEdits };
+
+export type Api = ReturnType<typeof createApi>;
+
+/**
+ * One method per route. The page authenticates by the session cookie the start link set, so no call carries a
+ * token; same-origin fetches send the cookie by themselves.
+ */
+export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {
+  async function call<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<T> {
+    const init: RequestInit = { method, credentials: 'same-origin' };
+    if (body !== undefined) {
+      init.headers = { 'Content-Type': 'application/json' };
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetchImpl(path, init);
+    if (!res.ok) {
+      let message = res.statusText || `HTTP ${res.status}`;
+      try {
+        const parsed: unknown = await res.json();
+        const err = typeof parsed === 'object' && parsed !== null ? (parsed as { error?: unknown }).error : undefined;
+        if (typeof err === 'string' && err !== '') message = err;
+      } catch { /* not JSON: keep the status text */ }
+      throw new ApiError(res.status, message);
+    }
+    return (await res.json()) as T;
+  }
+  const seg = encodeURIComponent;
+  return {
+    listTasks: () => call<TaskSummary[]>('/api/tasks'),
+    getTask: (taskId: string) => call<TaskSnapshot>(`/api/tasks/${seg(taskId)}`),
+    getEvents: (nodeId: string, after?: number, limit?: number) => {
+      const q = new URLSearchParams();
+      if (after !== undefined) q.set('after', String(after));
+      if (limit !== undefined) q.set('limit', String(limit));
+      const qs = q.toString();
+      return call<EventsPage>(`/api/nodes/${seg(nodeId)}/events${qs === '' ? '' : `?${qs}`}`);
+    },
+    getDiff: (nodeId: string) => call<DiffView>(`/api/nodes/${seg(nodeId)}/diff`),
+    getMetrics: (taskId: string) => call<GraphMetricsJson>(`/api/tasks/${seg(taskId)}/metrics`),
+    createTask: (req: NewTaskRequest) => call<{ taskId: string }>('/api/tasks', 'POST', req),
+    cancelTask: (taskId: string) => call<{ ok: boolean }>(`/api/tasks/${seg(taskId)}/cancel`, 'POST'),
+    respond: (requestId: string, response: HumanResponse) =>
+      call<{ ok: boolean; queued?: boolean; text?: string }>(`/api/requests/${seg(requestId)}`, 'POST', response),
+    nodeAction: (nodeId: string, body: NodeActionBody) =>
+      call<ControlReply | QueuedReply>(`/api/nodes/${seg(nodeId)}/actions`, 'POST', body),
+  };
+}
