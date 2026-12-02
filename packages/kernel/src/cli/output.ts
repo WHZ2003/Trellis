@@ -42,6 +42,11 @@ export function exitCodeFor(status: 'done' | 'failed' | 'canceled'): number {
   return status === 'done' ? 0 : status === 'failed' ? 1 : 130;
 }
 
+/** Graph mode: like exitCodeFor, but a done task that was not merged into the target (branches kept) exits 3. */
+export function graphExitCode(r: { status: 'done' | 'failed' | 'canceled'; mergedToTarget: boolean }): number {
+  return r.status === 'done' && !r.mergedToTarget ? 3 : exitCodeFor(r.status);
+}
+
 export function autonomyWarning(a: Autonomy, platform: NodeJS.Platform): string | undefined {
   if (a === 'full' && platform === 'win32') {
     return 'warning: --autonomy full on native Windows has no OS-level sandbox; use WSL2 for unattended full-autonomy runs.';

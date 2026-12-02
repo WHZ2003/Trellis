@@ -22,7 +22,14 @@ export const USAGE = `Usage:
                   [--master claude|codex] [--vendors claude,codex] [--claude-model M] [--codex-model M]
                   [--max-parallel 1-8] [--gate-fix-max 0-5] [--task-timeout-min N] [--timeout-min N (per turn)]
                   [--autonomy edits|full] [--data-dir D] [--out <file>]
-  trellis doctor`;
+  trellis doctor
+
+Exit codes (trellis run):
+  0 done (merged)
+  1 failed
+  2 usage error
+  3 done but not merged into the target (branches kept); graph mode only
+  130 canceled`;
 
 /** setTimeout's maximum delay is 2^31-1 ms. */
 const MAX_TIMEOUT_MIN = 35791;

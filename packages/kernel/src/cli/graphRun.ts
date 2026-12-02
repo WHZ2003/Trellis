@@ -8,11 +8,11 @@ import { startToolServer } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import { getNode } from '../store/repo.js';
 import type { GraphArgs, RunArgs } from './args.js';
-import { exitCodeFor, summarize, writeMetrics } from './output.js';
+import { graphExitCode, summarize, writeMetrics } from './output.js';
 
 /**
  * `trellis run --mode graph`: runs the task headless with the real CLIs, prints `[<node key>] <event>` and
- * `[trellis] <notice>` lines on stderr, writes the metrics JSON and returns the exit code.
+ * `[trellis] <notice>` lines on stderr, writes the metrics JSON and returns the exit code (3: done, not merged).
  */
 export async function runGraph(input: {
   db: Db; args: RunArgs; graph: GraphArgs; dataDir: string; title: string; text: string; signal: AbortSignal;
@@ -42,5 +42,5 @@ export async function runGraph(input: {
   say(`[trellis] task ${result.status}${result.error ? `: ${result.error}` : ''}`);
   if (result.keptWorktrees) say(`[trellis] worktrees kept in ${taskWorktreeRoot(dataDir, result.taskId)}`);
   writeMetrics(metrics, args.out);
-  return exitCodeFor(result.status);
+  return graphExitCode(result);
 }
