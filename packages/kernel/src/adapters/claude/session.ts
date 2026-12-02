@@ -57,8 +57,9 @@ export async function openClaudeSession(o: SessionOpen): Promise<AgentSession> {
 function createClaudeSession(o: SessionOpen): AgentSession {
   let sessionId: string | undefined;
   let capabilities = new Set<string>();
-  /** User messages sent but not yet echoed back (taken into a turn) by the CLI. */
-  const unechoed = new Set<string>();
+  /** User messages sent but not yet echoed back (taken into a turn) by the CLI, by uuid: the text of an interjection,
+   *  undefined for the prompt that started the turn. */
+  const unechoed = new Map<string, string | undefined>();
   let interrupts = 0;
 
   const emit = (e: AgentEvent) => {
@@ -68,9 +69,9 @@ function createClaudeSession(o: SessionOpen): AgentSession {
     life.emit(e); // also keeps the turn's latest assistant text
   };
 
-  const send = (text: string): boolean => {
+  const send = (text: string, interjection: boolean): boolean => {
     const uuid = randomUUID();
-    unechoed.add(uuid);
+    unechoed.set(uuid, interjection ? text : undefined);
     const ok = life.proc.writeLine(JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: [{ type: 'text', text }] } }));
     if (!ok) unechoed.delete(uuid);
     return ok;
@@ -115,7 +116,7 @@ function createClaudeSession(o: SessionOpen): AgentSession {
       sessionId: () => sessionId,
       newTurn: () => ({}),
       // If the write fails the process is gone or going; its exit resolves this turn as failed.
-      start: (_t, prompt) => { send(prompt); },
+      start: (_t, prompt) => { send(prompt, false); },
       // Interrupt through the protocol only when the CLI acknowledges interrupts (D5); otherwise the tree is killed.
       interrupt: (t) => {
         if (!capabilities.has(INTERRUPT_CAPABILITY)) return false;
@@ -125,6 +126,9 @@ function createClaudeSession(o: SessionOpen): AgentSession {
           type: 'control_request', request_id: id, request: { subtype: 'interrupt', cancel_queued: true },
         }));
       },
+      // A turn ends with messages unechoed only when it was stopped or failed: the interjections among them never reached
+      // the model (cancel_queued dropped them, or the process is gone), so they are reported back, in the order sent.
+      undelivered: () => [...unechoed.values()].filter((text): text is string => text !== undefined),
       // After an interrupt with cancel_queued the CLI never echoes the messages it dropped.
       onFinish: () => { unechoed.clear(); },
     },
@@ -134,7 +138,7 @@ function createClaudeSession(o: SessionOpen): AgentSession {
     get sessionId() { return sessionId; },
     get alive() { return life.alive; },
     turn: (prompt, opts) => life.turn(prompt, opts),
-    interject: (text) => (life.interjectable() && send(text) ? 'sent' : 'no_turn'),
+    interject: (text) => (life.interjectable() && send(text, true) ? 'sent' : 'no_turn'),
     close: () => life.close(),
   };
 }

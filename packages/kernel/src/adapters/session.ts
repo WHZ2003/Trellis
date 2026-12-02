@@ -25,7 +25,8 @@ export interface AgentSession {
   readonly sessionId: string | undefined;
   readonly alive: boolean;
   /** Runs one turn and resolves only once it and every message interjected into it are answered. Never rejects.
-   *  An aborted signal interrupts through the protocol (D5) → outcome.canceled; the timeout → outcome.timedOut. */
+   *  An aborted signal interrupts through the protocol (D5) → outcome.canceled; the timeout → outcome.timedOut. A turn
+   *  stopped or failed before it took in every interjection reports those texts as outcome.undelivered. */
   turn(prompt: string, opts: { timeoutMs: number; signal: AbortSignal }): Promise<TurnOutcome>;
   /** While a turn() is in flight, sends the text into it and returns 'sent'; otherwise sends nothing and returns 'no_turn'. */
   interject(text: string): InterjectResult;

@@ -268,6 +268,34 @@ describe('openCodexSession', () => {
     expect(new Set(logged().map((l) => l.pid)).size).toBe(1);
   }, 20_000);
 
+  test('interjections an aborted turn never took in are reported in outcome.undelivered, in send order', async () => {
+    const { session, events, requests } = await open({ FAKE_ITEM_MS: '30000', FAKE_STEER_FAIL: '1' });
+    const ac = new AbortController();
+    const p = session.turn('first', opts(60_000, ac.signal));
+    await waitFor(() => events.some((e) => e.kind === 'tool_call'), 10_000);
+    expect(session.interject('second')).toBe('sent'); // the server refuses the steers: they stay pending
+    expect(session.interject('third')).toBe('sent');
+    await waitFor(() => requests('turn/steer').length === 2, 10_000);
+    ac.abort();
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, canceled: true, undelivered: ['second', 'third'] });
+    expect(requests('turn/start')).toHaveLength(1); // a stopped turn starts no follow-up turn with them
+  }, 20_000);
+
+  test('an interjection the turn took in is not reported as undelivered when the turn is then aborted', async () => {
+    const { session, events, requests } = await open({ FAKE_ITEM_MS: '30000' });
+    const ac = new AbortController();
+    const p = session.turn('first', opts(60_000, ac.signal));
+    await waitFor(() => events.some((e) => e.kind === 'tool_call'), 10_000);
+    expect(session.interject('second')).toBe('sent'); // steered: its userMessage item carries our clientUserMessageId
+    await waitFor(() => requests('turn/steer').length === 1, 10_000);
+    await new Promise((r) => setTimeout(r, 300)); // the server's userMessage item is back
+    ac.abort();
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, canceled: true });
+    expect(out).not.toHaveProperty('undelivered');
+  }, 20_000);
+
   test('a turn that does not end within the grace period after turn/interrupt is killed and alive becomes false', async () => {
     const { session, events, logged, requests } = await open({ FAKE_ITEM_MS: '60000', FAKE_IGNORE_INTERRUPT: '1' });
     const ac = new AbortController();

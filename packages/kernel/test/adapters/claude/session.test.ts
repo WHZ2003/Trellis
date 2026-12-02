@@ -152,6 +152,33 @@ describe('openClaudeSession', () => {
     expect(new Set(logged().map((l) => l.pid)).size).toBe(1);
   }, 20_000);
 
+  test('interjections an aborted turn never took in are reported in outcome.undelivered, in send order', async () => {
+    const { session, events } = await open({ FAKE_TEXT_MS: '1500' });
+    const ac = new AbortController();
+    const p = session.turn('first', opts(10_000, ac.signal));
+    await waitFor(() => events.some((e) => e.kind === 'assistant_text'), 10_000);
+    expect(session.interject('second')).toBe('sent'); // queued behind the streaming text: not taken in yet
+    expect(session.interject('third')).toBe('sent');
+    ac.abort(); // cancel_queued drops both
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, canceled: true, undelivered: ['second', 'third'] });
+    expect(await session.turn('again', opts())).not.toHaveProperty('undelivered');
+  }, 20_000);
+
+  test('an interjection the turn took in is not reported as undelivered when the turn is then aborted', async () => {
+    const { session, events, logged } = await open({ FAKE_TOOL_MS: '30000' });
+    const ac = new AbortController();
+    const p = session.turn('first', opts(60_000, ac.signal));
+    await waitFor(() => events.some((e) => e.kind === 'tool_call'), 10_000);
+    expect(session.interject('second')).toBe('sent'); // joins the turn during the tool call (echoed at once)
+    await waitFor(() => logged().length === 2, 10_000);
+    await new Promise((r) => setTimeout(r, 200)); // the echo is back
+    ac.abort();
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, canceled: true });
+    expect(out).not.toHaveProperty('undelivered');
+  }, 20_000);
+
   test('without interrupt_receipt_v1 an abort kills the process and alive becomes false', async () => {
     const { session, events, logged } = await open({ FAKE_CAPS: 'msg_lifecycle_v1', FAKE_TEXT_MS: '30000' });
     const ac = new AbortController();

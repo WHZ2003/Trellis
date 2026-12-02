@@ -237,11 +237,13 @@ function createCodexSession(o: SessionOpen) {
         for (const ac of t.approvals) ac.abort();
         return true;
       },
+      // Interjections are left pending at the end only when the turn was stopped or failed (otherwise they start a
+      // follow-up turn): they never reached the model and are reported back, in the order sent.
+      undelivered: () => pending.map((p) => p.text),
       onFinish: (t) => {
         for (const ac of t.approvals) ac.abort();
         t.approvals.clear();
-        // Interjections a stopped or failed turn never took in are dropped with it, as with Claude's cancel_queued.
-        pending = [];
+        pending = []; // reported as undelivered just before
       },
       onExit: (e) => client.failAll(exitText(e)),
     },

@@ -148,6 +148,7 @@ class GraphRun implements StepInHost {
   pauseRun(nodeId: string): void { this.runAcs.get(nodeId)?.abort(PAUSE); }
   dropMerge(nodeId: string): 'dropped' | 'merging' | 'none' { return this.merges?.withdraw(nodeId) ?? 'none'; }
   interject(nodeId: string, text: string): InterjectResult { return this.turns.executor.interject?.(nodeId, text) ?? 'no_turn'; }
+  takeUndelivered(nodeId: string): string[] { return this.turns.executor.takeUndelivered?.(nodeId) ?? []; }
   private get limits(): GraphLimits { return this.input.limits; }
   /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
   private get kernelAsks(): HumanContext { return { taskId: this.taskId, nodeId: null, signal: this.ac.signal }; }
@@ -204,7 +205,10 @@ class GraphRun implements StepInHost {
    */
   private async releaseAll(): Promise<void> {
     try {
-      for (const n of this.taskId ? listNodes(this.db, this.taskId) : []) void this.release(n.id);
+      for (const n of this.taskId ? listNodes(this.db, this.taskId) : []) {
+        void this.release(n.id);
+        this.takeUndelivered(n.id); // the executor may outlive the run (trellis serve): it keeps nothing of this one
+      }
     } catch (e) {
       this.notice(`Trellis could not list the task's nodes to close their sessions: ${errText(e)}`);
     }

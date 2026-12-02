@@ -28,6 +28,11 @@ export interface TurnExecutor {
   interject?(nodeId: string, text: string): InterjectResult;
   /** Closes the node's persistent session, if any; idempotent, never rejects. */
   release?(nodeId: string): Promise<void>;
+  /**
+   * The texts interjected into the node's turns that never reached it, because those turns were stopped or failed first
+   * (`TurnOutcome.undelivered`), in the order sent; returns them once (they are forgotten), [] when there are none.
+   */
+  takeUndelivered?(nodeId: string): string[];
 }
 
 /** Persists an event, records the session id and forwards it to onEvent; trouble here never affects the turn. */

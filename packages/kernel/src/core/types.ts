@@ -46,6 +46,11 @@ export interface AgentAdapter {
 export interface TurnOutcome {
   ok: boolean; sessionId?: string; finalText?: string; error?: string;
   exitCode: number | null; timedOut: boolean; canceled: boolean;
+  /**
+   * Persistent sessions only: texts interjected into this turn that it never took in, because it was stopped (abort,
+   * timeout) or failed first; in the order they were sent. Unset when every interjection was taken in.
+   */
+  undelivered?: string[];
 }
 export interface TaskRecord { id: string; title: string; description: string; repoPath: string; mode: RunMode;
   status: TaskStatus; error: string | null; createdAt: string; finishedAt: string | null;

@@ -32,11 +32,15 @@ class FakeSession implements AgentSession {
   interjectResult: InterjectResult = 'sent';
   /** Events emitted through onEvent during turn(). */
   emitDuring: AgentEvent[] = [];
+  /** Overrides the next turn's outcome (used once). */
+  next: Partial<TurnOutcome> | undefined;
   constructor(readonly o: SessionOpen, sessionId?: string) { this.sessionId = sessionId; }
   async turn(prompt: string): Promise<TurnOutcome> {
     this.prompts.push(prompt);
     for (const e of this.emitDuring) this.o.onEvent(e);
-    return { ...OK, ...(this.sessionId ? { sessionId: this.sessionId } : {}) };
+    const over = this.next ?? {};
+    this.next = undefined;
+    return { ...OK, ...(this.sessionId ? { sessionId: this.sessionId } : {}), ...over };
   }
   interject(text: string): InterjectResult {
     if (this.interjectResult === 'sent') this.interjected.push(text);
@@ -224,6 +228,22 @@ test("interject sends to the session and persists an interjected prompt; 'no_tur
   const before = kinds().length;
   expect(exec.interject(node.id, 'late')).toBe('no_turn');
   expect(kinds()).toHaveLength(before);
+  await exec.release(node.id);
+});
+
+test('takeUndelivered returns the interjections stopped turns never took in, once, in order', async () => {
+  const p = pool();
+  const exec = createSessionExecutor({ db, openSession: p.openSession });
+  expect(exec.takeUndelivered(node.id)).toEqual([]);
+  await exec.run(input({ prompt: 'one' }));
+  const s = p.opened[0]!;
+  s.next = { ok: false, canceled: true, undelivered: ['a', 'b'] };
+  expect(await exec.run(input({ prompt: 'two' }))).toMatchObject({ canceled: true });
+  s.next = { ok: false, error: 'boom', undelivered: ['c'] };
+  await exec.run(input({ prompt: 'three' }));
+  expect(exec.takeUndelivered('another-node')).toEqual([]);
+  expect(exec.takeUndelivered(node.id)).toEqual(['a', 'b', 'c']);
+  expect(exec.takeUndelivered(node.id)).toEqual([]);
   await exec.release(node.id);
 });
 

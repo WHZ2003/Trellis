@@ -8,7 +8,7 @@ import { refuse, type ControlAction, type ControlReply, type RerunEdits } from '
 import type { Delivery, HumanEvent, HumanFlow } from './humanFlow.js';
 import type { NodeRunResult } from './nodeRunner.js';
 import { doneCommandsErrors } from './plan.js';
-import { chatAnswer, chatMessage, FINISH_WITHDRAWN, renderChatNote, tag } from './prompts.js';
+import { chatAnswer, chatMessage, chatUndelivered, FINISH_WITHDRAWN, renderChatNote, tag } from './prompts.js';
 import { buildChildReport, type ChildReport } from './summary.js';
 import { rerunChild, supersededIds, type HandlerContext } from './toolHandlers.js';
 import type { TaskWorkspace } from './workspace.js';
@@ -38,6 +38,8 @@ export interface StepInHost {
   launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean;
   /** D3: sends `text` into the node's turn in flight; 'no_turn' (nothing sent) when its executor has no turn to take it. */
   interject(nodeId: string, text: string): InterjectResult;
+  /** D3: the texts interjected into the node's turns that never reached it (those turns stopped first); returned once. */
+  takeUndelivered(nodeId: string): string[];
   /** D2: closes the node's session, if it has one; resolves once it is closed (its worktree may go then). Never rejects. */
   release(nodeId: string): Promise<void>;
   notice(text: string): void;
@@ -72,6 +74,11 @@ export class StepIn {
   private readonly chat: string[] = [];
   /** Answers for children whose run was in flight when they came: delivered when the run settles. */
   private readonly held = new Map<string, string>();
+  /**
+   * D3: the user's messages that went into a child's turn but never reached it, because the turn was stopped first (the
+   * child was paused, or waits for an answer): they lead its next continuation.
+   */
+  private readonly unsent = new Map<string, string>();
   /** Messages for children that passed their checks and wait for their merge. */
   private readonly afterMerge = new Map<string, string[]>();
   /** Controls waiting for a child's run in flight to settle, in order. */
@@ -136,11 +143,19 @@ export class StepIn {
   }
 
   /**
-   * A child's run settled and the loop handled its result: a failed or canceled child's open requests are
-   * withdrawn; the controls that waited for the run are applied, in order, to the node as it is now; a child left
-   * waiting whose answer came meanwhile continues.
+   * A child's run settled and the loop handled its result. The user's messages that went into its turn but never
+   * reached it (D3) lead its next continuation when it is paused or waits for an answer; otherwise the user is told
+   * they were not delivered, and so is the master. A failed or canceled child's open requests are withdrawn; the
+   * controls that waited for the run are applied, in order, to the node as it is now; a child left waiting whose
+   * answer came meanwhile continues.
    */
   async settled(nodeId: string, result: NodeRunResult): Promise<void> {
+    const lost = this.run.takeUndelivered(nodeId);
+    if (lost.length > 0 && (result.status === 'paused' || result.status === 'waiting')) {
+      this.unsent.set(nodeId, joined(this.unsent.get(nodeId), ...lost));
+    } else if (lost.length > 0) {
+      this.notDelivered(getNode(this.run.db, nodeId)!, result.status, lost);
+    }
     if (result.status === 'failed' || result.status === 'canceled') {
       this.run.flow?.withdraw(nodeId);
       this.held.delete(nodeId);
@@ -374,7 +389,8 @@ export class StepIn {
    */
   private continueChild(node: NodeRecord, prompt?: string): boolean {
     if (this.run.inFlight(node.id)) return false;
-    const text = joined(this.held.get(node.id), prompt);
+    const text = joined(this.unsent.get(node.id), this.held.get(node.id), prompt);
+    this.unsent.delete(node.id);
     this.held.delete(node.id);
     const running = node.status === 'running' ? node : transitionNode(this.run.db, node.id, 'running');
     return this.run.launch(running, running.sessionId ? { prompt: text, resume: true } : { prompt: joined(running.brief, text), resume: false });
@@ -384,12 +400,25 @@ export class StepIn {
     return refuse(`internal error: node ${label(node)} already has a run in flight`);
   }
 
+  /**
+   * The user's messages (`tagged`) went into the child's turn but never reached it: its run stopped (`status`) first.
+   * The user is told, and the master hears it with the chat.
+   */
+  private notDelivered(node: NodeRecord, status: string, tagged: string[]): void {
+    const key = label(node);
+    this.run.notice(`Your message to node ${key} was not delivered because its run stopped (${status}).`);
+    this.chat.push(chatUndelivered(key, status, tagged));
+  }
+
   /** Ends a child out of its run (paused, waiting, failed, or waiting for its merge) as `canceled`, with its requests. */
   private stop(node: NodeRecord, error: string): NodeRecord {
     const { run } = this;
     run.flow?.withdraw(node.id);
     this.held.delete(node.id);
     this.afterMerge.delete(node.id);
+    const unsent = this.unsent.get(node.id);
+    this.unsent.delete(node.id);
+    if (unsent !== undefined) this.notDelivered(node, 'canceled', [unsent]);
     return inTransaction(run.db, (): NodeRecord => {
       if (node.status === 'failed') transitionNode(run.db, node.id, 'running'); // failed ends only through running
       return transitionNode(run.db, node.id, 'canceled', { error });

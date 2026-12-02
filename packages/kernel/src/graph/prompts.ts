@@ -108,6 +108,13 @@ export function renderChatNote(lines: string[]): string {
 /** A chat line: the user's message to child `key`. */
 export const chatMessage = (key: string, text: string): string => `To ${key}:\n${tag('user', text)}`;
 
+/**
+ * A chat line: the user's messages (already tagged) that went into child `key`'s turn but never reached it, because its
+ * run stopped (`status`) first.
+ */
+export const chatUndelivered = (key: string, status: string, tagged: string[]): string =>
+  `Not delivered to ${key}, because its run stopped (${status}) first:\n${tagged.join('\n\n')}`;
+
 /** A chat line: child `key`'s question and the user's answer. */
 export const chatAnswer = (key: string, question: string, answer: string): string =>
   `${key} asked the user:\n${tag({ node: key }, question)}\nThe user answered:\n${tag('user', answer)}`;

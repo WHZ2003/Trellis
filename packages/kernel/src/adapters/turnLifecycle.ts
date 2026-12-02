@@ -37,6 +37,11 @@ export interface LifecycleHooks<T extends TurnBase> {
   start(t: T, prompt: string): void;
   /** Starts a protocol interrupt of `t`; returns false when there is none (the process tree is then killed at once). */
   interrupt(t: T): boolean;
+  /**
+   * The texts interjected into `t` that it has not taken in, in send order (asked as `t` ends, before onFinish). They
+   * are reported as the outcome's `undelivered`.
+   */
+  undelivered?(t: T): string[];
   /** Clears the vendor's per-turn state as `t` ends, just before its turn() call resolves. */
   onFinish?(t: T): void;
   /** The process ended; runs before the turn in flight is finished with that exit. */
@@ -106,15 +111,21 @@ export class TurnLifecycle<T extends TurnBase> {
     return { ok: false, error, exitCode, timedOut: false, canceled: false, ...(sessionId !== undefined ? { sessionId } : {}) };
   }
 
-  /** Resolves `t`'s turn() call with `outcome`; does nothing unless `t` is the turn in flight (so it resolves once). */
+  /**
+   * Resolves `t`'s turn() call with `outcome`, plus the interjections `t` never took in (`undelivered`, only when there
+   * are any: a turn that ends normally has taken in every one); does nothing unless `t` is the turn in flight (so it
+   * resolves once).
+   */
   finish(t: T, outcome: TurnOutcome): void {
     if (this.cur !== t) return;
     this.cur = undefined;
     if (t.timer) clearTimeout(t.timer);
     if (t.graceTimer) clearTimeout(t.graceTimer);
     t.signal.removeEventListener('abort', t.onAbort);
+    let undelivered: string[] = [];
+    try { undelivered = this.hooks.undelivered?.(t) ?? []; } catch { /* the turn must still resolve */ }
     this.hooks.onFinish?.(t);
-    t.resolve(outcome);
+    t.resolve(undelivered.length > 0 ? { ...outcome, undelivered } : outcome);
   }
 
   /** Kills the process tree; the exit then resolves the turn in flight. */

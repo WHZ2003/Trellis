@@ -1009,6 +1009,85 @@ test('a message queued behind a pause is not interjected', async () => {
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
 }, T);
 
+/**
+ * A persistent-session executor whose turns end before they take an interjection in (as one that is paused or fails
+ * mid-tool-call): a message goes in ('sent') only while the script runs `turn(i, body)`, and every such text is handed
+ * back by takeUndelivered, as the session reports it once that turn has stopped or failed.
+ */
+function lostInterjections(h: ReturnType<typeof harness>) {
+  const inTurn = new Set<string>();
+  const lost = new Map<string, string[]>();
+  h.exec.interject = (nodeId, text) => {
+    if (!inTurn.has(nodeId)) return 'no_turn';
+    lost.set(nodeId, [...(lost.get(nodeId) ?? []), text]);
+    return 'sent';
+  };
+  h.exec.takeUndelivered = (nodeId) => {
+    const texts = lost.get(nodeId) ?? [];
+    lost.delete(nodeId);
+    return texts;
+  };
+  return {
+    lost,
+    async turn(i: TurnInput, body: () => Promise<ScriptResult>): Promise<ScriptResult> {
+      inTurn.add(i.node.id);
+      try { return await body(); } finally { inTurn.delete(i.node.id); }
+    },
+  };
+}
+
+test('interjected, then paused before taken in → delivered on continue', async () => {
+  const notices: string[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i) =>
+    (i.prompt.endsWith(tag('user', 'Continue.')) ? writeOwnFile(i) : lf.turn(i, () => untilAborted(i.signal))),
+  { onNotice: (t) => notices.push(t) });
+  const lf = lostInterjections(h);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha').id;
+  const sent = await h.control().message(alpha, 'Use blue.');
+  const paused = await h.control().pause(alpha); // the turn stops before it took the message in
+  const resumed = await h.control().resume(alpha);
+  const r = await run;
+
+  expect(sent).toEqual({ ok: true, text: 'Node alpha got your message during its current turn.' });
+  expect(paused).toEqual({ ok: true, text: 'Node alpha is paused.' });
+  expect(resumed).toEqual({ ok: true, text: 'Node alpha continues.' });
+  const calls = h.childCalls('alpha');
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ resume: true, prompt: `${tag('user', 'Use blue.')}\n\n${tag('user', 'Continue.')}` });
+  expect(notices.filter((n) => n.includes('not delivered'))).toEqual([]);
+  const wake = h.masterCalls().find((c) => isWake(c.prompt))!.prompt;
+  expect(wake.split('To alpha:').length - 1).toBe(1);
+  expect(wake).not.toContain('Not delivered');
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('interjected, then the child fails → notice says not delivered', async () => {
+  const notices: string[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }, 'failed'), async (i) => lf.turn(i, async () => {
+    await until(() => (lf.lost.get(i.node.id)?.length ?? 0) > 0);
+    return { ok: false, error: 'the CLI crashed', exitCode: 1 }; // before it took the message in
+  }), { onNotice: (t) => notices.push(t) });
+  const lf = lostInterjections(h);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('alpha').length === 1);
+  const alpha = h.node('alpha').id;
+  const sent = await h.control().message(alpha, 'Use blue.');
+  const r = await run;
+
+  expect(sent).toEqual({ ok: true, text: 'Node alpha got your message during its current turn.' });
+  expect(notices).toContain('Your message to node alpha was not delivered because its run stopped (failed).');
+  expect(h.childCalls('alpha')).toHaveLength(1);
+  expect(getNode(db, alpha)).toMatchObject({ status: 'failed', error: 'the CLI crashed' });
+  const wake = h.masterCalls().find((c) => isWake(c.prompt))!.prompt;
+  expect(wake).toContain('To alpha:\n[from: user]\nUse blue.');
+  expect(wake).toContain(`Not delivered to alpha, because its run stopped (failed) first:\n${tag('user', 'Use blue.')}`);
+  expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
+}, T);
+
 test('messages to the master are never interjected (R10)', async () => {
   let planned = (): void => {};
   const submitted = new Promise<void>((resolve) => { planned = resolve; });

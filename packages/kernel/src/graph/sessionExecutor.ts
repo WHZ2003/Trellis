@@ -31,6 +31,8 @@ export function createSessionExecutor(deps: {
   const pool = new Map<string, Entry>();
   /** Nodes whose persistent session could not start: one process per turn for the rest of the run. */
   const perTurn = new Set<string>();
+  /** Per node: interjections that stopped or failed turns never took in, in send order, until takeUndelivered. */
+  const undelivered = new Map<string, string[]>();
   const emit = (nodeId: string, e: AgentEvent): void => persistEvent(db, nodeId, e, deps.onEvent);
 
   // Opening and closing a node's session are serialized per node, so at most one live session per node exists at any
@@ -112,7 +114,9 @@ export function createSessionExecutor(deps: {
         }
         try {
           emit(node.id, { kind: 'prompt', text: input.prompt });
-          return await entry.session.turn(input.prompt, { timeoutMs: input.timeoutMs, signal: input.signal });
+          const outcome = await entry.session.turn(input.prompt, { timeoutMs: input.timeoutMs, signal: input.signal });
+          if (outcome.undelivered?.length) undelivered.set(node.id, [...(undelivered.get(node.id) ?? []), ...outcome.undelivered]);
+          return outcome;
         } finally {
           turnDone(node.id, entry);
         }
@@ -129,6 +133,12 @@ export function createSessionExecutor(deps: {
       if (sent !== 'sent') return 'no_turn';
       emit(nodeId, { kind: 'prompt', text, interjected: true });
       return 'sent';
+    },
+
+    takeUndelivered(nodeId: string): string[] {
+      const texts = undelivered.get(nodeId) ?? [];
+      undelivered.delete(nodeId);
+      return texts;
     },
 
     async release(nodeId: string): Promise<void> {
