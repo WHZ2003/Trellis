@@ -255,10 +255,12 @@ describe('toolServer', () => {
     const host = await start(recordingHandlers().handlers);
     const tools = (await (await connect(host.register('n1', 'planner'))).listTools()).tools;
     const d = (n: string): string => tools.find((t) => t.name === n)!.description ?? '';
-    expect(d('plan_submit')).toContain("If the reply says it was submitted for the user's review, end your turn; you will be woken with the decision. Otherwise the reply tells you");
-    expect(d('ask_human')).toContain('If the reply says your question was sent to the user, end your turn; you will be resumed with the answer. Otherwise the reply contains the answer.');
-    expect(SUBMITTED.text.toLowerCase()).toContain("submitted for the user's review");
-    expect(QUESTION_SENT.text.toLowerCase()).toContain('your question was sent to the user');
+    const SUB = "Submitted for the user's review";
+    const SENT = 'Your question was sent to the user';
+    expect(d('plan_submit')).toContain(`If the reply says "${SUB}", end your turn; you will be woken with the decision. Otherwise the reply tells you`);
+    expect(d('ask_human')).toContain(`If the reply says "${SENT}", end your turn; you will be resumed with the answer. Otherwise the reply contains the answer.`);
+    expect(SUBMITTED.text).toContain(SUB);
+    expect(QUESTION_SENT.text).toContain(SENT);
     for (const n of ['node_add', 'node_rerun']) {
       expect(d(n)).toContain("may need the user's approval; if so, end your turn — you will be woken with the decision");
     }
