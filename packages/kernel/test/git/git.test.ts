@@ -1,0 +1,195 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import {
+  GitError, abortMerge, addWorktree, branchName, changedFiles, commitAll, deleteBranch, finishMerge,
+  headCommit, inspectRepo, mergeBranch, removeWorktree,
+} from '../../src/git/git.js';
+import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
+
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+afterEach(() => cleanupTempRepos());
+
+describe('inspectRepo', () => {
+  test('reports branch and head of a clean repo', async () => {
+    const r = await makeTempRepo();
+    expect(await inspectRepo(r.dir)).toEqual({ branch: 'main', head: r.head });
+  });
+
+  test('refuses a non-repository', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'trellis 测试 plain '));
+    try {
+      await expect(inspectRepo(d)).rejects.toThrow('not a git repository');
+      await expect(inspectRepo(d)).rejects.toBeInstanceOf(GitError);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('refuses a repo with no commits', async () => {
+    const r = await makeTempRepo({ commit: false });
+    expect(r.head).toBeNull();
+    await expect(inspectRepo(r.dir)).rejects.toThrow('repository has no commits');
+  });
+
+  test('refuses a detached HEAD', async () => {
+    const r = await makeTempRepo();
+    g(r.dir, 'checkout', '--detach');
+    await expect(inspectRepo(r.dir)).rejects.toThrow('HEAD is detached');
+  });
+
+  test('refuses uncommitted changes to tracked files', async () => {
+    const r = await makeTempRepo();
+    fs.writeFileSync(path.join(r.dir, 'README.md'), 'changed\n');
+    await expect(inspectRepo(r.dir)).rejects.toThrow('working tree has uncommitted changes to tracked files');
+  });
+
+  test('untracked files do not make the repo dirty', async () => {
+    const r = await makeTempRepo();
+    fs.writeFileSync(path.join(r.dir, 'new.txt'), 'x');
+    expect(await inspectRepo(r.dir)).toEqual({ branch: 'main', head: r.head });
+  });
+});
+
+describe('worktrees, commits and merges', () => {
+  test('worktree on a new branch: commit, merge back, list changed files', async () => {
+    const r = await makeTempRepo();
+    const wtA = tempWorktreePath(r.dir, 'wt a');
+    await addWorktree(r.dir, wtA, { branch: 'trellis/t1/a-v1', base: r.head! });
+    fs.writeFileSync(path.join(wtA, 'a.txt'), 'A');
+    expect(await commitAll(wtA, 'trellis(a): A')).toMatch(/^[0-9a-f]{40}$/);
+    expect(await commitAll(wtA, 'again')).toBeNull();
+    const m = await mergeBranch(r.dir, 'trellis/t1/a-v1', 'trellis: merge a');
+    expect(m.ok).toBe(true);
+    if (m.ok) expect(m.commit).toBe(await headCommit(r.dir));
+    expect(g(r.dir, 'rev-list', '--parents', '-n1', 'HEAD').split(' ')).toHaveLength(3); // --no-ff
+    expect(await changedFiles(r.dir, r.head!)).toEqual(['a.txt']);
+  });
+
+  test('detached worktree at a commit', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt detached');
+    await addWorktree(r.dir, wt, { detachedAt: r.head! });
+    expect(await headCommit(wt)).toBe(r.head);
+    expect(g(wt, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+  });
+
+  test('changedFiles is sorted and honours an explicit head', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt s');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/s-v1', base: r.head! });
+    fs.writeFileSync(path.join(wt, 'z.txt'), 'z');
+    fs.writeFileSync(path.join(wt, 'b.txt'), 'b');
+    const c = (await commitAll(wt, 'zb'))!;
+    expect(await changedFiles(wt, r.head!, c)).toEqual(['b.txt', 'z.txt']);
+  });
+
+  test('mergeBranch with nothing new returns the current HEAD (R5)', async () => {
+    const r = await makeTempRepo();
+    g(r.dir, 'branch', 'trellis/t1/empty-v1');
+    const before = await headCommit(r.dir);
+    const m = await mergeBranch(r.dir, 'trellis/t1/empty-v1', 'trellis: merge empty');
+    expect(m).toEqual({ ok: true, commit: before });
+    expect(await headCommit(r.dir)).toBe(before);
+
+    // already merged branch
+    const wt = tempWorktreePath(r.dir, 'wt m');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/m-v1', base: before });
+    fs.writeFileSync(path.join(wt, 'm.txt'), 'm');
+    await commitAll(wt, 'm');
+    const first = await mergeBranch(r.dir, 'trellis/t1/m-v1', 'merge m');
+    expect(first.ok).toBe(true);
+    const head2 = await headCommit(r.dir);
+    expect(await mergeBranch(r.dir, 'trellis/t1/m-v1', 'merge m again')).toEqual({ ok: true, commit: head2 });
+    expect(await headCommit(r.dir)).toBe(head2);
+  });
+
+  async function conflictSetup() {
+    const r = await makeTempRepo();
+    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'base\n');
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'base same');
+    const base = await headCommit(r.dir);
+    const wt = tempWorktreePath(r.dir, 'wt c');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/c-v1', base });
+    fs.writeFileSync(path.join(wt, 'same.txt'), 'branch side\n');
+    await commitAll(wt, 'branch change');
+    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'main side\n');
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'main change');
+    return r;
+  }
+
+  test('a conflicting merge lists the files and abortMerge leaves a clean tree', async () => {
+    const r = await conflictSetup();
+    const m = await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c');
+    expect(m).toEqual({ ok: false, conflicts: ['same.txt'] });
+    await abortMerge(r.dir);
+    expect(g(r.dir, 'status', '--porcelain')).toBe('');
+  });
+
+  test('finishMerge refuses while conflict markers remain, then commits once resolved', async () => {
+    const r = await conflictSetup();
+    const m = await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c');
+    expect(m.ok).toBe(false);
+    expect(await finishMerge(r.dir, 'trellis: resolved')).toEqual({ ok: false, conflicts: ['same.txt'] });
+    fs.writeFileSync(path.join(r.dir, 'same.txt'), 'resolved\n');
+    const done = await finishMerge(r.dir, 'trellis: resolved');
+    expect(done.ok).toBe(true);
+    if (done.ok) expect(done.commit).toBe(await headCommit(r.dir));
+    expect(g(r.dir, 'status', '--porcelain')).toBe('');
+    expect(g(r.dir, 'log', '-1', '--format=%s')).toBe('trellis: resolved');
+  });
+
+  test('removeWorktree and deleteBranch clean up', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt r');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/r-v1', base: r.head! });
+    fs.writeFileSync(path.join(wt, 'dirty.txt'), 'uncommitted');
+    await removeWorktree(r.dir, wt);
+    expect(fs.existsSync(wt)).toBe(false);
+    await deleteBranch(r.dir, 'trellis/t1/r-v1');
+    expect(g(r.dir, 'branch', '--list', 'trellis/*')).toBe('');
+  });
+
+  test('git failures throw GitError with a readable message', async () => {
+    const r = await makeTempRepo();
+    await expect(deleteBranch(r.dir, 'no/such-branch')).rejects.toBeInstanceOf(GitError);
+  });
+});
+
+describe('identity fallback', () => {
+  let prevGlobal: string | undefined;
+  let prevNoSystem: string | undefined;
+  let emptyCfg: string;
+  beforeEach(() => {
+    prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+    prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+    emptyCfg = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'trellis 测试 cfg ')), 'gitconfig');
+    fs.writeFileSync(emptyCfg, '');
+    process.env.GIT_CONFIG_GLOBAL = emptyCfg;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+  });
+  afterEach(() => {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+    fs.rmSync(path.dirname(emptyCfg), { recursive: true, force: true });
+  });
+
+  test('commitAll falls back to the Trellis identity when none is configured', async () => {
+    const r = await makeTempRepo({ commit: false, identity: false });
+    fs.writeFileSync(path.join(r.dir, 'f.txt'), 'f');
+    expect(await commitAll(r.dir, 'no identity')).toMatch(/^[0-9a-f]{40}$/);
+    expect(g(r.dir, 'log', '-1', '--format=%an <%ae>')).toBe('Trellis <trellis@localhost>');
+  });
+});
+
+test('branchName', () => {
+  expect(branchName('0f3a9c2e-1111-2222-3333-444444444444', 'api', 2)).toBe('trellis/0f3a9c2e/api-v2');
+});

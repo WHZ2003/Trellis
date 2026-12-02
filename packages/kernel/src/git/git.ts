@@ -1,0 +1,160 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildChildEnv } from '../proc/childEnv.js';
+
+/** A failed git operation; `message` is a human-readable sentence. */
+export class GitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitError';
+  }
+}
+
+export type MergeResult = { ok: true; commit: string } | { ok: false; conflicts: string[] };
+
+interface GitResult { code: number; stdout: string; stderr: string }
+
+const MAX_BUFFER = 16 * 1024 * 1024;
+const CONFLICT_MARKER = /^(<{7}|={7}|>{7})( |$)/m;
+const FALLBACK_IDENTITY = ['-c', 'user.name=Trellis', '-c', 'user.email=trellis@localhost'];
+
+/** Run git without throwing on a non-zero exit; only a failure to launch git throws. */
+function git(cwd: string, args: string[]): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        env: buildChildEnv(process.env, { GIT_TERMINAL_PROMPT: '0' }, process.platform),
+        maxBuffer: MAX_BUFFER,
+        encoding: 'utf8',
+        windowsHide: true,
+      },
+      (err, stdout, stderr) => {
+        if (!err) return resolve({ code: 0, stdout, stderr });
+        const e = err as NodeJS.ErrnoException & { code?: number | string };
+        if (typeof e.code === 'number') return resolve({ code: e.code, stdout, stderr });
+        reject(new GitError(`could not run git: ${e.message}`));
+      },
+    );
+  });
+}
+
+/** Run git and require exit code 0; returns trimmed stdout. */
+async function gitOk(cwd: string, args: string[], what: string): Promise<string> {
+  const r = await git(cwd, args);
+  if (r.code !== 0) {
+    const detail = (r.stderr || r.stdout).trim();
+    throw new GitError(`git failed to ${what}${detail ? `: ${detail}` : ''}`);
+  }
+  return r.stdout.trim();
+}
+
+/** `-c` options supplying the Trellis identity only when git has no identity configured. */
+async function identityArgs(cwd: string): Promise<string[]> {
+  const email = await git(cwd, ['config', '--get', 'user.email']);
+  const name = await git(cwd, ['config', '--get', 'user.name']);
+  return email.stdout.trim() && name.stdout.trim() ? [] : FALLBACK_IDENTITY;
+}
+
+export async function inspectRepo(repo: string): Promise<{ branch: string; head: string }> {
+  const inside = await git(repo, ['rev-parse', '--git-dir']);
+  if (inside.code !== 0) throw new GitError(`${repo} is not a git repository`);
+  const head = await git(repo, ['rev-parse', '--verify', '-q', 'HEAD']);
+  if (head.code !== 0) throw new GitError('repository has no commits; make an initial commit first');
+  const branch = await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  if (branch.code !== 0 || !branch.stdout.trim()) {
+    throw new GitError('HEAD is detached; check out a branch first');
+  }
+  const status = await gitOk(repo, ['status', '--porcelain', '--untracked-files=no'], 'read the working tree status');
+  if (status.length > 0) {
+    throw new GitError('working tree has uncommitted changes to tracked files; commit or stash them first');
+  }
+  return { branch: branch.stdout.trim(), head: head.stdout.trim() };
+}
+
+export async function addWorktree(
+  repo: string,
+  dir: string,
+  at: { branch: string; base: string } | { detachedAt: string },
+): Promise<void> {
+  const args = 'detachedAt' in at
+    ? ['worktree', 'add', '--detach', dir, at.detachedAt]
+    : ['worktree', 'add', '-b', at.branch, dir, at.base];
+  await gitOk(repo, args, `create worktree at ${dir}`);
+}
+
+export async function headCommit(dir: string): Promise<string> {
+  return gitOk(dir, ['rev-parse', 'HEAD'], 'read HEAD');
+}
+
+export async function commitAll(dir: string, message: string): Promise<string | null> {
+  await gitOk(dir, ['add', '-A'], 'stage changes');
+  const staged = await gitOk(dir, ['status', '--porcelain'], 'read the working tree status');
+  if (staged.length === 0) return null;
+  await gitOk(dir, [...(await identityArgs(dir)), 'commit', '-m', message], 'commit changes');
+  return headCommit(dir);
+}
+
+async function unmergedFiles(dir: string): Promise<string[]> {
+  const out = await gitOk(dir, ['diff', '--name-only', '--diff-filter=U', '-z'], 'list conflicted files');
+  return out.split('\0').filter((f) => f.length > 0).sort();
+}
+
+export async function mergeBranch(dir: string, branch: string, message: string): Promise<MergeResult> {
+  // Nothing new for the target (already merged, or no commits of its own): report current HEAD.
+  const upToDate = await git(dir, ['merge-base', '--is-ancestor', branch, 'HEAD']);
+  if (upToDate.code === 0) return { ok: true, commit: await headCommit(dir) };
+
+  const merged = await git(dir, [...(await identityArgs(dir)), 'merge', '--no-ff', '-m', message, branch]);
+  if (merged.code === 0) return { ok: true, commit: await headCommit(dir) };
+
+  const conflicts = await unmergedFiles(dir);
+  if (conflicts.length === 0) {
+    const detail = (merged.stderr || merged.stdout).trim();
+    throw new GitError(`git failed to merge ${branch}${detail ? `: ${detail}` : ''}`);
+  }
+  return { ok: false, conflicts };
+}
+
+export async function finishMerge(dir: string, message: string): Promise<MergeResult> {
+  const stillConflicted: string[] = [];
+  for (const file of await unmergedFiles(dir)) {
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(dir, file), 'utf8');
+    } catch {
+      continue; // deleted (modify/delete conflict): nothing to scan
+    }
+    if (CONFLICT_MARKER.test(text)) stillConflicted.push(file);
+  }
+  if (stillConflicted.length > 0) return { ok: false, conflicts: stillConflicted };
+
+  await gitOk(dir, ['add', '-A'], 'stage the resolved merge');
+  await gitOk(dir, [...(await identityArgs(dir)), 'commit', '-m', message], 'commit the merge');
+  return { ok: true, commit: await headCommit(dir) };
+}
+
+export async function abortMerge(dir: string): Promise<void> {
+  await gitOk(dir, ['merge', '--abort'], 'abort the merge');
+}
+
+export async function changedFiles(dir: string, base: string, head = 'HEAD'): Promise<string[]> {
+  const out = await gitOk(dir, ['diff', '--name-only', '-z', base, head], `diff ${base}..${head}`);
+  return out.split('\0').filter((f) => f.length > 0).sort();
+}
+
+/** Remove a worktree created by Trellis (forced: discards uncommitted changes in it). */
+export async function removeWorktree(repo: string, dir: string): Promise<void> {
+  await gitOk(repo, ['worktree', 'remove', '--force', dir], `remove worktree ${dir}`);
+}
+
+export async function deleteBranch(repo: string, branch: string): Promise<void> {
+  await gitOk(repo, ['branch', '-D', branch], `delete branch ${branch}`);
+}
+
+export function branchName(taskId: string, key: string, version: number): string {
+  return `trellis/${taskId.slice(0, 8)}/${key}-v${version}`;
+}
