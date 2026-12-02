@@ -2,6 +2,7 @@ import { canTransition } from '../core/stateMachine.js';
 import type { LedgerEntry, NodeRecord, Vendor } from '../core/types.js';
 import type { ToolHandlers, ToolReply } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
+import { inTransaction } from '../store/changes.js';
 import {
   addEdge, appendLedger, createNode, getNode, listEdges, listNodes, recordMetric, repointDependencies, setTaskPlan,
   transitionNode, updateNode,
@@ -157,7 +158,7 @@ async function nodeAdd(ctx: HandlerContext, nodeId: string, plan: PlanSpec): Pro
 function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanSpec, existing: NodeRecord[]): NodeRecord[] {
   const { db, taskId } = ctx;
   const depth = existing.find((n) => n.id === parentId)!.depth + 1;
-  return db.transaction((): NodeRecord[] => {
+  return inTransaction(db, (): NodeRecord[] => {
     const idByKey = new Map(currentChildren(existing, parentId).flatMap((n) => (n.key ? [[n.key, n.id] as [string, string]] : [])));
     const created = plan.nodes.map((spec) => {
       const vendor = spec.vendor ?? ctx.masterVendor;
@@ -182,7 +183,7 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
       transitionNode(db, n.id, 'approved');
       return transitionNode(db, n.id, 'queued');
     });
-  })();
+  });
 }
 
 function describePlan(plan: PlanSpec): string {
@@ -276,7 +277,7 @@ interface RerunChanges {
 function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges): NodeRecord {
   const { db, taskId } = ctx;
   const { vendor, model } = changes;
-  return db.transaction((): NodeRecord => {
+  return inTransaction(db, (): NodeRecord => {
     const nodes = listNodes(db, taskId);
     const superseded = supersededIds(nodes);
     const latest = new Map(nodes.filter((n) => n.key && !superseded.has(n.id)).map((n) => [n.key, n.id]));
@@ -295,7 +296,7 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges
     transitionNode(db, created.id, 'approved');
     ctx.state.fresh.add(created.id);
     return transitionNode(db, created.id, 'queued');
-  })();
+  });
 }
 
 /** The old brief, the parent's note, the new check commands if they changed, and what became of the previous version. */

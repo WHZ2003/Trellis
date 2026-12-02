@@ -70,7 +70,7 @@ test('a throwing listener neither breaks the writer nor starves other listeners;
   expect(() => transitionNode(db, nodeId, 'approved')).not.toThrow();
   expect(seen).toHaveLength(1);
   offBad(); off();
-  emitStoreChange({ taskId, kind: 'task' });
+  emitStoreChange(db, { taskId, kind: 'task' });
   expect(seen).toHaveLength(1);
 });
 
