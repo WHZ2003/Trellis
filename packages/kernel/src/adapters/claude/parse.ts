@@ -19,6 +19,25 @@ function toolResultText(content: unknown): string {
   return '';
 }
 
+/**
+ * Verified on CLI 2.1.325 (2026-12-01): on a resumed session `usage` is per-run, but `total_cost_usd` and
+ * `modelUsage` are CUMULATIVE for the whole session (2nd turn 0.2377 vs 1st 0.2276, real turn cost 0.0101).
+ * `model_usage_since_last_result[model].costUSD` is the per-run cost, so prefer its sum to avoid double counting
+ * when NodeMetrics adds up usage events; fall back to total_cost_usd if that field is absent.
+ */
+function perRunCost(o: Obj): number | null {
+  const since = o.model_usage_since_last_result;
+  if (isObj(since)) {
+    let sum = 0;
+    let found = false;
+    for (const m of Object.values(since)) {
+      if (isObj(m) && typeof m.costUSD === 'number') { sum += m.costUSD; found = true; }
+    }
+    if (found) return sum;
+  }
+  return typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null;
+}
+
 export function parseClaudeLine(line: string): AgentEvent[] {
   const raw: AgentEvent[] = [{ kind: 'raw_unparsed', line }];
   try {
@@ -29,7 +48,9 @@ export function parseClaudeLine(line: string): AgentEvent[] {
     switch (o.type) {
       case 'system': {
         const sid = str(o.session_id);
-        if (o.subtype !== 'init' || !sid) return raw;
+        // Real CLI 2.1.325 also emits system/commands_changed etc.: nothing we use, so no events (not raw noise).
+        if (o.subtype !== 'init') return [];
+        if (!sid) return raw;
         const model = str(o.model);
         return [{ kind: 'session_started', sessionId: sid, ...(model !== undefined ? { model } : {}) }];
       }
@@ -75,10 +96,12 @@ export function parseClaudeLine(line: string): AgentEvent[] {
           // Anthropic's input_tokens excludes cache traffic; normalise to total prompt tokens (see AgentEvent usage).
           { kind: 'usage', inputTokens: num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens), outputTokens: num(u.output_tokens),
             cachedInputTokens: num(u.cache_read_input_tokens),
-            costUsd: typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null },
+            costUsd: perRunCost(o) },
           done,
         ];
       }
+      case 'rate_limit_event':
+        return []; // verified on CLI 2.1.325: quota telemetry only
       default:
         return raw;
     }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { parseClaudeLine } from '../../../src/adapters/claude/parse.js';
 
@@ -75,5 +76,37 @@ describe('parseClaudeLine', () => {
     expect(parseClaudeLine('{}')).toEqual([{ kind: 'raw_unparsed', line: '{}' }]);
     expect(parseClaudeLine('null')).toEqual([{ kind: 'raw_unparsed', line: 'null' }]);
     expect(parseClaudeLine(j({ type: 'assistant', message: null }))).toEqual([]);
+  });
+});
+
+describe('real CLI 2.1.325 behaviour', () => {
+  test('fixture: session, Write call + file change + result, DONE, usage, successful turn, no raw noise', () => {
+    const lines = readFileSync(new URL('../../fixtures/claude/tool-run.jsonl', import.meta.url), 'utf8').split('\n').filter(Boolean);
+    const events = lines.flatMap((l) => parseClaudeLine(l));
+    expect(events.some((e) => e.kind === 'raw_unparsed')).toBe(false);
+    expect(events[0]).toMatchObject({ kind: 'session_started', sessionId: expect.stringMatching(/\S+/), model: expect.stringMatching(/\S+/) });
+    const call = events.find((e) => e.kind === 'tool_call' && e.name === 'Write') as any;
+    expect(call).toBeDefined();
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'file_change', op: 'create_or_overwrite', path: expect.stringMatching(/hello\.txt$/) }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolCallId: call.id, isError: false }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'assistant_text', text: 'DONE' }));
+    const usage = events.filter((e) => e.kind === 'usage');
+    expect(usage).toEqual([{ kind: 'usage', inputTokens: 52792, outputTokens: 152, cachedInputTokens: 25357, costUsd: 0.2275754 }]);
+    expect(events.at(-1)).toMatchObject({ kind: 'turn_completed', ok: true, resultText: 'DONE' });
+  });
+  test('system subtypes other than init (e.g. commands_changed) and rate_limit_event produce no events', () => {
+    expect(parseClaudeLine(j({ type: 'system', subtype: 'commands_changed', commands: [], session_id: 's' }))).toEqual([]);
+    expect(parseClaudeLine(j({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } }))).toEqual([]);
+  });
+  test('system/init without session_id is raw_unparsed', () => {
+    const line = j({ type: 'system', subtype: 'init' });
+    expect(parseClaudeLine(line)).toEqual([{ kind: 'raw_unparsed', line }]);
+  });
+  test('resumed session: costUsd is the per-run cost, not the cumulative total_cost_usd', () => {
+    const ev = parseClaudeLine(j({ type: 'result', subtype: 'success', is_error: false, result: 'DONE', total_cost_usd: 0.2376816,
+      usage: { input_tokens: 2, output_tokens: 5, cache_read_input_tokens: 27431, cache_creation_input_tokens: 564 },
+      modelUsage: { 'claude-opus-5-5': { costUSD: 0.2376816 } },
+      model_usage_since_last_result: { 'claude-opus-5-5': { costUSD: 0.0101062 } } }));
+    expect(ev[0]).toMatchObject({ kind: 'usage', costUsd: 0.0101062 });
   });
 });
