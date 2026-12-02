@@ -41,6 +41,10 @@ export interface ServeInput {
   /** Where the built web app is; the default is found from this package's location (tests point it at a temp dir). */
   webRoot?: string;
   print?: (line: string) => void; printErr?: (line: string) => void;
+  /** Internal (tests): replaces the task runner, to make shutdown fail on purpose. */
+  createRunner?: typeof import('../server/taskRunner.js').createTaskRunner;
+  /** Internal (tests): wraps the opened database, to observe that it is closed. */
+  onDb?: (db: import('../store/db.js').Db) => void;
 }
 
 /**
@@ -65,18 +69,25 @@ export async function runServe(input: ServeInput): Promise<number> {
   const { createTaskRunner } = await import('../server/taskRunner.js');
   const { startHttpServer } = await import('../server/http.js');
   const db = openDb(path.join(dataDir, 'trellis.db'));
-  const runner = createTaskRunner({ db, repoPath: repo, dataDir });
+  input.onDb?.(db);
+  const runner = (input.createRunner ?? createTaskRunner)({ db, repoPath: repo, dataDir });
   let server: Awaited<ReturnType<typeof startHttpServer>> | undefined;
+  let bodyError: unknown;
   try {
     server = await startHttpServer({ db, repoPath: repo, webRoot, runner, ...(args.port !== undefined ? { port: args.port } : {}) });
     print(`Trellis is running at ${server.url}/?t=${server.token}`);
     if (!input.signal.aborted) {
       await new Promise<void>((resolve) => { input.signal.addEventListener('abort', () => resolve(), { once: true }); });
     }
-    return 130;
-  } finally {
-    await runner.closeAll();
-    await server?.close();
-    db.close();
+  } catch (e) { bodyError = e; }
+
+  // Every cleanup step runs even when an earlier one fails; the first failure is reported.
+  const failures: unknown[] = [];
+  for (const step of [() => runner.closeAll(), () => server?.close(), () => db.close()]) {
+    try { await step(); } catch (e) { failures.push(e); }
   }
+  for (const f of failures) printErr(`error while shutting down: ${f instanceof Error ? f.message : String(f)}`);
+  if (bodyError !== undefined) throw bodyError;
+  // Ctrl+C ended the run, so 130 stands even when shutting down went wrong (the failure is on stderr).
+  return 130;
 }

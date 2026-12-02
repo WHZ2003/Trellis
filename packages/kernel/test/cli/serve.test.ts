@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test } from 'vitest';
 import { UsageError } from '../../src/cli/args.js';
+import { createTaskRunner } from '../../src/server/taskRunner.js';
 import { parseServeArgs, runServe, webRootFor } from '../../src/cli/serve.js';
 
 const tmps: string[] = [];
@@ -57,6 +58,30 @@ test('serve without a built web app prints "run npm run build first" and returns
   });
   expect(code).toBe(1);
   expect(lines.join('\n')).toContain('run npm run build first');
+});
+
+test('a failing runner shutdown still closes the server and the database and is reported', async () => {
+  const tmp = mkTmp();
+  const web = path.join(tmp, 'web');
+  fs.mkdirSync(web);
+  fs.writeFileSync(path.join(web, 'index.html'), 'X');
+  const lines: string[] = [];
+  const errs: string[] = [];
+  const ac = new AbortController();
+  let dbClosed = false;
+  const done = runServe({
+    argv: ['--repo', tmp, '--data-dir', path.join(tmp, 'data')], cwd: tmp, webRoot: web, signal: ac.signal,
+    print: (l) => lines.push(l), printErr: (l) => errs.push(l),
+    createRunner: (deps) => ({ ...createTaskRunner(deps), closeAll: async () => { throw new Error('boom'); } }),
+    onDb: (db) => { const close = db.close.bind(db); db.close = () => { dbClosed = true; return close(); }; },
+  });
+  await expect.poll(() => lines.length, { timeout: 10_000 }).toBeGreaterThan(0);
+  const base = /^Trellis is running at (http:\/\/127\.0\.0\.1:\d+)\//.exec(lines[0] ?? '')?.[1] as string;
+  ac.abort();
+  expect(await done).toBe(130);
+  expect(errs.join(' ')).toContain('boom');
+  expect(dbClosed).toBe(true);
+  await expect(fetch(`${base}/`)).rejects.toThrow();
 });
 
 test('serve rejects a missing repo directory', async () => {

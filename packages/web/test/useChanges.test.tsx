@@ -22,12 +22,13 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const last = (): FakeSocket => FakeSocket.all[FakeSocket.all.length - 1] as FakeSocket;
 
-test('useChanges reconnects with backoff and requests a full refresh when serverId changes', () => {
+test('useChanges reconnects with backoff and requests exactly one full refresh after every reconnect', () => {
   const seen: ChangeMessage[] = [];
   const { result, unmount } = renderHook(() => useChanges((m) => seen.push(m)));
   expect(FakeSocket.all).toHaveLength(1);
   expect(last().url).toMatch(/^ws:\/\/.+\/ws$/);
   expect(result.current.connected).toBe(false);
+  expect(result.current.status).toBe('connecting');
 
   act(() => { last().open(); last().send({ type: 'hello', serverId: 'A' }); });
   expect(result.current.connected).toBe(true);
@@ -37,6 +38,7 @@ test('useChanges reconnects with backoff and requests a full refresh when server
   // Drops: wait 1 s, then 2 s, then 4 s (the failed attempts never open).
   act(() => { last().drop(); });
   expect(result.current.connected).toBe(false);
+  expect(result.current.status).toBe('reconnecting');
   act(() => { vi.advanceTimersByTime(999); });
   expect(FakeSocket.all).toHaveLength(1);
   act(() => { vi.advanceTimersByTime(1); });
@@ -50,16 +52,19 @@ test('useChanges reconnects with backoff and requests a full refresh when server
   act(() => { vi.advanceTimersByTime(1); });
   expect(FakeSocket.all).toHaveLength(4);
 
-  // Same server: no refresh. The backoff resets after a successful hello.
+  // Back after the outage (same server): exactly one full refresh; the backoff restarts at 1 s.
   act(() => { last().open(); last().send({ type: 'hello', serverId: 'A' }); });
-  expect(seen).toHaveLength(1);
+  expect(seen).toHaveLength(2);
+  expect(seen[1]).toEqual({ type: 'change', taskId: '*', kind: 'task' });
   act(() => { last().drop(); vi.advanceTimersByTime(1000); });
   expect(FakeSocket.all).toHaveLength(5);
 
-  // A different server: one full refresh.
+  // Back as a different server: still exactly one refresh, not two.
   act(() => { last().open(); last().send({ type: 'hello', serverId: 'B' }); });
-  expect(seen).toHaveLength(2);
-  expect(seen[1]).toEqual({ type: 'change', taskId: '*', kind: 'task' });
+  expect(seen).toHaveLength(3);
+  expect(seen[2]).toEqual({ type: 'change', taskId: '*', kind: 'task' });
+  act(() => { last().send({ type: 'hello', serverId: 'B' }); });
+  expect(seen).toHaveLength(3);
 
   unmount();
   expect(last().closed).toBe(true);

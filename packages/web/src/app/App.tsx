@@ -24,7 +24,7 @@ const go = (hash: string): void => { window.location.hash = hash; };
 export function App(props: { api?: Api }) {
   const api = useMemo(() => props.api ?? createApi(), [props.api]);
   const bus = useMemo(createChangeBus, []);
-  const { connected } = useChanges((m) => bus.emit(m));
+  const { status } = useChanges((m) => bus.emit(m));
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
   useEffect(() => {
     const onHash = (): void => setRoute(parseHash(window.location.hash));
@@ -34,7 +34,7 @@ export function App(props: { api?: Api }) {
 
   return (
     <ChangeBusProvider bus={bus}>
-      {!connected && <div className="banner" role="status">{S.disconnected}</div>}
+      {status === 'reconnecting' && <div className="banner" role="status">{S.disconnected}</div>}
       <div className="app">
         {route.page === 'task' ? (
           <TaskView api={api} taskId={route.id} onBack={() => go('#/')} />

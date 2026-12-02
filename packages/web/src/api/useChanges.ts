@@ -17,12 +17,16 @@ const parse = (data: unknown): ChangeMessage | null => {
   } catch { return null; }
 };
 
+export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting';
+
 /**
  * Live change messages from `/ws` (the session cookie authenticates the socket). After a drop it reconnects after
- * 1 s, 2 s, 4 s … at most 30 s; a `hello` from a different service instance triggers one refresh-all change.
+ * 1 s, 2 s, 4 s … at most 30 s. `status` is 'connecting' until the first open (no "disconnected" notice before
+ * the page has had a chance to connect) and 'reconnecting' after a drop. Change pings missed during an outage are
+ * lost, so the first `hello` after every drop emits one refresh-all change (same service or a restarted one).
  */
-export function useChanges(onChange: (m: ChangeMessage) => void): { connected: boolean } {
-  const [connected, setConnected] = useState(false);
+export function useChanges(onChange: (m: ChangeMessage) => void): { connected: boolean; status: ConnectionStatus } {
+  const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const handler = useRef(onChange);
   handler.current = onChange;
 
@@ -31,26 +35,25 @@ export function useChanges(onChange: (m: ChangeMessage) => void): { connected: b
     let socket: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = MIN_BACKOFF_MS;
-    let serverId: string | null = null;
+    let dropped = false;
 
     const connect = (): void => {
       const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${scheme}://${window.location.host}/ws`);
       socket = ws;
-      ws.onopen = () => { if (!disposed) setConnected(true); };
+      ws.onopen = () => { if (!disposed) setStatus('open'); };
       ws.onmessage = (e: MessageEvent) => {
         const m = parse(e.data);
         if (disposed || m === null) return;
         if (m.type === 'hello') {
           delay = MIN_BACKOFF_MS;
-          const changed = serverId !== null && serverId !== m.serverId;
-          serverId = m.serverId;
-          if (changed) handler.current(REFRESH_ALL);
+          if (dropped) { dropped = false; handler.current(REFRESH_ALL); }
         } else if (m.type === 'change') handler.current(m);
       };
       ws.onclose = () => {
         if (disposed || socket !== ws) return;
-        setConnected(false);
+        dropped = true;
+        setStatus('reconnecting');
         timer = setTimeout(connect, delay);
         delay = Math.min(delay * 2, MAX_BACKOFF_MS);
       };
@@ -65,5 +68,5 @@ export function useChanges(onChange: (m: ChangeMessage) => void): { connected: b
     };
   }, []);
 
-  return { connected };
+  return { connected: status === 'open', status };
 }
