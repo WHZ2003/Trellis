@@ -18,6 +18,34 @@ const blank = (s: unknown): boolean => typeof s !== 'string' || s.trim() === '';
 
 /** Checks a submitted plan. Every error is a sentence the planning model can act on. */
 export function validatePlan(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: false; errors: string[] } {
+  const raw = (plan as { nodes?: unknown } | null | undefined)?.nodes;
+  if (!Array.isArray(raw)) return { ok: false, errors: ['plan.nodes must be an array of node objects.'] };
+  const shape: string[] = [];
+  const clean: PlanNodeSpec[] = [];
+  raw.forEach((n: unknown, i) => {
+    if (typeof n !== 'object' || n === null || Array.isArray(n)) {
+      shape.push(`Node #${i + 1} is not an object; every entry in plan.nodes must be a node object.`);
+      return;
+    }
+    const o = n as Record<string, unknown>;
+    const label = typeof o.key === 'string' ? `node "${o.key}"` : `node #${i + 1}`;
+    const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+    const node = { ...o } as unknown as PlanNodeSpec;
+    if (o.dependsOn !== undefined && !strList(o.dependsOn)) {
+      shape.push(`${label}: dependsOn must be an array of keys.`);
+      node.dependsOn = [];
+    }
+    if (!strList(o.doneCommands)) {
+      shape.push(`${label}: doneCommands must be an array of command strings.`);
+      node.doneCommands = [];
+    }
+    clean.push(node);
+  });
+  if (shape.length > 0) return { ok: false, errors: shape };
+  return validateShaped({ ...plan, nodes: clean }, ctx);
+}
+
+function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const { limits } = ctx;
   if (plan.nodes.length === 0) errors.push('The plan must contain at least one node.');

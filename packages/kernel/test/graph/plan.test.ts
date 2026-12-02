@@ -28,6 +28,22 @@ test.each<[string, unknown, RegExp, string[]?]>([
   if (!r.ok) expect(r.errors.join('\n')).toMatch(re);
 });
 
+test.each<[string, unknown, RegExp]>([
+  ['null plan', null, /plan\.nodes must be an array/],
+  ['empty object', {}, /plan\.nodes must be an array/],
+  ['null nodes', { nodes: null }, /plan\.nodes must be an array/],
+  ['null entry', { nodes: [null] }, /node #1 is not an object/i],
+  ['numeric dependsOn', { nodes: [{ ...base, dependsOn: 5 }] }, /node "api": dependsOn must be an array of keys/i],
+  ['string dependsOn', { nodes: [{ ...base, dependsOn: 'abc' }] }, /dependsOn must be an array/],
+  ['non-string dependency entry', { nodes: [{ ...base, dependsOn: [3] }] }, /dependsOn must be an array/],
+  ['non-array doneCommands', { nodes: [{ ...base, doneCommands: 'npm test' }] }, /doneCommands must be an array/],
+  ['numeric key', { nodes: [{ ...base, key: 7 }] }, /key/],
+])('malformed input never throws: %s', (_n, plan, re) => {
+  const r = validatePlan(plan as PlanSpec, ctx);
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.errors.join('\n')).toMatch(re);
+});
+
 test('may depend on existing keys', () => {
   expect(validatePlan({ nodes: [{ ...base, dependsOn: ['old'] }] }, { ...ctx, existingKeys: ['old'] })).toEqual({ ok: true });
 });
