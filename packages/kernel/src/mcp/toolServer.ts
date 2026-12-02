@@ -100,9 +100,19 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers): McpServ
   return server;
 }
 
+const MAX_BODY_BYTES = 1024 * 1024;
+class BodyTooLarge extends Error {}
+
+/** Reads the request body; a body beyond MAX_BODY_BYTES (declared or actual) rejects with BodyTooLarge, unread. */
 const readBody = (req: http.IncomingMessage): Promise<string> => new Promise((resolve, reject) => {
+  if (Number(req.headers['content-length']) > MAX_BODY_BYTES) { reject(new BodyTooLarge()); return; }
   const chunks: Buffer[] = [];
-  req.on('data', (c: Buffer) => chunks.push(c));
+  let size = 0;
+  req.on('data', (c: Buffer) => {
+    size += c.length;
+    if (size > MAX_BODY_BYTES) { chunks.length = 0; reject(new BodyTooLarge()); return; }
+    chunks.push(c);
+  });
   req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
   req.on('error', reject);
 });
@@ -110,14 +120,26 @@ const readBody = (req: http.IncomingMessage): Promise<string> => new Promise((re
 export const startToolServer: StartTools = async (handlers) => {
   const routes = new Map<string, { nodeId: string; toolset: Toolset }>();
 
+  let port = 0;
+  // DNS-rebinding guard: only the loopback names this server was reached by are accepted as Host.
+  const hostOk = (host: string | undefined): boolean => {
+    const h = host?.toLowerCase();
+    return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+  };
+
   const httpServer = http.createServer((req, res) => {
     void (async () => {
+      if (!hostOk(req.headers.host)) { res.writeHead(403).end(); return; }
       const m = /^\/mcp\/([A-Za-z0-9_-]+)\/?$/.exec((req.url ?? '').split('?')[0] ?? '');
       const route = m?.[1] === undefined ? undefined : routes.get(m[1]);
       if (!route) { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
       let body: unknown;
-      try { body = JSON.parse(await readBody(req)); } catch {
+      try { body = JSON.parse(await readBody(req)); } catch (e) {
+        if (e instanceof BodyTooLarge) {
+          res.writeHead(413, { connection: 'close' }).end(() => req.destroy()); // the rest of the body is never read
+          return;
+        }
         res.writeHead(400, { 'content-type': 'application/json' })
           .end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
         return;
@@ -134,7 +156,7 @@ export const startToolServer: StartTools = async (handlers) => {
     httpServer.once('error', reject);
     httpServer.listen(0, '127.0.0.1', () => resolve());
   });
-  const port = (httpServer.address() as AddressInfo).port;
+  port = (httpServer.address() as AddressInfo).port;
 
   return {
     register(nodeId, toolset) {

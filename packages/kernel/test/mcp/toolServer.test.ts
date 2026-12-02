@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import http from 'node:http';
 import net from 'node:net';
 import { startToolServer, type ToolHandlers, type ToolHost, type ToolReply } from '../../src/mcp/toolServer.js';
 import type { McpEndpoint } from '../../src/core/types.js';
@@ -172,5 +173,42 @@ describe('toolServer', () => {
     await host.close();
     expect(await probe('127.0.0.1')).toBe(false);
     await new Promise<void>((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(port, '127.0.0.1', () => s.close(() => res())); });
+  });
+  describe('request limits (R6)', () => {
+    /**
+     * One raw POST to the endpoint, with exactly the given headers; resolves with the status (or 'closed').
+     * `partial`: only that many bytes of the body are ever sent (the declared length stays the full one).
+     */
+    function post(ep: McpEndpoint, headers: Record<string, string>, body: string, partial?: number): Promise<number | 'closed'> {
+      return new Promise((resolve) => {
+        const u = new URL(ep.url);
+        const req = http.request({ host: '127.0.0.1', port: Number(u.port), path: u.pathname, method: 'POST', setHost: false,
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+            'content-length': String(Buffer.byteLength(body)), ...headers } },
+        (res) => { res.resume(); resolve(res.statusCode ?? 0); req.destroy(); });
+        req.on('error', () => resolve('closed'));
+        if (partial === undefined) req.end(body); else req.write(body.slice(0, partial));
+      });
+    }
+    const ping = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' });
+
+    test('a body over 1 MiB is answered 413', async () => {
+      const host = await start(recordingHandlers().handlers);
+      const ep = host.register('n1', 'worker');
+      const port = new URL(ep.url).port;
+      const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'x'.repeat(1024 * 1024 + 10) } });
+      expect(await post(ep, { host: `127.0.0.1:${port}` }, big, 10)).toBe(413); // answered without the rest of the body
+    });
+
+    test('only 127.0.0.1:<port> and localhost:<port> are accepted as Host', async () => {
+      const host = await start(recordingHandlers().handlers);
+      const ep = host.register('n1', 'worker');
+      const port = new URL(ep.url).port;
+      expect(await post(ep, { host: `127.0.0.1:${port}` }, ping)).toBe(200);
+      expect(await post(ep, { host: `LocalHost:${port}` }, ping)).toBe(200);
+      for (const bad of ['evil.example', `evil.example:${port}`, `127.0.0.1:${Number(port) + 1}`, '127.0.0.1', `localhost.evil.com:${port}`]) {
+        expect(await post(ep, { host: bad }, ping)).toBe(403);
+      }
+    });
   });
 });
