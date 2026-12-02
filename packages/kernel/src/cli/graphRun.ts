@@ -1,0 +1,46 @@
+import { computeGraphMetrics } from '../graph/metrics.js';
+import { headlessHuman } from '../graph/human.js';
+import { createCliExecutor } from '../graph/nodeRunner.js';
+import { runGraphTask } from '../graph/orchestrator.js';
+import { DEFAULT_LIMITS } from '../graph/scheduler.js';
+import { taskWorktreeRoot } from '../graph/workspace.js';
+import { startToolServer } from '../mcp/toolServer.js';
+import type { Db } from '../store/db.js';
+import { getNode } from '../store/repo.js';
+import type { GraphArgs, RunArgs } from './args.js';
+import { exitCodeFor, summarize, writeMetrics } from './output.js';
+
+/**
+ * `trellis run --mode graph`: runs the task headless with the real CLIs, prints `[<node key>] <event>` and
+ * `[trellis] <notice>` lines on stderr, writes the metrics JSON and returns the exit code.
+ */
+export async function runGraph(input: {
+  db: Db; args: RunArgs; graph: GraphArgs; dataDir: string; title: string; text: string; signal: AbortSignal;
+}): Promise<number> {
+  const { db, args, graph, dataDir } = input;
+  const say = (line: string): void => { process.stderr.write(`${line}\n`); };
+  const keys = new Map<string, string>();
+  const keyOf = (nodeId: string): string => {
+    let key = keys.get(nodeId);
+    if (key === undefined) {
+      key = getNode(db, nodeId)?.key ?? nodeId.slice(0, 8);
+      keys.set(nodeId, key);
+    }
+    return key;
+  };
+  const startedAt = Date.now();
+  const result = await runGraphTask({
+    db, repoPath: args.repo, dataDir, taskTitle: input.title, taskText: input.text,
+    masterVendor: graph.master, vendors: graph.vendors, models: graph.models, autonomy: args.autonomy,
+    exec: createCliExecutor({ db, onEvent: (nodeId, e) => say(`[${keyOf(nodeId)}] ${summarize(e)}`) }),
+    startTools: startToolServer, human: headlessHuman(),
+    limits: { ...DEFAULT_LIMITS, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax },
+    turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000,
+    signal: input.signal, onNotice: (text) => say(`[trellis] ${text}`),
+  });
+  const metrics = computeGraphMetrics(db, result, startedAt, Date.now());
+  say(`[trellis] task ${result.status}${result.error ? `: ${result.error}` : ''}`);
+  if (result.keptWorktrees) say(`[trellis] worktrees kept in ${taskWorktreeRoot(dataDir, result.taskId)}`);
+  writeMetrics(metrics, args.out);
+  return exitCodeFor(result.status);
+}

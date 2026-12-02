@@ -1,0 +1,142 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { AgentEvent, MetricKind, NodeRecord } from '../../src/core/types.js';
+import { computeGraphMetrics } from '../../src/graph/metrics.js';
+import type { GraphRunResult } from '../../src/graph/orchestrator.js';
+import { openDb, type Db } from '../../src/store/db.js';
+import { appendEvent, createNode, createTask, recordMetric, transitionNode } from '../../src/store/repo.js';
+
+let tmp: string;
+let db: Db;
+
+beforeEach(() => {
+  tmp = path.join(os.tmpdir(), `指标 metrics ${crypto.randomUUID()}`);
+  fs.mkdirSync(tmp, { recursive: true });
+  db = openDb(path.join(tmp, 'trellis.db'));
+});
+afterEach(() => {
+  db.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const usage = (inputTokens: number, outputTokens: number, cachedInputTokens: number, costUsd: number | null): AgentEvent =>
+  ({ kind: 'usage', inputTokens, outputTokens, cachedInputTokens, costUsd });
+const tool = (name: string): AgentEvent => ({ kind: 'tool_call', id: name, name, input: {} });
+const turn: AgentEvent = { kind: 'turn_completed', ok: true };
+
+function mkTask(): { taskId: string; node: (key: string, vendor: 'claude' | 'codex', parent: NodeRecord | null, events: AgentEvent[]) => NodeRecord } {
+  const taskId = createTask(db, { title: 'Demo', description: 'd', repoPath: 'D:/仓库 一', mode: 'graph' }).id;
+  return {
+    taskId,
+    node: (key, vendor, parent, events) => {
+      const n = createNode(db, {
+        taskId, parentId: parent?.id ?? null, role: parent ? 'worker' : 'orchestrator', vendor,
+        model: vendor === 'claude' ? 'opus' : null, brief: 'b', cwd: `D:/wt/${key}`, key, title: `Title ${key}`, depth: parent ? 1 : 0,
+      });
+      for (const e of events) appendEvent(db, n.id, e);
+      return n;
+    },
+  };
+}
+const metric = (taskId: string, kind: MetricKind, times: number, nodeId?: string): void => {
+  for (let i = 0; i < times; i++) recordMetric(db, { taskId, kind, ...(nodeId ? { nodeId } : {}) });
+};
+const result = (taskId: string, masterNodeId: string, over: Partial<GraphRunResult> = {}): GraphRunResult =>
+  ({ taskId, masterNodeId, status: 'done', summary: 'all done', mergedToTarget: true, keptWorktrees: false, ...over });
+
+test('aggregates node metrics and counters', () => {
+  const { taskId, node } = mkTask();
+  const master = node('master', 'claude', null, [tool('mcp__trellis__plan_submit'), usage(100, 10, 50, 0.5), turn]);
+  const a = node('a', 'codex', master, [tool('shell'), { kind: 'file_change', path: 'calc.py', op: 'create_or_overwrite' },
+    usage(200, 20, 0, null), turn, usage(300, 30, 100, null), turn]);
+  const b = node('b', 'claude', master, [tool('Write'), tool('Bash'), usage(400, 40, 0, 0.25), turn]);
+  for (const n of [master, a, b]) for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, n.id, s);
+  transitionNode(db, a.id, 'failed', { error: 'gate failed' });
+  metric(taskId, 'reopen', 1, a.id);
+  metric(taskId, 'rerun', 1, b.id);
+  metric(taskId, 'auto_approval', 2);
+  metric(taskId, 'kernel_nudge', 1, master.id);
+  metric(taskId, 'gate_fail', 3, a.id);
+  metric(taskId, 'merge_conflict', 1);
+  metric(taskId, 'ask_human', 1, b.id);
+  metric(taskId, 'stall', 1, master.id);
+  metric(taskId, 'replan', 1, master.id);
+  metric(taskId, 'node_added', 2);
+  // Another task in the same database must not leak into this one.
+  const other = mkTask();
+  other.node('master', 'claude', null, [usage(9999, 9999, 0, 9), tool('x'), turn]);
+  metric(other.taskId, 'reopen', 5);
+
+  const m = computeGraphMetrics(db, result(taskId, master.id), 0, 1000);
+  expect(m).toMatchObject({
+    taskId, mode: 'graph', status: 'done', durationMs: 1000, error: null, mergedToTarget: true, keptWorktrees: false,
+    summary: 'all done',
+  });
+  expect(m.totals).toEqual({ turns: 4, inputTokens: 1000, outputTokens: 100, cachedInputTokens: 150, costUsd: 0.75,
+    toolCalls: 4, fileChanges: 1 });
+  expect(m.counters).toMatchObject({ humanNudges: 0, reworks: 2, autoApprovals: 2 });
+  expect(m.counters).toEqual({ humanNudges: 0, kernelNudges: 1, autoApprovals: 2, askHuman: 1, gateFailures: 3,
+    mergeConflicts: 1, reworks: 2, stalls: 1, replans: 1, nodesAdded: 2 });
+  expect(m.nodes.map((n) => n.key)).toEqual(['master', 'a', 'b']);
+  expect(m.nodes[0]).toMatchObject({ nodeId: master.id, key: 'master', title: 'Title master', parentId: null, depth: 0,
+    vendor: 'claude', model: 'opus', version: 1, status: 'running', gateAttempts: 0 });
+  expect(m.nodes[1]).toMatchObject({ nodeId: a.id, parentId: master.id, depth: 1, vendor: 'codex', model: null, status: 'failed' });
+  // Each node's metrics come from its own events only.
+  expect(m.nodes[1]!.metrics).toMatchObject({ turns: 2, inputTokens: 500, outputTokens: 50, cachedInputTokens: 100,
+    costUsd: null, toolCalls: 1, fileChanges: 1 });
+  expect(m.nodes[2]!.metrics).toMatchObject({ turns: 1, inputTokens: 400, costUsd: 0.25, toolCalls: 2, fileChanges: 0 });
+});
+
+test('a node runs from its first event to its finish (or its last event); a node that never ran has zero metrics', () => {
+  const { taskId, node } = mkTask();
+  const master = node('master', 'claude', null, [turn, turn]);
+  const a = node('a', 'codex', master, [turn, turn]);
+  const idle = node('idle', 'codex', master, []);
+  const setAt = (n: NodeRecord, seq: number, iso: string): void => {
+    db.prepare('UPDATE events SET at = ? WHERE node_id = ? AND seq = ?').run(iso, n.id, seq);
+  };
+  setAt(master, 1, '2026-12-01T10:00:00.000Z');
+  setAt(master, 2, '2026-12-01T10:00:07.500Z'); // master not finished: its last event ends it
+  setAt(a, 1, '2026-12-01T10:00:01.000Z');
+  setAt(a, 2, '2026-12-01T10:00:03.000Z');
+  db.prepare('UPDATE nodes SET finished_at = ? WHERE id = ?').run('2026-12-01T10:00:05.000Z', a.id); // gate ran after the turn
+
+  const m = computeGraphMetrics(db, result(taskId, master.id), 0, 1000);
+  expect(m.nodes.map((n) => [n.key, n.metrics.durationMs])).toEqual([['master', 7500], ['a', 4000], ['idle', 0]]);
+  expect(m.nodes[2]!.metrics).toEqual({ durationMs: 0, turns: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0,
+    costUsd: null, toolCalls: 0, fileChanges: 0 });
+});
+
+test('costUsd is null when no node reports a cost; status, error and flags come from the result', () => {
+  const { taskId, node } = mkTask();
+  const master = node('master', 'codex', null, [usage(10, 1, 0, null), turn]);
+  node('a', 'codex', master, [usage(20, 2, 0, null), turn]);
+  const m = computeGraphMetrics(db, result(taskId, master.id, {
+    status: 'failed', error: 'master reported failure', mergedToTarget: false, keptWorktrees: true, summary: undefined,
+  }), 5000, 12000);
+  expect(m).toMatchObject({ status: 'failed', error: 'master reported failure', mergedToTarget: false, keptWorktrees: true,
+    summary: null, durationMs: 7000 });
+  expect(m.totals.costUsd).toBeNull();
+  expect(m.totals.inputTokens).toBe(30);
+});
+
+test('R4: a run refused before a task existed reports zero totals, no nodes and the error', () => {
+  // A task in the database must not be picked up by the empty task id.
+  const { node } = mkTask();
+  node('master', 'claude', null, [usage(10, 1, 0, 1), turn]);
+  const m = computeGraphMetrics(db, {
+    taskId: '', masterNodeId: '', status: 'failed', error: 'repository has no commits; make an initial commit first',
+    mergedToTarget: false, keptWorktrees: false,
+  }, 100, 350);
+  expect(m).toEqual({
+    taskId: '', mode: 'graph', status: 'failed', durationMs: 250,
+    error: 'repository has no commits; make an initial commit first', mergedToTarget: false, keptWorktrees: false, summary: null,
+    totals: { turns: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, costUsd: null, toolCalls: 0, fileChanges: 0 },
+    counters: { humanNudges: 0, kernelNudges: 0, autoApprovals: 0, askHuman: 0, gateFailures: 0, mergeConflicts: 0,
+      reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 },
+    nodes: [],
+  });
+});

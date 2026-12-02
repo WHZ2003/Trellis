@@ -1,13 +1,15 @@
-import { expect, test } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { parseRunArgs, resolveRunPaths, UsageError } from '../../src/cli/args.js';
+import { assertRepoDir, parseRunArgs, resolveRunPaths, UsageError } from '../../src/cli/args.js';
 
 test('parses required args with defaults', () => {
   expect(parseRunArgs(['--task', 't.md', '--repo', 'D:/仓库 一', '--mode', 'single-codex'])).toEqual(
     { task: 't.md', repo: 'D:/仓库 一', mode: 'single-codex', autonomy: 'edits', timeoutMin: 120 });
 });
 test('rejects bad mode and missing args', () => {
-  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph'])).toThrow('mode must be one of single-claude, single-codex');
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'bogus'])).toThrow('mode must be one of single-claude, single-codex, graph');
   expect(() => parseRunArgs(['--repo', 'r', '--mode', 'single-claude'])).toThrow(UsageError);
 });
 test('parses numbers and autonomy', () => {
@@ -36,10 +38,82 @@ test('rejects timeout-min that is <= 0 or overflows setTimeout', () => {
 test('resolveRunPaths makes every path absolute against cwd', () => {
   const cwd = path.resolve('/work/cwd');
   const args = parseRunArgs(['--task', 't.md', '--repo', 'repo', '--mode', 'single-codex', '--config-dir', 'cfg', '--data-dir', 'd', '--out', 'o/x.json']);
+  expect(resolveRunPaths(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human']), cwd).graph)
+    .toEqual(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human']).graph);
   expect(resolveRunPaths(args, cwd)).toMatchObject({
     task: path.resolve(cwd, 't.md'), repo: path.resolve(cwd, 'repo'), configDir: path.resolve(cwd, 'cfg'),
     dataDir: path.resolve(cwd, 'd'), out: path.resolve(cwd, 'o/x.json'),
   });
   const bare = resolveRunPaths(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-codex']), cwd);
   expect('configDir' in bare || 'dataDir' in bare || 'out' in bare).toBe(false);
+});
+
+test('single modes have no graph args', () => {
+  expect('graph' in parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude'])).toBe(false);
+});
+
+test('graph mode parses its flags with defaults', () => {
+  expect(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human']).graph).toEqual(
+    { master: 'claude', vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480 });
+});
+test.each([
+  [['--mode', 'graph'], /--no-human/],
+  [['--mode', 'graph', '--no-human', '--model', 'x'], /--claude-model/],
+  [['--mode', 'graph', '--no-human', '--vendors', 'codex', '--master', 'claude'], /master/],
+  [['--mode', 'graph', '--no-human', '--max-parallel', '9'], /max-parallel/],
+  [['--mode', 'single-codex', '--max-parallel', '2'], /only for --mode graph/],
+])('rejects %j', (extra, re) => { expect(() => parseRunArgs(['--task', 't', '--repo', 'r', ...extra])).toThrow(re); });
+
+test('graph mode parses explicit values', () => {
+  const g = parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--master', 'codex',
+    '--vendors', 'codex', '--codex-model', 'gpt-x', '--max-parallel', '8', '--gate-fix-max', '0',
+    '--task-timeout-min', '35791', '--timeout-min', '30', '--autonomy', 'full']);
+  expect(g.graph).toEqual({ master: 'codex', vendors: ['codex'], models: { codex: 'gpt-x' }, maxParallel: 8, gateFixMax: 0, taskTimeoutMin: 35791 });
+  expect(g).toMatchObject({ mode: 'graph', timeoutMin: 30, autonomy: 'full' });
+  expect(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--vendors', ' codex , claude,codex ',
+    '--claude-model', 'opus', '--codex-model', 'gpt-x']).graph).toMatchObject(
+    { vendors: ['codex', 'claude'], models: { claude: 'opus', codex: 'gpt-x' } });
+});
+
+test.each([
+  [['--config-dir', 'c'], /--config-dir.*accounts/],
+  [['--master', 'gemini'], /master must be one of claude, codex/],
+  [['--vendors', 'claude,gemini'], /^vendors must be a comma-separated list of claude, codex$/],
+  [['--vendors', 'claude,'], /^vendors must be a comma-separated list of claude, codex$/],
+  [['--vendors', 'codex', '--master', 'codex', '--claude-model', 'opus'], /--claude-model needs claude in --vendors/],
+  [['--max-parallel', '0'], /^max-parallel must be an integer from 1 to 8$/],
+  [['--max-parallel', '1.5'], /^max-parallel must be an integer/],
+  [['--gate-fix-max', '6'], /^gate-fix-max must be an integer from 0 to 5$/],
+  [['--gate-fix-max=-1'], /^gate-fix-max must be an integer/],
+  [['--task-timeout-min', '0'], /^task-timeout-min must be a number from 1 to 35791$/],
+  [['--task-timeout-min', '35792'], /^task-timeout-min must be a number/],
+  [['--task-timeout-min', 'x'], /^task-timeout-min must be a number/],
+])('graph mode rejects %j', (extra, re) => {
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', ...extra])).toThrow(re);
+});
+
+test('the --no-human message names the UI', () => {
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph']))
+    .toThrow('graph mode currently needs --no-human (interactive approval arrives with the UI)');
+});
+
+test.each(['--master', '--vendors', '--claude-model', '--codex-model', '--max-parallel', '--gate-fix-max', '--task-timeout-min'])(
+  'single modes reject the graph-only flag %s', (flag) => {
+    expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', flag, '1']))
+      .toThrow(`${flag} is only for --mode graph`);
+  });
+
+const tmpDirs: string[] = [];
+afterEach(() => { for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+
+test('assertRepoDir accepts a directory and rejects a missing path or a file with a usage error', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trellis 仓库 '));
+  tmpDirs.push(dir);
+  const file = path.join(dir, 'file.txt');
+  fs.writeFileSync(file, 'x');
+  const missing = path.join(dir, 'missing 目录');
+  expect(() => assertRepoDir(dir)).not.toThrow();
+  expect(() => assertRepoDir(missing)).toThrow(UsageError);
+  expect(() => assertRepoDir(missing)).toThrow(`repo directory not found: ${missing}`);
+  expect(() => assertRepoDir(file)).toThrow(`repo directory not found: ${file}`);
 });

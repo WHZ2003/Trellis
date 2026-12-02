@@ -1,5 +1,31 @@
-import type { Autonomy, RunMode } from '../core/types.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AgentEvent, Autonomy, RunMode } from '../core/types.js';
 import type { SingleRunResult } from '../run/singleNode.js';
+
+/** One progress line for an agent event (stderr). */
+export function summarize(e: AgentEvent): string {
+  switch (e.kind) {
+    case 'session_started': return `session started${e.model ? ` (${e.model})` : ''}`;
+    case 'assistant_text': return `text: ${e.text.replace(/\s+/g, ' ').slice(0, 100)}`;
+    case 'tool_call': return `tool: ${e.name}`;
+    case 'tool_result': return `tool result${e.isError ? ' (error)' : ''}`;
+    case 'file_change': return `file ${e.op}: ${e.path}`;
+    case 'usage': return `usage: in=${e.inputTokens} out=${e.outputTokens}`;
+    case 'notice': return `${e.level}: ${e.message.slice(0, 200)}`;
+    case 'turn_completed': return `turn completed (${e.ok ? 'ok' : 'failed'})`;
+    case 'raw_unparsed': return 'unparsed output line';
+  }
+}
+
+/** The metrics JSON goes to `out` when given, else to stdout. */
+export function writeMetrics(metrics: unknown, out: string | undefined): void {
+  const json = JSON.stringify(metrics, null, 2) + '\n';
+  if (out !== undefined) {
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, json, 'utf8');
+  } else process.stdout.write(json);
+}
 
 export interface MetricsJson { taskId: string; nodeId: string; mode: RunMode; status: 'done' | 'failed' | 'canceled';
   durationMs: number; inputTokens: number; outputTokens: number; cachedInputTokens: number; costUsd: number | null;

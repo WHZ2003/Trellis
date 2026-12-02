@@ -2,29 +2,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'cross-spawn';
-import { parseRunArgs, resolveRunPaths, UsageError, USAGE } from './args.js';
+import { assertRepoDir, parseRunArgs, resolveRunPaths, UsageError, USAGE } from './args.js';
 import { projectDataDir } from './dataDir.js';
-import { autonomyWarning, exitCodeFor, toMetricsJson } from './output.js';
+import { autonomyWarning, exitCodeFor, summarize, toMetricsJson, writeMetrics } from './output.js';
 import { getAdapter } from '../adapters/registry.js';
-import type { AgentEvent, Vendor } from '../core/types.js';
-
-function summarize(e: AgentEvent): string {
-  switch (e.kind) {
-    case 'session_started': return `session started${e.model ? ` (${e.model})` : ''}`;
-    case 'assistant_text': return `text: ${e.text.replace(/\s+/g, ' ').slice(0, 100)}`;
-    case 'tool_call': return `tool: ${e.name}`;
-    case 'tool_result': return `tool result${e.isError ? ' (error)' : ''}`;
-    case 'file_change': return `file ${e.op}: ${e.path}`;
-    case 'usage': return `usage: in=${e.inputTokens} out=${e.outputTokens}`;
-    case 'notice': return `${e.level}: ${e.message.slice(0, 200)}`;
-    case 'turn_completed': return `turn completed (${e.ok ? 'ok' : 'failed'})`;
-    case 'raw_unparsed': return 'unparsed output line';
-  }
-}
+import type { Vendor } from '../core/types.js';
 
 async function cmdRun(argv: string[]): Promise<number> {
   const args = resolveRunPaths(parseRunArgs(argv), process.cwd());
-  const vendor: Vendor = args.mode === 'single-claude' ? 'claude' : 'codex';
+  assertRepoDir(args.repo);
   let text: string;
   try { text = fs.readFileSync(args.task, 'utf8'); }
   catch (e) { throw new UsageError(`cannot read task file: ${e instanceof Error ? e.message : String(e)}`); }
@@ -35,7 +21,6 @@ async function cmdRun(argv: string[]): Promise<number> {
 
   // Lazy: `doctor` must work even if the better-sqlite3 native module does not load.
   const { openDb } = await import('../store/db.js');
-  const { runSingleNode } = await import('../run/singleNode.js');
   const dataDir = args.dataDir ?? projectDataDir(args.repo);
   const db = openDb(path.join(dataDir, 'trellis.db'));
   const ac = new AbortController();
@@ -43,6 +28,12 @@ async function cmdRun(argv: string[]): Promise<number> {
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const s of signals) process.on(s, onSignal);
   try {
+    if (args.graph) {
+      const { runGraph } = await import('./graphRun.js');
+      return await runGraph({ db, args, graph: args.graph, dataDir, title, text, signal: ac.signal });
+    }
+    const { runSingleNode } = await import('../run/singleNode.js');
+    const vendor: Vendor = args.mode === 'single-claude' ? 'claude' : 'codex';
     const result = await runSingleNode({
       db, adapter: getAdapter(vendor), repoPath: args.repo, taskTitle: title, taskText: text, mode: args.mode,
       autonomy: args.autonomy, timeoutMs: args.timeoutMin * 60_000, signal: ac.signal,
@@ -50,11 +41,7 @@ async function cmdRun(argv: string[]): Promise<number> {
       ...(args.configDir !== undefined ? { configDir: args.configDir } : {}),
       onEvent: (e) => process.stderr.write(summarize(e) + '\n'),
     });
-    const json = JSON.stringify(toMetricsJson(result, args.mode), null, 2) + '\n';
-    if (args.out !== undefined) {
-      fs.mkdirSync(path.dirname(args.out), { recursive: true });
-      fs.writeFileSync(args.out, json, 'utf8');
-    } else process.stdout.write(json);
+    writeMetrics(toMetricsJson(result, args.mode), args.out);
     return exitCodeFor(result.status);
   } finally {
     for (const s of signals) process.off(s, onSignal);

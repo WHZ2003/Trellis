@@ -3,6 +3,11 @@ import { addWorktree, deleteBranch, removeWorktree } from '../git/git.js';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** The directory that holds every worktree of one task. */
+export function taskWorktreeRoot(dataDir: string, taskId: string): string {
+  return path.join(dataDir, 'wt', taskId.slice(0, 8));
+}
+
 /**
  * The worktrees and branches one task created: worktrees live under `<dataDir>/wt/<first 8 chars of taskId>/`,
  * the user's repository only gains the `trellis/` branches and git's worktree registration.
@@ -15,7 +20,7 @@ export class TaskWorkspace {
 
   constructor(private readonly repoPath: string, dataDir: string, taskId: string,
     private readonly notice: (text: string) => void) {
-    this.root = path.join(dataDir, 'wt', taskId.slice(0, 8));
+    this.root = taskWorktreeRoot(dataDir, taskId);
   }
 
   dirFor(key: string, version: number): string {
