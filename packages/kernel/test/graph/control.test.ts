@@ -13,7 +13,7 @@ import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
 import type { ToolHandlers } from '../../src/mcp/toolServer.js';
 import { onStoreChange } from '../../src/store/changes.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { countMetrics, getNode, listNodes, setNodeSession } from '../../src/store/repo.js';
+import { countMetrics, getNode, getTask, listNodes, setNodeSession } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 
@@ -153,6 +153,7 @@ test('pause during the gate leaves the node paused without a gate failure', asyn
   expect(calls[1]).toMatchObject({ resume: true, prompt: tag('user', 'Continue.') });
   expect(calls[1]!.node).toMatchObject({ id: alpha.id, cwd: alpha.cwd, sessionId: 's-alpha', gateAttempts: 0 });
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(getTask(db, r.taskId)?.mergedToTarget).toBe(true);
 }, T);
 
 test('message to a running child interrupts and resumes the same session with the user text', async () => {
@@ -469,6 +470,7 @@ test('cancel stops the run like Ctrl+C', async () => {
   const r = await run;
 
   expect(r).toMatchObject({ status: 'canceled', mergedToTarget: false });
+  expect(getTask(db, r.taskId)?.mergedToTarget).toBe(false);
   expect(listNodes(db, r.taskId).map((n) => [n.key, n.status])).toEqual([['master', 'canceled'], ['alpha', 'canceled']]);
   expect(git(repo.dir, 'rev-parse', 'main')).toBe(repo.head);
 }, T);

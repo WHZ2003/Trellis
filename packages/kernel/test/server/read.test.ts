@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import type { EventsPage, HumanRequestView, TaskSnapshot, TaskSummary } from '../../src/server/apiTypes.js';
-import { addEdge, appendEvent, createHumanRequest, createNode, createTask, resolveHumanRequest, setTaskPlan,
-  transitionNode, updateNode } from '../../src/store/repo.js';
+import type { EventsPage, GraphMetricsJson, HumanRequestView, TaskSnapshot, TaskSummary } from '../../src/server/apiTypes.js';
+import { addEdge, appendEvent, createHumanRequest, createNode, createTask, resolveHumanRequest, setTaskMerged, setTaskPlan,
+  setTaskStatus, transitionNode, updateNode } from '../../src/store/repo.js';
 import { api, startHarness, type Harness } from './harness.js';
 
 let h: Harness;
@@ -33,7 +33,7 @@ test('task snapshot: progress, cost, edges, open requests', async () => {
   resolveHumanRequest(h.db, closed.id, { approved: true });
 
   const snap = (await api(h, `/api/tasks/${taskId}`)).json as TaskSnapshot;
-  expect(snap.task).toMatchObject({ id: taskId, title: 'Demo 任务', status: 'running', repoPath: h.tmp, doneNodes: 1, totalNodes: 3,
+  expect(snap.task).toMatchObject({ id: taskId, title: 'Demo 任务', status: 'running', repoPath: h.tmp, doneNodes: 1, totalNodes: 2,
     costUsd: 0.75, error: null, mergedToTarget: null });
   const na = snap.nodes.find((n) => n.id === a)!;
   expect(na).toMatchObject({ key: 'a', status: 'done', costUsd: 0.75, superseded: false, stale: false, hasOpenRequest: false, dependsOn: [] });
@@ -46,7 +46,7 @@ test('task snapshot: progress, cost, edges, open requests', async () => {
 
   const list = (await api(h, '/api/tasks')).json as TaskSummary[];
   expect(list).toHaveLength(1);
-  expect(list[0]).toMatchObject({ id: taskId, doneNodes: 1, totalNodes: 3, costUsd: 0.75 });
+  expect(list[0]).toMatchObject({ id: taskId, doneNodes: 1, totalNodes: 2, costUsd: 0.75 });
   expect((await api(h, '/api/tasks/nope')).status).toBe(404);
 });
 
@@ -66,7 +66,7 @@ test('stale flag after a dependency rerun', async () => {
   expect(get(dep)).toMatchObject({ superseded: true, stale: false });
   expect(get(dep2)).toMatchObject({ superseded: false, stale: false, version: 2 });
   expect(get(user)).toMatchObject({ stale: true });
-  expect(snap.task.totalNodes).toBe(3); // master, user, dep v2: the superseded version does not count
+  expect(snap.task.totalNodes).toBe(2); // user and dep v2: neither the master nor the superseded version counts
 });
 
 test('estimateUsd: open plan_review plan first, then the accepted plan, else null', async () => {
@@ -116,6 +116,27 @@ test('events: default limit is 200, the maximum 1000 (clamped); bad numbers are 
   expect((await api(h, `/api/nodes/${master}/events?limit=0`)).status).toBe(400);
   expect((await api(h, `/api/nodes/${master}/events?limit=abc`)).status).toBe(400);
   expect((await api(h, `/api/nodes/${master}/events?after=-1`)).status).toBe(400);
+});
+
+test.each([
+  ['done and merged', 'done', true, true],
+  ['done, not merged', 'done', false, false],
+  ['failed', 'failed', false, false],
+  ['canceled', 'canceled', false, false],
+] as const)('merge outcome is the recorded one: %s', async (_label, status, merged, expected) => {
+  const { taskId } = mkTask();
+  setTaskStatus(h.db, taskId, status);
+  setTaskMerged(h.db, taskId, merged);
+  expect(((await api(h, `/api/tasks/${taskId}`)).json as TaskSnapshot).task.mergedToTarget).toBe(expected);
+  expect(((await api(h, `/api/tasks/${taskId}/metrics`)).json as GraphMetricsJson).mergedToTarget).toBe(expected);
+});
+
+test('merge outcome: unknown (null) for a running task and a legacy row; metrics say false', async () => {
+  const { taskId } = mkTask();
+  expect(((await api(h, `/api/tasks/${taskId}`)).json as TaskSnapshot).task.mergedToTarget).toBeNull();
+  setTaskStatus(h.db, taskId, 'done'); // an older run: finished, but the outcome column was never written
+  expect(((await api(h, `/api/tasks/${taskId}`)).json as TaskSnapshot).task.mergedToTarget).toBeNull();
+  expect(((await api(h, `/api/tasks/${taskId}/metrics`)).json as GraphMetricsJson).mergedToTarget).toBe(false);
 });
 
 test('metrics endpoint reports a task from the database', async () => {

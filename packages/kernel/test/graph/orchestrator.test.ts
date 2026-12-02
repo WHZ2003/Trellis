@@ -292,6 +292,7 @@ test('a master that never submits a plan is nudged twice, then the task fails', 
   const r = await runGraphTask(h.input);
 
   expect(r).toMatchObject({ status: 'failed', error: 'master produced no plan', mergedToTarget: false });
+  expect(getTask(db, r.taskId)?.mergedToTarget).toBe(false); // the outcome is recorded for the web service
   expect(countMetrics(db, r.taskId).kernel_nudge).toBe(2);
   const calls = h.masterCalls();
   expect(calls).toHaveLength(3);
@@ -504,6 +505,7 @@ test('internal commits and merges skip the user\'s hooks; a hook refusing the fi
   const r = await runGraphTask(h.input);
 
   expect(r).toMatchObject({ status: 'done', mergedToTarget: false, keptWorktrees: true });
+  expect(getTask(db, r.taskId)?.mergedToTarget).toBe(false);
   expect(statuses(r.taskId)).toEqual([['master', 'done'], ['alpha', 'done'], ['beta', 'done']]);
   const masterBranch = getNode(db, r.masterNodeId)!.branch!;
   expect(git(repo.dir, 'ls-tree', '--name-only', masterBranch).split('\n')).toEqual(['README.md', 'alpha.txt', 'beta.txt']);

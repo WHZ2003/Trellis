@@ -4,7 +4,7 @@ import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import {
-  createNode, createTask, getNode, listEdges, listNodes, recordMetric, setNodeSession, setTaskGitInfo, setTaskStatus,
+  createNode, createTask, getNode, listEdges, listNodes, recordMetric, setNodeSession, setTaskGitInfo, setTaskMerged, setTaskStatus,
   transitionNode, updateNode,
 } from '../store/repo.js';
 import { ControlIntake, type GraphControl, type Submitted } from './control.js';
@@ -490,6 +490,7 @@ class GraphRun implements StepInHost {
     if (summary !== undefined) updateNode(this.db, this.masterId, { summary });
     this.closeOpenNodes(ending.kind === 'stop' ? 'canceled' : 'failed', error);
     const status = ending.kind === 'stop' && ending.reason === 'canceled' ? 'canceled' : 'failed';
+    setTaskMerged(this.db, this.taskId, false);
     setTaskStatus(this.db, this.taskId, status, error);
     return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
   }
@@ -520,6 +521,7 @@ class GraphRun implements StepInHost {
       await this.ws!.removeAll();
     }
     transitionNode(db, this.masterId, 'done');
+    setTaskMerged(db, this.taskId, problem === null);
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
     return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });

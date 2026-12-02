@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { addWorktree, removeWorktree } from '../../src/git/git.js';
-import { nodeDiff } from '../../src/server/diff.js';
+import { addWorktree, git as gitRun, GitError, GitOutputOverflow, removeWorktree } from '../../src/git/git.js';
+import { nodeDiff, type GitRunner } from '../../src/server/diff.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { createNode, createTask, updateNode } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
@@ -81,6 +81,28 @@ test('read-only node or removed worktree: committed diff baseCommit..branch', as
   const r = (await nodeDiff(db, ro.nodeId))!;
   expect(r.text).toContain('x.txt');
   expect(r.text).not.toContain('loose.txt');
+});
+
+test('every git call passes --no-optional-locks first (no index.lock in a live worktree)', async () => {
+  const s = await setup();
+  fs.writeFileSync(path.join(s.wt, 'u.txt'), 'u\n');
+  const calls: string[][] = [];
+  const spy: GitRunner = (cwd, args) => { calls.push(args); return gitRun(cwd, args); };
+  expect((await nodeDiff(db, s.nodeId, spy))!.text).toContain('+u');
+  await removeWorktree(s.repo, s.wt);
+  await nodeDiff(db, s.nodeId, spy); // the committed-branch path
+  expect(calls.length).toBeGreaterThanOrEqual(4);
+  for (const args of calls) expect(args[0]).toBe('--no-optional-locks');
+});
+
+test('a failure to run git is thrown, not shown as an empty diff; output overflow is reported as truncated', async () => {
+  const s = await setup();
+  const broken: GitRunner = () => Promise.reject(new GitError('could not run git: spawn git ENOENT'));
+  await expect(nodeDiff(db, s.nodeId, broken)).rejects.toThrow(/could not run git/);
+  const killed: GitRunner = (cwd, args) => (args.includes('ls-files') ? Promise.reject(new GitError('could not run git: it was killed by SIGKILL')) : gitRun(cwd, args));
+  await expect(nodeDiff(db, s.nodeId, killed)).rejects.toThrow(/killed/);
+  const huge: GitRunner = () => Promise.reject(new GitOutputOverflow(16 * 1024 * 1024));
+  expect(await nodeDiff(db, s.nodeId, huge)).toEqual({ text: '', truncated: true });
 });
 
 test('no baseCommit or branch, or an unknown node: empty diff', async () => {

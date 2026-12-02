@@ -1,7 +1,6 @@
 import type { NodeRecord, TaskRecord, Vendor } from '../core/types.js';
 import { estimatePlanUsd } from '../graph/estimate.js';
 import type { ApprovalKind } from '../graph/human.js';
-import { taskMergeState } from '../graph/metrics.js';
 import type { PlanSpec } from '../graph/plan.js';
 import type { Db } from '../store/db.js';
 import { getTask, listEdges, listHumanRequests, listNodes, listTasks, type HumanRequestRecord } from '../store/repo.js';
@@ -27,7 +26,8 @@ const sum = (xs: (number | null)[]): number | null =>
   xs.reduce<number | null>((acc, x) => (x === null ? acc : (acc ?? 0) + x), null);
 
 function summarize(task: TaskRecord, nodes: NodeRecord[], supersededIds: Set<string>, costUsd: number | null): TaskSummary {
-  const current = nodes.filter((n) => !supersededIds.has(n.id));
+  // Progress counts the workers' current versions: neither the master nor superseded versions.
+  const current = nodes.filter((n) => n.parentId !== null && !supersededIds.has(n.id));
   return { id: task.id, title: task.title, status: task.status, createdAt: task.createdAt, finishedAt: task.finishedAt,
     costUsd, doneNodes: current.filter((n) => n.status === 'done').length, totalNodes: current.length };
 }
@@ -106,10 +106,9 @@ export function taskSnapshot(db: Db, taskId: string): TaskSnapshot | undefined {
       costUsd: s?.costUsd ?? null, durationMs: s ? end - Date.parse(s.firstAt!) : null, hasOpenRequest: withRequest.has(n.id) };
   });
   const cost = sum(views.map((v) => v.costUsd));
-  const merge = taskMergeState(db, taskId);
   return {
     task: { ...summarize(task, nodes, superseded, cost), repoPath: task.repoPath, targetBranch: task.targetBranch,
-      error: task.error, mergedToTarget: merge.mergedToTarget },
+      error: task.error, mergedToTarget: task.mergedToTarget },
     nodes: views,
     edges: edges.map((e) => ({ from: e.from, to: e.to, kind: e.kind })),
     requests: open.map(toRequestView),

@@ -17,7 +17,7 @@ const now = (): string => new Date().toISOString();
 
 interface TaskRow { id: string; title: string; description: string; repo_path: string; mode: RunMode;
   status: TaskStatus; error: string | null; created_at: string; finished_at: string | null;
-  target_branch: string | null; base_commit: string | null; plan_json: string | null }
+  target_branch: string | null; base_commit: string | null; plan_json: string | null; merged_to_target: number | null }
 interface NodeRow { id: string; task_id: string; parent_id: string | null; version: number; role: string;
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
   session_id: string | null; error: string | null; created_at: string; finished_at: string | null;
@@ -26,7 +26,8 @@ interface NodeRow { id: string; task_id: string; parent_id: string | null; versi
 
 const toTask = (r: TaskRow): TaskRecord => ({ id: r.id, title: r.title, description: r.description, repoPath: r.repo_path,
   mode: r.mode, status: r.status, error: r.error, createdAt: r.created_at, finishedAt: r.finished_at,
-  targetBranch: r.target_branch, baseCommit: r.base_commit, planJson: r.plan_json });
+  targetBranch: r.target_branch, baseCommit: r.base_commit, planJson: r.plan_json,
+  mergedToTarget: r.merged_to_target === null ? null : r.merged_to_target !== 0 });
 const toNode = (r: NodeRow): NodeRecord => ({ id: r.id, taskId: r.task_id, parentId: r.parent_id, version: r.version,
   role: r.role, vendor: r.vendor, model: r.model, status: r.status, brief: r.brief, cwd: r.cwd,
   sessionId: r.session_id, error: r.error, createdAt: r.created_at, finishedAt: r.finished_at,
@@ -60,6 +61,13 @@ export function setTaskStatus(db: Db, taskId: string, status: TaskStatus, error?
 
 export function setTaskGitInfo(db: Db, taskId: string, info: { targetBranch: string; baseCommit: string }): void {
   if (db.prepare('UPDATE tasks SET target_branch = ?, base_commit = ? WHERE id = ?').run(info.targetBranch, info.baseCommit, taskId).changes > 0) {
+    emitStoreChange(db, { taskId, kind: 'task' });
+  }
+}
+
+/** Records how the run ended: whether its result was merged into the target branch. */
+export function setTaskMerged(db: Db, taskId: string, merged: boolean): void {
+  if (db.prepare('UPDATE tasks SET merged_to_target = ? WHERE id = ?').run(merged ? 1 : 0, taskId).changes > 0) {
     emitStoreChange(db, { taskId, kind: 'task' });
   }
 }

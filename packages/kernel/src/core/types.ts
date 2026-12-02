@@ -49,7 +49,9 @@ export interface TurnOutcome {
 }
 export interface TaskRecord { id: string; title: string; description: string; repoPath: string; mode: RunMode;
   status: TaskStatus; error: string | null; createdAt: string; finishedAt: string | null;
-  targetBranch: string | null; baseCommit: string | null; planJson: string | null }
+  targetBranch: string | null; baseCommit: string | null; planJson: string | null;
+  /** How the run ended: merged into the target or not; null while it runs and for tasks recorded before this was kept. */
+  mergedToTarget: boolean | null }
 export interface NodeRecord { id: string; taskId: string; parentId: string | null; version: number; role: string;
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
   sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null;

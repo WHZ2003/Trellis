@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import type { MetricKind, NodeMetrics, NodeRecord, NodeStatus, StoredEvent, TaskStatus } from '../core/types.js';
 import { computeNodeMetrics } from '../run/metrics.js';
 import type { Db } from '../store/db.js';
@@ -21,29 +20,20 @@ export interface GraphMetricsJson {
 }
 
 /**
- * What the database shows of the end of a task: the final merge removes the master's worktree, so a done task whose
- * master worktree is still on disk was not merged. Null while the task runs (or is unknown); a failed or canceled
- * task never merged.
+ * Metrics of a task as the database knows them (a running task included); null for an unknown task. The merge
+ * outcome is the one the run recorded; a task without one (still running, or recorded before it was kept) counts as
+ * not merged, and its worktrees as kept once it has ended without a merge.
  */
-export function taskMergeState(db: Db, taskId: string): { mergedToTarget: boolean | null; keptWorktrees: boolean } {
-  const task = getTask(db, taskId);
-  const master = listNodes(db, taskId).find((n) => n.parentId === null);
-  const kept = master !== undefined && task?.status !== 'running' && fs.existsSync(master.cwd) && master.cwd !== task?.repoPath;
-  if (!task || task.status === 'running') return { mergedToTarget: null, keptWorktrees: false };
-  return { mergedToTarget: task.status === 'done' && !kept, keptWorktrees: kept };
-}
-
-/** Metrics of a task as the database knows them (a running task included); null for an unknown task. */
 export function computeGraphMetricsForTask(db: Db, taskId: string): GraphMetricsJson | null {
   const task = getTask(db, taskId);
   if (!task) return null;
   const master = listNodes(db, taskId).find((n) => n.parentId === null);
-  const merge = taskMergeState(db, taskId);
+  const merged = task.mergedToTarget === true;
   const started = Date.parse(task.createdAt);
   const ended = task.finishedAt === null ? Date.now() : Date.parse(task.finishedAt);
   return computeGraphMetrics(db, {
     taskId, status: task.status, error: task.error ?? undefined, summary: master?.summary ?? undefined,
-    mergedToTarget: merge.mergedToTarget === true, keptWorktrees: merge.keptWorktrees,
+    mergedToTarget: merged, keptWorktrees: task.status !== 'running' && task.mergedToTarget === false,
   }, started, ended);
 }
 

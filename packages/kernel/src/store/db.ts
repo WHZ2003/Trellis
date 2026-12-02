@@ -102,6 +102,9 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX idx_requests_task ON human_requests(task_id, status);
   `,
+  `
+  ALTER TABLE tasks ADD COLUMN merged_to_target INTEGER;
+  `,
 ];
 
 export function openDb(file: string): Db {

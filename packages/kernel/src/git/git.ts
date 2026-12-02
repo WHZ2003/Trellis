@@ -11,6 +11,14 @@ export class GitError extends Error {
   }
 }
 
+/** Git printed more than the output buffer holds. */
+export class GitOutputOverflow extends GitError {
+  constructor(limit: number) {
+    super(`could not run git: its output exceeded ${limit} bytes`);
+    this.name = 'GitOutputOverflow';
+  }
+}
+
 export type MergeResult = { ok: true; commit: string } | { ok: false; conflicts: string[] };
 
 export interface GitResult { code: number; stdout: string; stderr: string }
@@ -63,7 +71,7 @@ export function git(cwd: string, args: string[]): Promise<GitResult> {
     child.stderr?.on('data', collect(err));
     child.on('error', (e) => fail(e.message));
     child.on('close', (code, signal) => {
-      if (overflow) return fail(`its output exceeded ${MAX_BUFFER} bytes`);
+      if (overflow) return reject(new GitOutputOverflow(MAX_BUFFER));
       if (code === null) return fail(`it was killed by ${signal ?? 'a signal'}`);
       resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
     });
