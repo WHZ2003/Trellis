@@ -136,6 +136,20 @@ test('repointDependencies only moves edges of nodes that have not started', () =
     { from: m.id, to: a.id, kind: 'dispatch' },
   ]));
 });
+test('repointDependencies merges a dependent that already depends on the new node instead of throwing', () => {
+  const { d, t, m, n: a } = graphSetup();
+  const mk = () => createNode(d, { taskId: t.id, parentId: m.id, role: 'r', vendor: 'claude', model: null, brief: 'b', cwd: tmp });
+  const both = mk(), other = mk(), a2 = mk();
+  for (const x of [both, other]) { transitionNode(d, x.id, 'approved'); transitionNode(d, x.id, 'queued'); }
+  addEdge(d, { taskId: t.id, from: both.id, to: a.id, kind: 'depends_on' });
+  addEdge(d, { taskId: t.id, from: both.id, to: a2.id, kind: 'depends_on' });
+  addEdge(d, { taskId: t.id, from: other.id, to: a.id, kind: 'depends_on' });
+  expect(repointDependencies(d, a.id, a2.id)).toBe(2);
+  expect(listEdges(d, t.id)).toEqual([
+    { from: both.id, to: a2.id, kind: 'depends_on' },
+    { from: other.id, to: a2.id, kind: 'depends_on' },
+  ]);
+});
 test('createTask accepts graph mode; git info and plan are stored', () => {
   const { d, t } = graphSetup();
   expect(t.mode).toBe('graph');

@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { validatePlan, type PlanSpec } from '../../src/graph/plan.js';
 
 const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
-const ctx = { parentDepth: 0, existingKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1,
+const ctx = { parentDepth: 0, existingKeys: [] as string[], dependableKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1,
   limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const } };
 
 test('accepts a minimal valid plan', () => {
@@ -44,8 +44,15 @@ test.each<[string, unknown, RegExp]>([
   if (!r.ok) expect(r.errors.join('\n')).toMatch(re);
 });
 
-test('may depend on existing keys', () => {
-  expect(validatePlan({ nodes: [{ ...base, dependsOn: ['old'] }] }, { ...ctx, existingKeys: ['old'] })).toEqual({ ok: true });
+test('may depend on existing sibling keys', () => {
+  expect(validatePlan({ nodes: [{ ...base, dependsOn: ['old'] }] }, { ...ctx, existingKeys: ['old'], dependableKeys: ['old'] }))
+    .toEqual({ ok: true });
+});
+
+test('may not depend on an existing node that is not a sibling, such as the master', () => {
+  const r = validatePlan({ nodes: [{ ...base, dependsOn: ['master'] }] }, { ...ctx, existingKeys: ['master'], dependableKeys: [] });
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.errors).toEqual([expect.stringMatching(/^Node "api" cannot depend on "master"/)]);
 });
 
 test('accepts a read-only node without checks', () => {

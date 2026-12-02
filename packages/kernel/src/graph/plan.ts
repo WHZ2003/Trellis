@@ -9,7 +9,9 @@ export interface PlanNodeSpec {
 export interface PlanSpec { nodes: PlanNodeSpec[]; notes?: string }
 export interface PlanLimits { maxDepth: number; maxFanout: number; maxTotalNodes: number; vendors: readonly Vendor[] }
 export interface PlanContext {
-  parentDepth: number; existingKeys: string[]; existingChildCount: number; existingNodeCount: number; limits: PlanLimits;
+  /** Every key already used in the task (new keys must differ); `dependableKeys` are the parent's existing children. */
+  parentDepth: number; existingKeys: string[]; dependableKeys: string[];
+  existingChildCount: number; existingNodeCount: number; limits: PlanLimits;
 }
 
 const KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -87,9 +89,10 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
   const planKeys = new Set(plan.nodes.map((n) => n.key));
   for (const n of plan.nodes) {
     for (const d of n.dependsOn ?? []) {
-      if (!planKeys.has(d) && !ctx.existingKeys.includes(d)) {
-        errors.push(`Node "${n.key}" has unknown dependency "${d}"; depend only on keys in this plan or existing nodes.`);
-      }
+      if (planKeys.has(d) || ctx.dependableKeys.includes(d)) continue;
+      errors.push(ctx.existingKeys.includes(d)
+        ? `Node "${n.key}" cannot depend on "${d}"; depend only on keys in this plan or on existing sibling nodes.`
+        : `Node "${n.key}" has unknown dependency "${d}"; depend only on keys in this plan or on existing sibling nodes.`);
     }
   }
 

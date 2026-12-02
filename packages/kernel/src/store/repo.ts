@@ -103,10 +103,19 @@ export function listEdges(db: Db, taskId: string): Edge[] {
   return rows.map(r => ({ from: r.from_node, to: r.to_node, kind: r.kind }));
 }
 
-/** Re-point `depends_on` edges that target oldId to newId, but only for dependents that have not started yet. */
+const NOT_STARTED = `from_node IN (SELECT id FROM nodes WHERE status IN ('pending', 'approved', 'queued'))`;
+
+/**
+ * Re-point `depends_on` edges that target oldId to newId, but only for dependents that have not started yet.
+ * A dependent that already depends on newId just loses its edge to oldId. Returns the number of dependents moved.
+ */
 export function repointDependencies(db: Db, oldId: string, newId: string): number {
-  return db.prepare(`UPDATE edges SET to_node = ? WHERE to_node = ? AND kind = 'depends_on'
-    AND from_node IN (SELECT id FROM nodes WHERE status IN ('pending', 'approved', 'queued'))`).run(newId, oldId).changes;
+  return db.transaction((): number => {
+    const moved = db.prepare(`UPDATE OR IGNORE edges SET to_node = ? WHERE to_node = ? AND kind = 'depends_on' AND ${NOT_STARTED}`)
+      .run(newId, oldId).changes;
+    const merged = db.prepare(`DELETE FROM edges WHERE to_node = ? AND kind = 'depends_on' AND ${NOT_STARTED}`).run(oldId).changes;
+    return moved + merged;
+  })();
 }
 
 export function appendLedger(db: Db, input: { taskId: string; parentNodeId: string; round: number;
