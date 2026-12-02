@@ -1,0 +1,50 @@
+import { expect, test } from 'vitest';
+import { validatePlan, type PlanSpec } from '../../src/graph/plan.js';
+
+const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
+const ctx = { parentDepth: 0, existingKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1,
+  limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const } };
+
+test('accepts a minimal valid plan', () => {
+  expect(validatePlan({ nodes: [base] }, ctx)).toEqual({ ok: true });
+});
+
+test.each<[string, unknown, RegExp, string[]?]>([
+  ['empty plan', { nodes: [] }, /at least one node/],
+  ['bad key', { nodes: [{ ...base, key: 'API!' }] }, /key/],
+  ['duplicate key', { nodes: [base, base] }, /duplicate/],
+  ['key already used', { nodes: [base] }, /already exists/, ['api']],
+  ['unknown dependency', { nodes: [{ ...base, dependsOn: ['nope'] }] }, /unknown dependency "nope"/],
+  ['cycle', { nodes: [{ ...base, key: 'a', dependsOn: ['b'] }, { ...base, key: 'b', dependsOn: ['a'] }] }, /cycle/],
+  ['writing node without checks', { nodes: [{ ...base, doneCommands: [] }] }, /doneCommands/],
+  ['read-only node with checks', { nodes: [{ ...base, readOnly: true }] }, /read-only/],
+  ['vendor not allowed', { nodes: [{ ...base, vendor: 'gemini' }] }, /vendor/],
+  ['empty title', { nodes: [{ ...base, title: ' ' }] }, /title/],
+  ['empty goal', { nodes: [{ ...base, goal: '' }] }, /goal/],
+  ['empty deliverables', { nodes: [{ ...base, deliverables: '' }] }, /deliverables/],
+])('rejects %s', (_n, plan, re, existing) => {
+  const r = validatePlan(plan as PlanSpec, { ...ctx, existingKeys: existing ?? [] });
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.errors.join('\n')).toMatch(re);
+});
+
+test('may depend on existing keys', () => {
+  expect(validatePlan({ nodes: [{ ...base, dependsOn: ['old'] }] }, { ...ctx, existingKeys: ['old'] })).toEqual({ ok: true });
+});
+
+test('accepts a read-only node without checks', () => {
+  expect(validatePlan({ nodes: [{ ...base, readOnly: true, doneCommands: [] }] }, ctx)).toEqual({ ok: true });
+});
+
+test('rejects too many nodes and too deep', () => {
+  const two = { nodes: [base, { ...base, key: 'ui' }] };
+  const fan = validatePlan(two, { ...ctx, limits: { ...ctx.limits, maxFanout: 1 } });
+  expect(fan.ok).toBe(false);
+  if (!fan.ok) expect(fan.errors.join('\n')).toMatch(/at most 1 children/);
+  const tot = validatePlan(two, { ...ctx, existingNodeCount: 15 });
+  expect(tot.ok).toBe(false);
+  if (!tot.ok) expect(tot.errors.join('\n')).toMatch(/total/);
+  const deep = validatePlan({ nodes: [base] }, { ...ctx, parentDepth: 1 });
+  expect(deep.ok).toBe(false);
+  if (!deep.ok) expect(deep.errors.join('\n')).toMatch(/depth/);
+});

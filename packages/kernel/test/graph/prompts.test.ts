@@ -1,0 +1,74 @@
+import { expect, test } from 'vitest';
+import { HEADLESS_ANSWER, renderBrief, renderConflictPrompt, renderFinishNudge, renderFixPrompt, renderPlanNudge,
+  renderPlannerPrompt, renderReplanPrompt, renderWake, tag } from '../../src/graph/prompts.js';
+import type { ChildReport } from '../../src/graph/summary.js';
+
+const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
+const limits = { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const };
+
+test('tag puts the source on the first line', () => {
+  expect(tag('parent', 'hi')).toBe('[from: parent]\nhi');
+  expect(tag('user', 'hi')).toBe('[from: user]\nhi');
+  expect(tag('kernel', 'hi')).toBe('[from: kernel]\nhi');
+  expect(tag({ node: 'api' }, 'x').split('\n')[0]).toBe('[from: node api]');
+});
+
+test('brief has the sections in order and is tagged as coming from the parent', () => {
+  const b = renderBrief(base, [{ key: 'ui', title: 'UI', goal: 'g2' }]);
+  const order = ['## Goal', '## Deliverables', '## Tools and resources', '## Boundaries and non-goals',
+    '## Done criteria', '## Siblings', '## Relevant memory'].map((h) => b.indexOf(h));
+  expect(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1]!))).toBe(true);
+  expect(b.startsWith('[from: parent]')).toBe(true);
+  expect(b).toContain('npm test');
+  expect(b).toContain('ui');
+  expect(b).toContain('None yet.');
+  expect(b).toContain('ask_human');
+});
+
+test('brief shows placeholders for missing optional fields and no siblings', () => {
+  const b = renderBrief({ ...base, readOnly: true, doneCommands: [] }, []);
+  expect(b).toContain('None.');
+});
+
+test('planner prompt names the tools and the rules', () => {
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits });
+  for (const s of ['plan_submit', 'report_progress', 'knownFacts', 'openQuestions', 'task_finish', 'node_message',
+    'node_rerun', 'node_add', 'claude', 'codex', '[from: user]', 'Build X']) expect(p).toContain(s);
+});
+
+const report = (over: Partial<ChildReport>): ChildReport => ({ nodeId: 'n1', key: 'api', title: 'API', status: 'done',
+  summary: 'Implemented the API.', changedFiles: ['src/api.ts'], gate: null, ...over });
+
+test('wake message lists each report and the node table', () => {
+  const failed = report({ nodeId: 'n2', key: 'ui', title: 'UI', status: 'failed', summary: 'Tried the UI.',
+    changedFiles: ['src/ui.ts'], error: 'child crashed',
+    gate: { kind: 'commands', passed: false, checks: [{ command: 'npm test', exitCode: 1, timedOut: false,
+      canceled: false, outputTail: 'FAIL widget' } as never] } });
+  const w = renderWake({ reports: [report({}), failed],
+    nodes: [{ key: 'api', title: 'API', status: 'done' }, { key: 'ui', title: 'UI', status: 'failed' }], note: 'hello' });
+  expect(w.startsWith('[from: kernel]')).toBe(true);
+  for (const s of ['api', 'Implemented the API.', 'src/api.ts', 'ui', 'Tried the UI.', 'src/ui.ts', 'child crashed',
+    '$ npm test', 'FAIL widget', 'failed', 'done', 'hello']) expect(w).toContain(s);
+});
+
+test('fix prompt carries evidence and attempt counter', () => {
+  const p = renderFixPrompt('$ npm test\nexit code 1', 2, 3);
+  expect(p).toContain('$ npm test\nexit code 1');
+  expect(p).toContain('attempt 2 of 3');
+});
+
+test('conflict prompt lists files and demands marker removal', () => {
+  const p = renderConflictPrompt('api', ['a.ts', 'b.ts']);
+  expect(p).toContain('api');
+  expect(p).toContain('a.ts');
+  expect(p).toContain('b.ts');
+  expect(p).toMatch(/remove all conflict markers/i);
+});
+
+test('replan, finish and plan nudges mention their tools; headless answer is fixed', () => {
+  expect(renderReplanPrompt(2, 1)).toMatch(/2/);
+  expect(renderReplanPrompt(2, 1)).toContain('1');
+  expect(renderFinishNudge()).toContain('task_finish');
+  expect(renderPlanNudge()).toContain('plan_submit');
+  expect(HEADLESS_ANSWER).toBe('No human is available in this run. Decide yourself, state the assumption in your final summary, and continue.');
+});

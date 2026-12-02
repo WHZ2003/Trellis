@@ -1,0 +1,98 @@
+import type { Vendor } from '../core/types.js';
+
+export interface PlanNodeSpec {
+  key: string; title: string; goal: string; deliverables: string;
+  resources?: string; boundaries?: string;
+  doneCommands: string[]; dependsOn?: string[]; readOnly?: boolean;
+  vendor?: Vendor; model?: string; role?: string;
+}
+export interface PlanSpec { nodes: PlanNodeSpec[]; notes?: string }
+export interface PlanLimits { maxDepth: number; maxFanout: number; maxTotalNodes: number; vendors: readonly Vendor[] }
+export interface PlanContext {
+  parentDepth: number; existingKeys: string[]; existingChildCount: number; existingNodeCount: number; limits: PlanLimits;
+}
+
+const KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+const blank = (s: unknown): boolean => typeof s !== 'string' || s.trim() === '';
+
+/** Checks a submitted plan. Every error is a sentence the planning model can act on. */
+export function validatePlan(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  const { limits } = ctx;
+  if (plan.nodes.length === 0) errors.push('The plan must contain at least one node.');
+
+  if (ctx.parentDepth + 1 > limits.maxDepth) {
+    errors.push(`Nodes at depth ${ctx.parentDepth + 1} are not allowed; the maximum depth is ${limits.maxDepth}.`);
+  }
+  if (ctx.existingChildCount + plan.nodes.length > limits.maxFanout) {
+    errors.push(`A node may have at most ${limits.maxFanout} children; it has ${ctx.existingChildCount} and this plan adds ${plan.nodes.length}. Remove some nodes or merge related ones.`);
+  }
+  if (ctx.existingNodeCount + plan.nodes.length > limits.maxTotalNodes) {
+    errors.push(`The task may have at most ${limits.maxTotalNodes} nodes in total; it has ${ctx.existingNodeCount} and this plan adds ${plan.nodes.length}. Remove some nodes or merge related ones.`);
+  }
+
+  const seen = new Set<string>();
+  for (const n of plan.nodes) {
+    const label = `Node "${n.key}"`;
+    if (typeof n.key !== 'string' || !KEY_RE.test(n.key)) {
+      errors.push(`Node key "${String(n.key)}" is invalid; a key must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 32 characters).`);
+    }
+    if (seen.has(n.key)) errors.push(`Node key "${n.key}" is a duplicate within this plan; give each node its own key.`);
+    else if (ctx.existingKeys.includes(n.key)) errors.push(`Node key "${n.key}" already exists in this task; choose a different key.`);
+    seen.add(n.key);
+
+    for (const f of ['title', 'goal', 'deliverables'] as const) {
+      if (blank(n[f])) errors.push(`${label} needs a non-empty ${f}.`);
+    }
+    if (n.vendor !== undefined && !limits.vendors.includes(n.vendor)) {
+      errors.push(`${label} uses vendor "${String(n.vendor)}", which is not available; use one of: ${limits.vendors.join(', ')}.`);
+    }
+    const cmds = n.doneCommands ?? [];
+    if (n.readOnly) {
+      if (cmds.length > 0) errors.push(`${label} is read-only, so its doneCommands must be empty; remove the commands or make the node writable.`);
+    } else if (cmds.length === 0) {
+      errors.push(`${label} writes code, so it needs at least one command in doneCommands that exits with code 0 when the work is correct.`);
+    }
+  }
+
+  const planKeys = new Set(plan.nodes.map((n) => n.key));
+  for (const n of plan.nodes) {
+    for (const d of n.dependsOn ?? []) {
+      if (!planKeys.has(d) && !ctx.existingKeys.includes(d)) {
+        errors.push(`Node "${n.key}" has unknown dependency "${d}"; depend only on keys in this plan or existing nodes.`);
+      }
+    }
+  }
+
+  const cycle = findCycle(plan.nodes);
+  if (cycle) errors.push(`The dependencies contain a cycle (${cycle.join(' -> ')}); remove one dependsOn link so the nodes can run in order.`);
+
+  return errors.length === 0 ? { ok: true } : { ok: false, errors };
+}
+
+/** DFS over in-plan dependencies; returns the cycle's key path or null. */
+function findCycle(nodes: PlanNodeSpec[]): string[] | null {
+  const deps = new Map<string, string[]>();
+  for (const n of nodes) deps.set(n.key, (n.dependsOn ?? []).filter((d) => nodes.some((m) => m.key === d)));
+  const state = new Map<string, 1 | 2>(); // 1 = on stack, 2 = done
+  const stack: string[] = [];
+  const visit = (k: string): string[] | null => {
+    if (state.get(k) === 2) return null;
+    if (state.get(k) === 1) return [...stack.slice(stack.indexOf(k)), k];
+    state.set(k, 1);
+    stack.push(k);
+    for (const d of deps.get(k) ?? []) {
+      const c = visit(d);
+      if (c) return c;
+    }
+    stack.pop();
+    state.set(k, 2);
+    return null;
+  };
+  for (const k of deps.keys()) {
+    const c = visit(k);
+    if (c) return c;
+  }
+  return null;
+}

@@ -1,0 +1,118 @@
+import type { NodeStatus } from '../core/types.js';
+import { gateEvidence } from '../gate/doneGate.js';
+import type { PlanLimits, PlanNodeSpec } from './plan.js';
+import type { ChildReport } from './summary.js';
+
+export type Source = 'user' | 'parent' | 'kernel' | { node: string };
+
+/** Every message a node receives starts with its origin; a parent's words are never the user's approval. */
+export function tag(source: Source, text: string): string {
+  const who = typeof source === 'string' ? source : `node ${source.node}`;
+  return `[from: ${who}]\n${text}`;
+}
+
+export const HEADLESS_ANSWER =
+  'No human is available in this run. Decide yourself, state the assumption in your final summary, and continue.';
+
+export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimits }): string {
+  const { limits } = input;
+  return [
+    'You are the master agent of a task that is run as a graph of worker nodes. You plan and coordinate; the workers write the code.',
+    '',
+    'The task, as given by the user:',
+    tag('user', input.taskText),
+    '',
+    'Submit your plan with the `plan_submit` tool. Once the plan is accepted, end your turn. You will be woken up when the child nodes have results.',
+    '',
+    `Available vendors for nodes: ${limits.vendors.join(', ')}. Limits: at most ${limits.maxDepth} level(s) of nodes, ${limits.maxFanout} children per node, ${limits.maxTotalNodes} nodes in total.`,
+    '',
+    'Rules for the plan:',
+    '- By default split into one level only. Do not create nested sub-plans unless the work truly needs them.',
+    '- Put the user interface and the logic of the same feature in the same node.',
+    '- If sibling nodes share an interface, let one node write the interface first and make the other nodes depend on it with dependsOn.',
+    '- Every node that writes code must give check commands in doneCommands. They must be non-interactive and finish within 10 minutes. The kernel runs them inside that node\'s worktree; exit code 0 means pass.',
+    '- Use a read-only node (readOnly: true, no doneCommands) for research.',
+    '- Do not write code yourself unless you are explicitly asked to resolve a merge conflict.',
+    '',
+    'When you are woken up with child reports, first call `report_progress` with the facts you know (`knownFacts`) and the questions that are still open (`openQuestions`). Then choose exactly one kind of action: `task_finish` when the task is complete, `node_message` to send a child more instructions, `node_rerun` to run a failed child again, or `node_add` to add new nodes.',
+  ].join('\n');
+}
+
+export function renderBrief(spec: PlanNodeSpec,
+  siblings: { key: string; title: string; goal: string }[]): string {
+  const checks = spec.doneCommands.length > 0
+    ? spec.doneCommands.map((c) => `- \`${c}\``).join('\n')
+    : 'None. This is a read-only node; finish by reporting what you found.';
+  const sib = siblings.length > 0
+    ? siblings.map((s) => `- ${s.key}: ${s.title} — ${s.goal}`).join('\n')
+    : 'None.';
+  const body = [
+    '## Goal', spec.goal, '',
+    '## Deliverables', spec.deliverables, '',
+    '## Tools and resources', spec.resources?.trim() || 'None.', '',
+    '## Boundaries and non-goals', spec.boundaries?.trim() || 'None.', '',
+    '## Done criteria',
+    spec.doneCommands.length > 0
+      ? 'The kernel will run these commands when you finish; you can also run them yourself:'
+      : 'The kernel runs no commands for this node.',
+    checks, '',
+    '## Siblings', sib, '',
+    '## Relevant memory', 'None yet.', '',
+    'Working rules:',
+    '- Work only in the current directory.',
+    '- Do not run git commit, git merge or git branch; the kernel commits for you.',
+    '- If you are missing information, call `ask_human`.',
+    '- When you finish, summarize in at most 300 words what you did, which files you changed and how you verified it.',
+  ].join('\n');
+  return tag('parent', body);
+}
+
+export function renderWake(input: {
+  reports: ChildReport[]; nodes: { key: string; title: string; status: NodeStatus }[]; note?: string;
+}): string {
+  const parts: string[] = ['Child nodes have finished. Their reports follow.'];
+  if (input.note) parts.push('', input.note);
+  for (const r of input.reports) {
+    const lines = [`### ${r.key}: ${r.title} [${r.status}]`, r.summary];
+    lines.push(r.changedFiles.length > 0 ? `Changed files:\n${r.changedFiles.map((f) => `- ${f}`).join('\n')}` : 'Changed files: none');
+    if (r.gate && !r.gate.passed) lines.push(`Done check failed:\n${gateEvidence(r.gate)}`);
+    if (r.error) lines.push(`Error: ${r.error}`);
+    parts.push('', lines.join('\n'));
+  }
+  parts.push('', 'Node status:', ...input.nodes.map((n) => `- ${n.key}: ${n.title} — ${n.status}`));
+  return tag('kernel', parts.join('\n'));
+}
+
+export function renderFixPrompt(evidence: string, attempt: number, max: number): string {
+  return [
+    `Your done checks failed (attempt ${attempt} of ${max}). Here is the evidence:`,
+    '',
+    evidence,
+    '',
+    'Fix the problem, run the checks yourself, and then finish again.',
+  ].join('\n');
+}
+
+export function renderConflictPrompt(childKey: string, files: string[]): string {
+  return [
+    `Merging the work of node "${childKey}" into the task branch produced conflicts in these files:`,
+    ...files.map((f) => `- ${f}`),
+    '',
+    'Resolve the conflicts yourself: open each file, keep the correct combination of both sides, and remove all conflict markers (<<<<<<<, =======, >>>>>>>). Do not run git commands; the kernel completes the merge when you finish.',
+  ].join('\n');
+}
+
+export function renderReplanPrompt(stallCount: number, replansLeft: number): string {
+  return [
+    `The task has made no progress for ${stallCount} wake-up(s) in a row. You have ${replansLeft} replan(s) left.`,
+    'Rethink the approach: say what is not working, then submit a changed plan with `node_add`, rerun a failed node with `node_rerun`, or finish with `task_finish` if the task cannot be completed.',
+  ].join('\n');
+}
+
+export function renderFinishNudge(): string {
+  return 'You ended your turn without acting. If the task is complete, call `task_finish` with a summary. Otherwise call `report_progress` and then `node_message`, `node_rerun` or `node_add`.';
+}
+
+export function renderPlanNudge(): string {
+  return 'You ended your turn without submitting a plan. Call `plan_submit` with your plan now.';
+}
