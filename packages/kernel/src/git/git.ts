@@ -141,6 +141,11 @@ export async function abortMerge(dir: string): Promise<void> {
   await gitOk(dir, ['merge', '--abort'], 'abort the merge');
 }
 
+/** True while a merge is unfinished in `dir` (its MERGE_HEAD exists). */
+export async function mergeInProgress(dir: string): Promise<boolean> {
+  return (await git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0;
+}
+
 export async function changedFiles(dir: string, base: string, head = 'HEAD'): Promise<string[]> {
   const out = await gitOk(dir, ['diff', '--name-only', '-z', base, head], `diff ${base}..${head}`);
   return out.split('\0').filter((f) => f.length > 0).sort();

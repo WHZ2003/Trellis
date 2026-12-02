@@ -1,46 +1,42 @@
 import type { NodeRecord } from '../core/types.js';
-import { abortMerge, changedFiles, commitAll, finishMerge, inspectRepo, mergeBranch } from '../git/git.js';
+import { abortMerge, changedFiles, commitAll, finishMerge, inspectRepo, mergeBranch, mergeInProgress } from '../git/git.js';
 import type { Db } from '../store/db.js';
 import { getNode, recordMetric, transitionNode, updateNode } from '../store/repo.js';
 import type { NodeRunResult } from './nodeRunner.js';
 import { buildChildReport, type ChildReport } from './summary.js';
 
 export interface MergeContext { db: Db; taskId: string }
-export type ChildMergeResult = { ok: true; commit: string | null } | { ok: false; conflicts: string[] };
+/** `conflicts`: the merge is left in progress; `refused`: nothing was committed or merged. */
+export type ChildMergeResult =
+  | { ok: true; commit: string | null }
+  | { ok: false; conflicts: string[] }
+  | { ok: false; refused: string };
 export type PassedRun = { nodeId: string; result: Extract<NodeRunResult, { status: 'passed' }> };
 
 const label = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
 const mergeMessage = (child: NodeRecord): string => `trellis: merge ${label(child)} (${child.title})`;
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** A merge into a parent worktree that still holds an unfinished merge is refused, and counted as a merge conflict. */
+function refuseUnfinished(ctx: MergeContext, child: NodeRecord): ChildMergeResult {
+  recordMetric(ctx.db, { taskId: ctx.taskId, nodeId: child.id, kind: 'merge_conflict', detail: { unfinished: true } });
+  return { ok: false, refused: 'parent worktree has an unfinished merge' };
+}
+
 /**
  * Merges a child's branch into its parent's worktree (`--no-ff`). A child without a branch (read-only) has
  * nothing to merge. Uncommitted edits in the parent's worktree are committed first, so a stray edit never makes
- * the merge fail. On conflict the merge is LEFT IN PROGRESS for the parent to resolve and a `merge_conflict`
- * metric is recorded. Git failures other than conflicts throw `GitError`.
+ * the merge fail; but while the parent's worktree holds an unfinished merge, nothing is committed or merged
+ * (committing would conclude that merge, conflict markers and all). On conflict the merge is LEFT IN PROGRESS
+ * for the parent to resolve and a `merge_conflict` metric is recorded. Other git failures throw `GitError`.
  */
 export async function mergeChild(ctx: MergeContext, parent: NodeRecord, child: NodeRecord): Promise<ChildMergeResult> {
   if (!child.branch) return { ok: true, commit: null };
+  if (await mergeInProgress(parent.cwd)) return refuseUnfinished(ctx, child);
   await commitAll(parent.cwd, `trellis(${label(parent)}): parent edits`);
   const r = await mergeBranch(parent.cwd, child.branch, mergeMessage(child));
   if (!r.ok) recordMetric(ctx.db, { taskId: ctx.taskId, nodeId: child.id, kind: 'merge_conflict', detail: { files: r.conflicts } });
   return r;
-}
-
-/**
- * Completes a merge the parent was asked to resolve: commits it when no conflict markers remain, otherwise (or
- * when committing fails) aborts it, so the parent's worktree is clean again. Returns the files still conflicted.
- */
-async function completeChildMerge(parent: NodeRecord, child: NodeRecord): Promise<ChildMergeResult> {
-  try {
-    const r = await finishMerge(parent.cwd, mergeMessage(child));
-    if (r.ok) return r;
-    await abortMerge(parent.cwd);
-    return r;
-  } catch (e) {
-    await abortMerge(parent.cwd).catch(() => undefined);
-    throw e;
-  }
 }
 
 /**
@@ -52,6 +48,8 @@ async function completeChildMerge(parent: NodeRecord, child: NodeRecord): Promis
 export class ChildMerges {
   private readonly queue: PassedRun[] = [];
   private conflict: PassedRun | null = null;
+  /** Parents whose unfinished merge could not be aborted: nothing more is merged into them. */
+  private readonly unfinished = new Set<string>();
 
   constructor(private readonly ctx: MergeContext,
     private readonly settled: (child: NodeRecord, report: ChildReport) => Promise<void>) {}
@@ -61,20 +59,29 @@ export class ChildMerges {
   }
 
   /**
-   * Call only while the parent is idle. Completes the conflict the parent was resolving, then merges queued
-   * children until none is left (null) or one conflicts: that merge stays in progress and is returned.
+   * Call only while the parent is idle. Completes the conflict the parent was resolving (commit when no markers
+   * remain, else abort), then merges queued children until none is left (null) or one conflicts: that merge
+   * stays in progress and is returned.
    */
   async drain(): Promise<{ key: string; files: string[] } | null> {
     if (this.conflict) {
       const { nodeId, result } = this.conflict;
       this.conflict = null;
       const child = getNode(this.ctx.db, nodeId)!;
+      const parent = getNode(this.ctx.db, child.parentId!)!;
       let error: string | null = null;
       try {
-        const done = await completeChildMerge(getNode(this.ctx.db, child.parentId!)!, child);
+        const done = await finishMerge(parent.cwd, mergeMessage(child));
         if (!done.ok) error = `merge conflict unresolved: ${done.conflicts.join(', ')}`;
       } catch (e) {
         error = `merge failed: ${errText(e)}`;
+      }
+      if (error) {
+        try {
+          await this.abortUnfinished(parent);
+        } catch (e) {
+          error += `; ${errText(e)}`;
+        }
       }
       await this.settle(child, result, error);
     }
@@ -90,9 +97,15 @@ export class ChildMerges {
     if (!this.conflict) return;
     const parent = getNode(this.ctx.db, getNode(this.ctx.db, this.conflict.nodeId)!.parentId!)!;
     this.conflict = null;
+    await this.abortUnfinished(parent);
+  }
+
+  /** Aborts the merge in progress in the parent's worktree, if any. A failed abort is remembered for that parent. */
+  private async abortUnfinished(parent: NodeRecord): Promise<void> {
     try {
-      await abortMerge(parent.cwd);
+      if (await mergeInProgress(parent.cwd)) await abortMerge(parent.cwd);
     } catch (e) {
+      this.unfinished.add(parent.id);
       throw new Error(`could not abort the merge in ${parent.cwd}: ${errText(e)}`);
     }
   }
@@ -105,9 +118,11 @@ export class ChildMerges {
     // Every writing child goes through the merge, even when the kernel had nothing left to commit (the agent may
     // have committed itself); only read-only children (no branch) skip it.
     if (child.branch) {
+      const parent = getNode(db, child.parentId!)!;
       try {
-        const merged = await mergeChild(this.ctx, getNode(db, child.parentId!)!, child);
-        if (!merged.ok) {
+        const merged = this.unfinished.has(parent.id) ? refuseUnfinished(this.ctx, child) : await mergeChild(this.ctx, parent, child);
+        if (!merged.ok && 'refused' in merged) error = merged.refused;
+        else if (!merged.ok) {
           this.conflict = run;
           return { key: label(child), files: merged.conflicts };
         }

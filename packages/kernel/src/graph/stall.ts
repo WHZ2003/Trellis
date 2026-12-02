@@ -3,31 +3,34 @@ import { appendLedger } from '../store/repo.js';
 import { afterReplan, isStalled, nextStall, type GraphLimits, type StallState } from './scheduler.js';
 
 /**
- * One parent's progress bookkeeping (§7.7): what its children achieved since the last check, the stall counter,
+ * One parent's progress bookkeeping (§7.7): what its children achieved in the open round, the stall counter,
  * and the kernel's entries in the parent's progress ledger. The orchestrator decides what a stall leads to.
  */
 export class StallWatch {
   private state: StallState = { count: 0, replans: 0 };
-  private done = 0;
-  private merges = 0;
+  private passed = 0;
+  private commits = 0;
 
   constructor(private readonly db: Db, private readonly taskId: string, private readonly parentId: string,
     private readonly limits: Pick<GraphLimits, 'stallThreshold' | 'maxReplans'>) {}
 
-  /** A child finished as done; `merged` when its branch was merged into the parent. */
-  childDone(merged: boolean): void {
-    this.done++;
-    if (merged) this.merges++;
+  /**
+   * A child passed its done gate: progress for the round open right now, even though its merge may wait until the
+   * parent's turn ends. `committed` when the kernel committed work of the child (a commit to merge).
+   */
+  childPassed(committed: boolean): void {
+    this.passed++;
+    if (committed) this.commits++;
   }
 
   /**
-   * Closes a round (a wake-up or replan turn of the parent): updates the stall counter from what happened since
-   * the last check and the parent's own `looping` report, and writes the kernel's ledger entry. True when stalled.
+   * Closes a round (the parent's wake-up turn ended): updates the stall counter from what happened in the round and
+   * the parent's own `looping` report, and writes the kernel's ledger entry. True when stalled.
    */
   endRound(round: number, agentLooping: boolean): boolean {
-    const facts = { childrenFinishedDone: this.done, mergedCommits: this.merges, agentLooping };
-    this.done = 0;
-    this.merges = 0;
+    const facts = { childrenFinishedDone: this.passed, mergedCommits: this.commits, agentLooping };
+    this.passed = 0;
+    this.commits = 0;
     this.state = nextStall(this.state, facts);
     const progressed = this.state.count === 0;
     const stalled = isStalled(this.state, this.limits.stallThreshold);
@@ -37,7 +40,7 @@ export class StallWatch {
       taskId: this.taskId, parentNodeId: this.parentId, round, source: 'kernel',
       entry: {
         satisfied: false, looping: !progressed || agentLooping, progressing: progressed, next,
-        note: `children done: ${facts.childrenFinishedDone}; merges: ${facts.mergedCommits}; agent reported looping: ${agentLooping}`,
+        note: `children passed: ${facts.childrenFinishedDone}; commits: ${facts.mergedCommits}; agent reported looping: ${agentLooping}`,
       },
     });
     return stalled;

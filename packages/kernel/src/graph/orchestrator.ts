@@ -42,7 +42,7 @@ type Ending =
   | { kind: 'fail'; error: string }
   | { kind: 'stop'; reason: 'canceled' | 'timeout' };
 
-/** Why a master turn runs; only wake-ups and replans close a stall-check round. */
+/** Why a master turn runs; only a wake-up turn closes a stall-check round. */
 type TurnKind = 'plan' | 'wake' | 'nudge' | 'replan' | 'conflict';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -197,12 +197,12 @@ class GraphRun {
       if (this.planNudges >= this.limits.planNudges) return { kind: 'fail', error: 'master produced no plan' };
       return this.nudge('plan', renderPlanNudge());
     }
-    return kind === 'wake' || kind === 'replan' ? this.checkStall() : null;
+    return kind === 'wake' ? this.checkStall() : null;
   }
 
   /**
-   * Closes a stall-check round. A stalled master moves to `stalled`; with replans left and approval it gets a
-   * replan turn, otherwise the task fails.
+   * Closes a stall-check round (only a wake-up turn does). A stalled master moves to `stalled`; with replans left
+   * and approval it gets a replan turn, whose effects count in the next round; otherwise the task fails.
    */
   private async checkStall(): Promise<Ending | null> {
     const { db, taskId, masterId } = this;
@@ -227,6 +227,7 @@ class GraphRun {
     this.runs.delete(nodeId);
     this.host?.unregister(nodeId);
     if (result.status === 'passed') {
+      this.stall!.childPassed(result.commit !== null);
       this.merges!.push({ nodeId, result });
       return;
     }
@@ -356,12 +357,10 @@ class GraphRun {
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
   }
 
-  /** A merge is over: its report goes to the next wake-up; a done child counts as progress. */
+  /** A merge is over: its report goes to the next wake-up. */
   private async childMerged(child: NodeRecord, report: ChildReport): Promise<void> {
     this.reports.push(report);
-    if (report.status !== 'done') return;
-    this.stall!.childDone(child.branch !== null);
-    if (child.readOnly) await this.ws!.drop(child.id);
+    if (report.status === 'done' && child.readOnly) await this.ws!.drop(child.id);
   }
 
   private async conclude(ending: Ending): Promise<GraphRunResult> {

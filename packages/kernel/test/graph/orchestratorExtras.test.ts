@@ -516,17 +516,107 @@ test('a master that makes no progress is marked stalled, replanned up to the cap
   expect(r).toMatchObject({ status: 'failed', error: 'stalled after 1 replans', mergedToTarget: false });
   expect(countMetrics(db, r.taskId)).toMatchObject({ stall: 2, replan: 1, auto_approval: 2 }); // plan + replan
   expect(getNode(db, r.masterNodeId)).toMatchObject({ status: 'failed', error: 'stalled after 1 replans' });
-  // plan, wake, wake (stall 1), replan turn, wake (stall 2)
-  expect(h.masterCalls()).toHaveLength(5);
+  // plan, wake, wake (stall 1), replan turn (closes no round), wake, wake (stall 2)
+  expect(h.masterCalls()).toHaveLength(6);
   const replans = prompts.filter(isReplan);
   expect(replans).toHaveLength(1);
   expect(replans[0]!.startsWith('[from: kernel]\n')).toBe(true);
   expect(replans[0]).toContain('0 replan(s) left');
-  expect(prompts.filter(isWake)).toHaveLength(3);
+  expect(prompts.filter(isWake)).toHaveLength(4);
   const ledger = listLedger(db, r.taskId, r.masterNodeId);
   const kernel = ledger.filter((e) => e.source === 'kernel');
-  expect(kernel).toHaveLength(4); // one per wake or replan turn
+  expect(kernel).toHaveLength(4); // one per wake turn
   expect(kernel.every((e) => e.entry.satisfied === false && e.entry.looping && !e.entry.progressing)).toBe(true);
+}, T);
+
+test('a child that passes its gate during a wake turn counts as progress for that round (barrier off)', async () => {
+  let failedWakes = 0;
+  let betaHandledDuringTurn = false;
+  let secondWake = false;
+  const write = 'Now write alpha.txt.';
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha'), spec('beta')] });
+    else if (isWake(i.prompt) && allChildrenDone(i.node.taskId)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    else if (isWake(i.prompt) && i.prompt.includes('### alpha: Title alpha [failed]')) {
+      failedWakes++;
+      if (failedWakes === 1) await tools.nodeMessage(i.node.id, { key: 'alpha', message: 'Try again.' });
+      else {
+        // The stallThreshold-th wake without progress so far: beta passes its gate while this turn is open.
+        secondWake = true;
+        await tools.nodeMessage(i.node.id, { key: 'alpha', message: write });
+        const betaId = childByKey(i.node.taskId, 'beta')[0]!.id;
+        await until(() => !h.host.registered().has(betaId));
+        betaHandledDuringTurn = !h.host.registered().has(betaId);
+      }
+    }
+    return {};
+  }, async (i) => {
+    if (i.node.key === 'beta') {
+      await until(() => secondWake);
+      return writeOwnFile(i);
+    }
+    return i.prompt === tag('parent', write) ? writeOwnFile(i) : { finalText: 'not yet' };
+  }, { limits: { barrier: false, stallThreshold: 2, maxReplans: 0 } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(betaHandledDuringTurn).toBe(true);
+  expect(r.error).toBeUndefined();
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(countMetrics(db, r.taskId).stall).toBe(0);
+  const kernel = listLedger(db, r.taskId, r.masterNodeId).filter((e) => e.source === 'kernel');
+  expect(kernel.slice(0, 2).map((e) => e.entry.progressing)).toEqual([false, true]);
+}, T);
+
+test('a replan turn closes no stall round, so a child it reopens shows progress at the next wake', async () => {
+  const write = 'Write alpha.txt now.';
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isReplan(i.prompt)) await tools.nodeMessage(i.node.id, { key: 'alpha', message: write });
+    else if (i.prompt.startsWith('[from: kernel]\nYou ended your turn without acting')) {
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {}; // wake-ups: no action, so the first one stalls and the one after alpha passed is a plain round
+  }, async (i) => (i.prompt === tag('parent', write) ? writeOwnFile(i) : { finalText: 'not yet' }),
+  { limits: { stallThreshold: 1, maxReplans: 2 } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r.error).toBeUndefined();
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(countMetrics(db, r.taskId)).toMatchObject({ stall: 1, replan: 1 });
+  const kernel = listLedger(db, r.taskId, r.masterNodeId).filter((e) => e.source === 'kernel');
+  expect(kernel.map((e) => e.entry.progressing)).toEqual([false, true]); // the stalled wake, then the wake after alpha passed
+}, T);
+
+test('a child is not merged into a parent worktree that holds an unfinished merge', async () => {
+  let masterBranch = '';
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) {
+      await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+      // Simulates a merge whose abort failed: a real conflicting merge left in progress in the master worktree.
+      const cwd = i.node.cwd;
+      masterBranch = git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD');
+      git(cwd, 'checkout', '-q', '-b', 'side');
+      fs.writeFileSync(path.join(cwd, 'README.md'), '# side\n');
+      git(cwd, 'commit', '-qam', 'side edit');
+      git(cwd, 'checkout', '-q', masterBranch);
+      fs.writeFileSync(path.join(cwd, 'README.md'), '# master\n');
+      git(cwd, 'commit', '-qam', 'master edit');
+      expect(() => git(cwd, 'merge', 'side')).toThrow();
+    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'unfinished merge' });
+    return {};
+  }, writeOwnFile);
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'failed', error: 'master reported failure', mergedToTarget: false });
+  expect(childByKey(r.taskId, 'alpha')[0]).toMatchObject({ status: 'failed', error: 'parent worktree has an unfinished merge' });
+  expect(countMetrics(db, r.taskId).merge_conflict).toBe(1);
+  const history = git(repo.dir, 'log', '-p', '-m', '--format=%s', masterBranch); // -m: merge commits show their diffs too
+  expect(history).not.toMatch(/^\+<{7}/m); // no commit on the master branch carries conflict markers
+  expect(history).not.toContain('parent edits');
+  expect(git(repo.dir, 'rev-parse', 'main')).toBe(repo.head);
 }, T);
 
 test('report_progress is stored in the ledger and a looping master counts as no progress', async () => {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
   GitError, abortMerge, addWorktree, branchName, changedFiles, commitAll, deleteBranch, finishMerge,
-  headCommit, inspectRepo, mergeBranch, removeWorktree,
+  headCommit, inspectRepo, mergeBranch, mergeInProgress, removeWorktree,
 } from '../../src/git/git.js';
 import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
 
@@ -130,6 +130,20 @@ describe('worktrees, commits and merges', () => {
     expect(m).toEqual({ ok: false, conflicts: ['same.txt'] });
     await abortMerge(r.dir);
     expect(g(r.dir, 'status', '--porcelain')).toBe('');
+  });
+
+  test('mergeInProgress is true only while a merge is unfinished, also in a linked worktree', async () => {
+    const r = await conflictSetup();
+    const wt = tempWorktreePath(r.dir, 'wt c');
+    expect(await mergeInProgress(r.dir)).toBe(false);
+    expect((await mergeBranch(r.dir, 'trellis/t1/c-v1', 'trellis: merge c')).ok).toBe(false);
+    expect(await mergeInProgress(r.dir)).toBe(true);
+    await abortMerge(r.dir);
+    expect(await mergeInProgress(r.dir)).toBe(false);
+    expect(await mergeInProgress(wt)).toBe(false);
+    expect((await mergeBranch(wt, 'main', 'merge main into c')).ok).toBe(false);
+    expect(await mergeInProgress(wt)).toBe(true);
+    expect(await mergeInProgress(r.dir)).toBe(false);
   });
 
   test('finishMerge refuses while conflict markers remain, then commits once resolved', async () => {
