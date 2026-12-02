@@ -36,6 +36,7 @@ test('planner prompt names the tools and the rules', () => {
   for (const s of ['plan_submit', 'report_progress', 'knownFacts', 'openQuestions', 'task_finish', 'node_message',
     'node_rerun', 'node_add', 'claude', 'codex', '[from: user]', 'Build X']) expect(p).toContain(s);
   expect(p).toMatch(/node_rerun[^\n]*doneCommands/); // a wrong check can be corrected
+  expect(p).toContain('`node_message` to send a failed child new instructions');
 });
 
 const SHELL_RULES = "in the node's working directory; it must exit 0 to pass. Avoid shell-specific syntax (no single-quoted globs, no PowerShell cmdlets).";
@@ -90,6 +91,7 @@ test('fix prompt carries evidence and attempt counter', () => {
   const p = renderFixPrompt('$ npm test\nexit code 1', 2, 3);
   expect(p).toContain('$ npm test\nexit code 1');
   expect(p).toContain('attempt 2 of 3');
+  expect(p).toContain('If your tools allow it, you can also run these checks yourself.');
 });
 
 test('conflict prompt lists files and demands marker removal', () => {

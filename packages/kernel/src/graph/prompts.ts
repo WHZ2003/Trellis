@@ -40,7 +40,7 @@ export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimit
     '- Use a read-only node (readOnly: true, no doneCommands) for research.',
     '- Do not write code yourself unless you are explicitly asked to resolve a merge conflict.',
     '',
-    'When you are woken up with child reports, first call `report_progress` with the facts you know (`knownFacts`) and the questions that are still open (`openQuestions`). Then choose exactly one kind of action: `task_finish` when the task is complete, `node_message` to send a child more instructions, `node_rerun` to run a failed child again (with corrected `doneCommands` if its check command was wrong), or `node_add` to add new nodes.',
+    'When you are woken up with child reports, first call `report_progress` with the facts you know (`knownFacts`) and the questions that are still open (`openQuestions`). Then choose exactly one kind of action: `task_finish` when the task is complete, `node_message` to send a failed child new instructions, `node_rerun` to run a failed child again (with corrected `doneCommands` if its check command was wrong), or `node_add` to add new nodes.',
   ].join('\n');
 }
 
@@ -97,7 +97,7 @@ export function renderFixPrompt(evidence: string, attempt: number, max: number):
     '',
     evidence,
     '',
-    'Fix the problem, run the checks yourself, and then finish again.',
+    'Fix the problem, then finish again. If your tools allow it, you can also run these checks yourself.',
   ].join('\n');
 }
 

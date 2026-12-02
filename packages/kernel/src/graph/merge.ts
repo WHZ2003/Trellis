@@ -161,12 +161,17 @@ export class ChildMerges {
 /**
  * Merges `branch` into the user's checkout with the user's own hooks and signing, but only while it still has
  * `expected.branch` checked out at `expected.head` with a clean tree. A conflicting merge, or one a hook or signing
- * failure left unfinished, is aborted. Returns why it did not merge, or null.
+ * failure left unfinished, is aborted; a merge the user left unfinished is not touched at all. Returns why it did
+ * not merge, or null.
  */
 export async function mergeIntoTarget(
   repoPath: string, branch: string, expected: { branch: string; head: string }, message: string,
 ): Promise<string | null> {
   try {
+    // The user's own unfinished merge is theirs to conclude; nothing here may touch it.
+    if (await mergeInProgress(repoPath)) {
+      return `your repository has an unfinished merge; finish or abort it, then merge ${branch} yourself`;
+    }
     const now = await inspectRepo(repoPath);
     if (now.branch !== expected.branch) return `the repository has ${now.branch} checked out instead of ${expected.branch}`;
     if (now.head !== expected.head) return `${expected.branch} has new commits since the task started`;

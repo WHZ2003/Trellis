@@ -269,7 +269,37 @@ test('a master whose edits cannot be committed at the finish is not merged into 
 
   expect(r).toMatchObject({ status: 'done', mergedToTarget: false, keptWorktrees: true });
   expect(git(repo.dir, 'rev-parse', 'main')).toBe(repo.head);
-  expect(notices.some((n) => n.includes("could not commit the master's edits") && n.includes('index.lock'))).toBe(true);
+  const master = getNode(db, r.masterNodeId)!;
+  const note = notices.find((n) => n.includes("the master's last edits could not be committed"));
+  expect(note).toContain('index.lock');
+  expect(note).toContain(`They are in ${master.cwd}; the merged result is on branch ${git(master.cwd, 'rev-parse', '--abbrev-ref', 'HEAD')}.`);
+}, T);
+
+test('an unfinished merge in the user\'s repository is left alone: the task is done but not merged (R3)', async () => {
+  const notices: string[] = [];
+  let masterBranch = '';
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt)) {
+      masterBranch = git(i.node.cwd, 'rev-parse', '--abbrev-ref', 'HEAD');
+      // The user starts a merge in their own checkout and does not conclude it; main keeps its head.
+      git(repo.dir, 'checkout', '-q', '-b', 'side');
+      fs.writeFileSync(path.join(repo.dir, 'side.txt'), 'side\n');
+      git(repo.dir, 'add', 'side.txt');
+      git(repo.dir, 'commit', '-q', '-m', 'side');
+      git(repo.dir, 'checkout', '-q', 'main');
+      git(repo.dir, 'merge', '--no-commit', '--no-ff', 'side');
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'done' });
+    }
+    return {};
+  }, writeOwnFile, { onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: false, keptWorktrees: true });
+  expect(git(repo.dir, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')).toMatch(/^[0-9a-f]{40}$/); // still there
+  expect(git(repo.dir, 'rev-parse', 'main')).toBe(repo.head);
+  expect(notices.some((n) => n.includes(`your repository has an unfinished merge; finish or abort it, then merge ${masterBranch} yourself`))).toBe(true);
 }, T);
 
 test('node_message reopens a failed child in the same session and worktree', async () => {

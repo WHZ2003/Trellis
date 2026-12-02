@@ -393,7 +393,8 @@ class GraphRun {
     updateNode(db, this.masterId, { summary });
     transitionNode(db, this.masterId, 'verifying');
     const target = this.repo.branch;
-    let problem = await this.commitMasterEdits();
+    const committed = await this.commitMasterEdits();
+    let problem = committed.problem;
     const approved = problem === null && await requestApproval(db, this.taskId, input.human, 'final_merge',
       `Merge ${this.masterBranch} into ${target} in ${input.repoPath}`);
     if (this.stopReason) return this.conclude({ kind: 'stop', reason: this.stopReason });
@@ -403,7 +404,7 @@ class GraphRun {
         : 'the final merge was not approved';
     }
     if (problem) {
-      this.notice(`The task finished, but Trellis did not merge it into ${target}: ${problem}. The result is on branch ${this.masterBranch}; to merge it yourself, run in ${input.repoPath}: git merge ${this.masterBranch}`);
+      this.notice(committed.notice ?? `The task finished, but Trellis did not merge it into ${target}: ${problem}. The result is on branch ${this.masterBranch}; to merge it yourself, run in ${input.repoPath}: git merge ${this.masterBranch}`);
     } else {
       await this.ws!.removeAll();
     }
@@ -415,17 +416,19 @@ class GraphRun {
 
   /**
    * Commits what the master wrote since the last merge into its worktree (or at all, with no writing child), so
-   * the final merge takes it along. Returns why that is not possible, or null.
+   * the final merge takes it along. Returns why that is not possible (`problem`, with the `notice` for the user
+   * when the generic one would mislead), or a null problem.
    */
-  private async commitMasterEdits(): Promise<string | null> {
+  private async commitMasterEdits(): Promise<{ problem: string | null; notice?: string }> {
     const master = getNode(this.db, this.masterId)!;
     try {
-      if (await mergeInProgress(master.cwd)) return 'the master worktree has an unfinished merge';
+      if (await mergeInProgress(master.cwd)) return { problem: 'the master worktree has an unfinished merge' };
       const { skipped } = await commitParentEdits(master);
       if (skipped.length > 0) this.notice(`Trellis did not commit build artefacts of the master: ${cappedList(skipped).join(', ')}`);
-      return null;
+      return { problem: null };
     } catch (e) {
-      return `could not commit the master's edits: ${errText(e)}`;
+      const why = `the master's last edits could not be committed: ${errText(e)}`;
+      return { problem: why, notice: `${why}. They are in ${master.cwd}; the merged result is on branch ${this.masterBranch}.` };
     }
   }
 
