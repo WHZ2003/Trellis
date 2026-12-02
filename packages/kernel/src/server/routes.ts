@@ -1,7 +1,7 @@
 import type { ControlReply, GraphControl, RerunEdits } from '../graph/control.js';
 import { computeGraphMetricsForTask } from '../graph/metrics.js';
 import type { Db } from '../store/db.js';
-import { getNode, getTask, listEventsPage, RequestClosedError } from '../store/repo.js';
+import { getNode, getTask, listEventsBefore, listEventsPage, RequestClosedError } from '../store/repo.js';
 import type { HumanResponse } from '../human/uiChannel.js';
 import type { EventsPage, NewTaskRequest, SessionInfo } from './apiTypes.js';
 import { nodeDiff } from './diff.js';
@@ -147,13 +147,24 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
       if (!getNode(db, id)) return fail(404, 'node not found');
       const after = intParam(req.query, 'after', 0);
+      const before = intParam(req.query, 'before', 0);
       const limit = intParam(req.query, 'limit', 1);
       if (after === null) return fail(400, 'after must be a non-negative integer');
+      if (before === null) return fail(400, 'before must be a non-negative integer');
       if (limit === null) return fail(400, 'limit must be a positive integer');
+      if (after !== undefined && before !== undefined) return fail(400, 'after and before cannot be combined');
       const take = Math.min(limit ?? DEFAULT_EVENTS_LIMIT, MAX_EVENTS_LIMIT);
-      const { events, more } = listEventsPage(db, id, after ?? 0, take);
-      const last = events[events.length - 1];
-      const page: EventsPage = { events, nextAfter: more && last ? last.seq : null };
+      let page: EventsPage;
+      if (after === undefined) {
+        // Backward paging: the tail, or the events just before `before`.
+        const { events, more } = listEventsBefore(db, id, before, take);
+        const first = events[0];
+        page = { events, nextAfter: null, prevBefore: more && first ? first.seq : null };
+      } else {
+        const { events, more } = listEventsPage(db, id, after, take);
+        const last = events[events.length - 1];
+        page = { events, nextAfter: more && last ? last.seq : null };
+      }
       return ok(page);
     }
     if (a === 'nodes' && id !== undefined && b === 'diff' && seg.length === 4) {

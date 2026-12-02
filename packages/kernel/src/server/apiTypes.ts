@@ -50,7 +50,8 @@ export interface TaskSnapshot {
   estimateUsd: number | null;
 }
 
-export interface EventsPage { events: StoredEvent[]; nextAfter: number | null }
+/** `after` pages forward (`nextAfter`); `before` or neither pages backward from the tail (`prevBefore`, the oldest seq returned, null when nothing is older). */
+export interface EventsPage { events: StoredEvent[]; nextAfter: number | null; prevBefore?: number | null }
 export interface DiffView { text: string; truncated: boolean }
 export interface SessionInfo { serverId: string; repoPath: string; running: string[] }
 

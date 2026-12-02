@@ -21,11 +21,9 @@ function NodeColumn(props: {
 }) {
   const { api, node, taskRunning, requests, pin, renderRequest } = props;
   const [tab, setTab] = useState<Tab>('conversation');
-  const [visited, setVisited] = useState<ReadonlySet<Tab>>(new Set<Tab>(['conversation']));
   const [draft, setDraft] = useState<Draft>({ role: node.role, model: node.model ?? '' });
-  const choices = node.vendor === 'fake' ? [] : MODEL_CHOICES[node.vendor];
+  const choices = node.vendor === 'claude' ? MODEL_CHOICES.claude : [];
   const pinned = pin.pinnedId === node.id;
-  const select = (t: Tab): void => { setTab(t); setVisited((v) => new Set([...v, t])); };
   const style = { '--vendor': `var(--vendor-${node.vendor})` } as CSSProperties;
 
   return (
@@ -65,10 +63,10 @@ function NodeColumn(props: {
       <div role="tablist" aria-label={S.panel.tabs.group} className="tabs">
         {TABS.map((t) => (
           <button key={t} type="button" role="tab" id={`tab-${node.id}-${t}`} aria-selected={tab === t} aria-controls={`tabpanel-${node.id}-${t}`}
-            className={tab === t ? 'tab is-active' : 'tab'} onClick={() => select(t)}>{S.panel.tabs[t]}</button>
+            className={tab === t ? 'tab is-active' : 'tab'} onClick={() => setTab(t)}>{S.panel.tabs[t]}</button>
         ))}
       </div>
-      {TABS.filter((t) => visited.has(t)).map((t) => (
+      {TABS.filter((t) => t === 'conversation' || t === tab).map((t) => (
         <div key={t} role="tabpanel" id={`tabpanel-${node.id}-${t}`} aria-labelledby={`tab-${node.id}-${t}`} className="tabpanel" hidden={tab !== t}>
           {t === 'conversation' && <Conversation api={api} nodeId={node.id} />}
           {t === 'changes' && <ChangesTab api={api} nodeId={node.id} />}

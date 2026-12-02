@@ -97,30 +97,34 @@ test('file changes, usage and notices are system rows; a failed turn too; sessio
 const page = (events: StoredEvent[], nextAfter: number | null): EventsPage => ({ events, nextAfter });
 const many = (from: number, to: number): StoredEvent[] => Array.from({ length: to - from + 1 }, (_, i) => text(from + i, `msg ${from + i}`));
 
-/** A fake API holding `total` events; pages forward by `after` like the service. */
+/** A fake API holding `total` events; pages like the service: `after` forward, `before` (or neither) backward from the tail. */
 function fakeApi(total: number) {
   const all = many(1, total);
-  const getEvents = vi.fn(async (_id: string, after = 0, limit = 100): Promise<EventsPage> => {
-    const rest = all.filter((e) => e.seq > after);
-    const events = rest.slice(0, limit);
-    return page(events, rest.length > limit ? events[events.length - 1]!.seq : null);
+  const getEvents = vi.fn(async (_id: string, after?: number, limit = 100, before?: number): Promise<EventsPage> => {
+    if (after !== undefined) {
+      const rest = all.filter((e) => e.seq > after);
+      const events = rest.slice(0, limit);
+      return page(events, rest.length > limit ? events[events.length - 1]!.seq : null);
+    }
+    const older = all.filter((e) => before === undefined || e.seq < before);
+    const events = older.slice(-limit);
+    return { events, nextAfter: null, prevBefore: older.length > limit ? events[0]!.seq : null };
   });
   return { api: { getEvents }, all };
 }
 
-test('Conversation renders only the latest 500 of 3000 events and reveals earlier ones on demand', async () => {
+test('opening loads only the tail: the first request is the 500-event tail, with no full-history walk', async () => {
   const { api } = fakeApi(3000);
   const { container } = render(<Conversation api={api} nodeId="n1" />);
   await screen.findByText('msg 3000');
+  expect(api.getEvents.mock.calls).toEqual([['n1', undefined, 500]]);
   expect(container.querySelectorAll('.conv-text')).toHaveLength(500);
   expect(screen.queryByText('msg 2500')).toBeNull();
   expect(screen.getByText('msg 2501')).toBeTruthy();
-  const calls = api.getEvents.mock.calls.length;
-  expect(calls).toBeGreaterThanOrEqual(3); // pages of 1000 until nextAfter is null
 
   fireEvent.click(screen.getByRole('button', { name: S.conversation.loadOlder }));
   await waitFor(() => expect(container.querySelectorAll('.conv-text')).toHaveLength(1000));
-  expect(api.getEvents.mock.calls.length).toBeGreaterThan(calls);
+  expect(api.getEvents.mock.calls[1]).toEqual(['n1', undefined, 500, 2501]);
   expect(screen.getByText('msg 2001')).toBeTruthy();
 });
 
@@ -131,10 +135,11 @@ test('scrolling to the top loads the earlier page too; no button when nothing is
   const list = container.querySelector('.conversation') as HTMLElement;
   fireEvent.scroll(list, { target: { scrollTop: 0 } });
   await waitFor(() => expect(container.querySelectorAll('.conv-text')).toHaveLength(700));
+  expect(api.getEvents.mock.calls[1]).toEqual(['n1', undefined, 500, 201]);
   expect(screen.queryByRole('button', { name: S.conversation.loadOlder })).toBeNull();
 });
 
-test('a change message for the node appends the new events; other nodes are ignored', async () => {
+test('a change message for the node appends with an after cursor; other nodes are ignored', async () => {
   const { api, all } = fakeApi(3);
   const bus = createChangeBus();
   render(<ChangeBusProvider bus={bus}><Conversation api={api} nodeId="n1" /></ChangeBusProvider>);
@@ -147,6 +152,23 @@ test('a change message for the node appends the new events; other nodes are igno
   await screen.findByText('msg 4');
   expect(api.getEvents.mock.calls.at(-1)?.[1]).toBe(3); // after the last seq it already has
   expect(screen.getAllByText(/^msg \d$/)).toHaveLength(4);
+});
+
+test('memory stays bounded: a refresh that leaves more than 1000 events drops the oldest, which show earlier can fetch again', async () => {
+  const { api, all } = fakeApi(900);
+  const bus = createChangeBus();
+  const { container } = render(<ChangeBusProvider bus={bus}><Conversation api={api} nodeId="n1" /></ChangeBusProvider>);
+  await screen.findByText('msg 900');
+  expect(container.querySelectorAll('.conv-text')).toHaveLength(500);
+  fireEvent.click(screen.getByRole('button', { name: S.conversation.loadOlder }));
+  await waitFor(() => expect(container.querySelectorAll('.conv-text')).toHaveLength(900));
+  all.push(...many(901, 1100));
+  act(() => bus.emit({ type: 'change', taskId: 't', nodeId: 'n1', kind: 'event' }));
+  await screen.findByText('msg 1100');
+  expect(container.querySelectorAll('.conv-text')).toHaveLength(1000);
+  expect(screen.queryByText('msg 100')).toBeNull();
+  expect(screen.getByText('msg 101')).toBeTruthy();
+  expect(screen.getByRole('button', { name: S.conversation.loadOlder })).toBeTruthy();
 });
 
 test('tool rows are collapsed until opened; long output shows the start and an expand button', async () => {

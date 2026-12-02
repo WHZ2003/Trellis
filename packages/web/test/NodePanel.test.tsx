@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import type { DiffView, EventsPage, HumanRequestView, NodeView, TaskSnapshot } from '@trellis/api';
+import { ChangeBusProvider, createChangeBus } from '../src/api/changeBus';
 import { TaskView } from '../src/app/TaskView';
 import { resolveSelection } from '../src/app/selection';
 import { ChangesTab, parseDiff } from '../src/panel/ChangesTab';
@@ -27,7 +28,7 @@ const snapshot = (nodes: NodeView[], over: Partial<TaskSnapshot> = {}, status: '
   requests: [], estimateUsd: null, ...over,
 });
 
-const emptyPage = async (_nodeId: string, _after?: number, _limit?: number): Promise<EventsPage> => ({ events: [], nextAfter: null });
+const emptyPage = async (_nodeId: string, _after?: number, _limit?: number, _before?: number): Promise<EventsPage> => ({ events: [], nextAfter: null });
 const api = (diff: DiffView = { text: '', truncated: false }) => ({
   getEvents: vi.fn(emptyPage), getDiff: vi.fn(async () => diff), nodeAction: vi.fn(async () => ({ ok: true, text: 'ok' })),
 });
@@ -46,10 +47,36 @@ test('header shows name, vendor mark, status, editable role, model choices and a
   const model = screen.getByLabelText(S.panel.model) as HTMLInputElement;
   expect(model.value).toBe('gpt-5');
   const listId = model.getAttribute('list')!;
-  expect(document.getElementById(listId)!.querySelectorAll('option').length).toBeGreaterThan(0);
+  expect(document.getElementById(listId)).toBeTruthy();
   const account = screen.getByLabelText(S.panel.account) as HTMLSelectElement;
   expect(account.disabled).toBe(true);
   expect(screen.getByText(S.panel.accountHint)).toBeTruthy();
+});
+
+test('Codex gets free text only; Claude gets the aliases', () => {
+  const { unmount } = render(<NodePanel api={api()} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} />);
+  const codexList = document.getElementById((screen.getByLabelText(S.panel.model) as HTMLInputElement).getAttribute('list')!)!;
+  expect(codexList.querySelectorAll('option')).toHaveLength(0);
+  unmount();
+  render(<NodePanel api={api()} snapshot={snapshot([master, node()])} selectedId="m" pin={noPin} />);
+  const claudeList = document.getElementById((screen.getByLabelText(S.panel.model) as HTMLInputElement).getAttribute('list')!)!;
+  expect([...claudeList.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual(['opus', 'sonnet', 'haiku']);
+});
+
+test('the diff is fetched only while the changes tab is visible, also on event pings', async () => {
+  const a = api({ text: '', truncated: false });
+  const bus = createChangeBus();
+  render(<ChangeBusProvider bus={bus}><NodePanel api={a} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} /></ChangeBusProvider>);
+  act(() => bus.emit({ type: 'change', taskId: 't1', nodeId: 'n1', kind: 'event' }));
+  expect(a.getDiff).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('tab', { name: S.panel.tabs.changes }));
+  await waitFor(() => expect(a.getDiff).toHaveBeenCalledTimes(1));
+  act(() => bus.emit({ type: 'change', taskId: 't1', nodeId: 'n1', kind: 'event' }));
+  await waitFor(() => expect(a.getDiff).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole('tab', { name: S.panel.tabs.conversation }));
+  act(() => bus.emit({ type: 'change', taskId: 't1', nodeId: 'n1', kind: 'event' }));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(a.getDiff).toHaveBeenCalledTimes(2);
 });
 
 test('without a selection the placeholder shows', () => {

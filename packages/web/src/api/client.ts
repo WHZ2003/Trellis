@@ -46,9 +46,11 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
   return {
     listTasks: () => call<TaskSummary[]>('/api/tasks'),
     getTask: (taskId: string) => call<TaskSnapshot>(`/api/tasks/${seg(taskId)}`),
-    getEvents: (nodeId: string, after?: number, limit?: number) => {
+    /** `after` pages forward; `before` (or neither) pages backward from the tail. They cannot be combined. */
+    getEvents: (nodeId: string, after?: number, limit?: number, before?: number) => {
       const q = new URLSearchParams();
       if (after !== undefined) q.set('after', String(after));
+      if (before !== undefined) q.set('before', String(before));
       if (limit !== undefined) q.set('limit', String(limit));
       const qs = q.toString();
       return call<EventsPage>(`/api/nodes/${seg(nodeId)}/events${qs === '' ? '' : `?${qs}`}`);

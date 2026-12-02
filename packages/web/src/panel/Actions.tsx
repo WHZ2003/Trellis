@@ -5,8 +5,8 @@ import { S } from '../strings';
 
 /** Common model names per vendor, offered as suggestions (the field also takes any other text). */
 export const MODEL_CHOICES: Record<Vendor, string[]> = {
-  claude: ['opus', 'sonnet', 'haiku'],
-  codex: ['gpt-5-codex', 'gpt-5'],
+  claude: ['opus', 'sonnet', 'haiku'], // aliases the Claude CLI accepts
+  codex: [], // free text only
 };
 export const VENDORS: Vendor[] = ['claude', 'codex'];
 

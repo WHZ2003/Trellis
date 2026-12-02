@@ -9,19 +9,21 @@ test('client calls each route with the cookie only (no token header) and throws 
   const api = createApi(f);
   await api.listTasks();
   await api.getEvents('n 1', 5, 50);
+  await api.getEvents('n1', undefined, 500, 2001);
+  await api.getEvents('n1');
   await api.getDiff('n1');
   await api.getMetrics('t1');
   await api.cancelTask('t1');
   const urls = f.mock.calls.map((c) => String(c[0]));
   expect(urls).toEqual([
-    '/api/tasks', '/api/nodes/n%201/events?after=5&limit=50', '/api/nodes/n1/diff', '/api/tasks/t1/metrics', '/api/tasks/t1/cancel',
+    '/api/tasks', '/api/nodes/n%201/events?after=5&limit=50', '/api/nodes/n1/events?before=2001&limit=500', '/api/nodes/n1/events', '/api/nodes/n1/diff', '/api/tasks/t1/metrics', '/api/tasks/t1/cancel',
   ]);
   for (const c of f.mock.calls) {
     const headers = new Headers(c[1]?.headers);
     expect(headers.has('x-trellis-token')).toBe(false);
     expect(c[1]?.credentials ?? 'same-origin').toBe('same-origin');
   }
-  expect(f.mock.calls[4]?.[1]?.method).toBe('POST');
+  expect(f.mock.calls[6]?.[1]?.method).toBe('POST');
 
   f.mockResolvedValueOnce(reply(409, { error: 'a task is already running' }));
   const err = await api.createTask({ text: 'x', masterVendor: 'claude', vendors: ['claude'] }).catch((e: unknown) => e);

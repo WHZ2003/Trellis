@@ -227,6 +227,14 @@ export function listEventsPage(db: Db, nodeId: string, after: number, limit: num
   return { events, more: rows.length > limit };
 }
 
+/** The latest `limit` events of a node with `seq` below `before` (all of them when `before` is undefined), in order, and whether older ones exist. */
+export function listEventsBefore(db: Db, nodeId: string, before: number | undefined, limit: number): { events: StoredEvent[]; more: boolean } {
+  const rows = db.prepare('SELECT seq, at, payload_json FROM events WHERE node_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+    .all(nodeId, before ?? Number.MAX_SAFE_INTEGER, limit + 1) as { seq: number; at: string; payload_json: string }[];
+  const events = rows.slice(0, limit).reverse().map((r) => ({ seq: r.seq, at: r.at, event: JSON.parse(r.payload_json) as AgentEvent }));
+  return { events, more: rows.length > limit };
+}
+
 export type HumanRequestKind ='question' | 'approval' | 'plan_review';
 export type HumanRequestStatus = 'open' | 'answered' | 'expired';
 export interface HumanRequestRecord { id: string; taskId: string; nodeId: string | null; kind: HumanRequestKind;

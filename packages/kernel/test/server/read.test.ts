@@ -88,7 +88,7 @@ test('events are paged with a cursor and a limit', async () => {
   for (let i = 0; i < 2500; i++) appendEvent(h.db, master, { kind: 'assistant_text', text: `m${i}` });
   const page = async (q: string): Promise<EventsPage> => (await api(h, `/api/nodes/${master}/events${q}`)).json as EventsPage;
 
-  const p1 = await page('?limit=1000');
+  const p1 = await page('?after=0&limit=1000');
   expect(p1.events).toHaveLength(1000);
   expect(p1.events[0]!.seq).toBe(1);
   expect(p1.nextAfter).toBe(1000);
@@ -103,16 +103,43 @@ test('events are paged with a cursor and a limit', async () => {
   expect((await page('?after=1500&limit=1000')).nextAfter).toBeNull();
 });
 
+test('events page backward from the tail with before / prevBefore', async () => {
+  const { master } = mkTask();
+  for (let i = 0; i < 2500; i++) appendEvent(h.db, master, { kind: 'assistant_text', text: `m${i}` });
+  const page = async (q: string): Promise<EventsPage> => (await api(h, `/api/nodes/${master}/events${q}`)).json as EventsPage;
+  const seqs = (p: EventsPage): number[] => p.events.map((e) => e.seq);
+
+  const t = await page('?limit=500');
+  expect([seqs(t)[0], seqs(t).at(-1)]).toEqual([2001, 2500]);
+  expect(t.prevBefore).toBe(2001);
+  expect(t.nextAfter).toBeNull();
+  const p2 = await page('?before=2001&limit=500');
+  expect([seqs(p2)[0], seqs(p2).at(-1)]).toEqual([1501, 2000]);
+  expect(p2.prevBefore).toBe(1501);
+  const last = await page('?before=501&limit=500');
+  expect([seqs(last)[0], seqs(last).at(-1)]).toEqual([1, 500]);
+  expect(last.prevBefore).toBeNull(); // reaching the start
+  const exact = await page('?before=1&limit=500');
+  expect(exact.events).toEqual([]);
+  expect(exact.prevBefore).toBeNull();
+  expect((await api(h, `/api/nodes/${master}/events?after=1&before=5`)).status).toBe(400);
+});
+
 test('events: default limit is 200, the maximum 1000 (clamped); bad numbers are 400', async () => {
   const { master } = mkTask();
   for (let i = 0; i < 1100; i++) appendEvent(h.db, master, { kind: 'assistant_text', text: `m${i}` });
   const page = async (q: string): Promise<EventsPage> => (await api(h, `/api/nodes/${master}/events${q}`)).json as EventsPage;
-  const d = await page('');
+  const d = await page('?after=0');
   expect(d.events).toHaveLength(200);
   expect(d.nextAfter).toBe(200);
-  const over = await page('?limit=5000');
+  const over = await page('?after=0&limit=5000');
   expect(over.events).toHaveLength(1000);
   expect(over.nextAfter).toBe(1000);
+  const tail = await page('');
+  expect(tail.events).toHaveLength(200); // no cursor: the latest 200
+  expect(tail.events[0]!.seq).toBe(901);
+  expect((await page('?limit=5000')).events).toHaveLength(1000);
+  expect((await api(h, `/api/nodes/${master}/events?before=-1`)).status).toBe(400);
   expect((await api(h, `/api/nodes/${master}/events?limit=0`)).status).toBe(400);
   expect((await api(h, `/api/nodes/${master}/events?limit=abc`)).status).toBe(400);
   expect((await api(h, `/api/nodes/${master}/events?after=-1`)).status).toBe(400);
