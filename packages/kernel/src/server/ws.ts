@@ -29,7 +29,7 @@ export function attachWebSocket(server: Server, opts: { token: string; port: () 
     if (pathname !== '/ws') { refuse(socket, 403, 'forbidden'); return; }
     const problem = originProblem(req.headers, opts.port());
     if (problem) { refuse(socket, 403, problem); return; }
-    if (!hasValidToken(req.headers, opts.token)) { refuse(socket, 401, 'unauthorized'); return; }
+    if (!hasValidToken(req.headers, opts.token, opts.port())) { refuse(socket, 401, 'unauthorized'); return; }
     wss.handleUpgrade(req, socket, Buffer.alloc(0), (ws) => connect(ws));
   };
 

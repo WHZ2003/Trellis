@@ -38,6 +38,14 @@ test.each<[string, unknown, RegExp]>([
   ['non-string dependency entry', { nodes: [{ ...base, dependsOn: [3] }] }, /dependsOn must be an array/],
   ['non-array doneCommands', { nodes: [{ ...base, doneCommands: 'npm test' }] }, /doneCommands must be an array/],
   ['numeric key', { nodes: [{ ...base, key: 7 }] }, /key/],
+  // F9: optional fields of the wrong type (from an edited plan in a review) are errors, not crashes later.
+  ['numeric resources', { nodes: [{ ...base, resources: 5 }] }, /node "api": resources must be a text/i],
+  ['object boundaries', { nodes: [{ ...base, boundaries: { a: 1 } }] }, /node "api": boundaries must be a text/i],
+  ['numeric model', { nodes: [{ ...base, model: 4 }] }, /node "api": model must be a text/i],
+  ['array role', { nodes: [{ ...base, role: ['x'] }] }, /node "api": role must be a text/i],
+  ['numeric vendor', { nodes: [{ ...base, vendor: 1 }] }, /node "api": vendor must be a text/i],
+  ['string readOnly', { nodes: [{ ...base, readOnly: 'yes' }] }, /node "api": readOnly must be true or false/i],
+  ['numeric notes', { nodes: [base], notes: 3 }, /plan\.notes must be a text/],
 ])('malformed input never throws: %s', (_n, plan, re) => {
   const r = validatePlan(plan as PlanSpec, ctx);
   expect(r.ok).toBe(false);

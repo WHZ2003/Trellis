@@ -57,6 +57,8 @@ export interface ServiceOptions {
   repo: string; dataDir: string; webRoot: string; port?: number | undefined;
   /** Per-turn and whole-task timeouts handed to the task runner. */
   turnTimeoutMs?: number; taskTimeoutMs?: number;
+  /** Also hears the kernel's notices (the runner stores them on the task's master node in any case). */
+  onNotice?: (text: string) => void;
   createRunner?: ServeInput['createRunner']; onDb?: ServeInput['onDb']; printErr: (line: string) => void;
 }
 
@@ -76,6 +78,7 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
     db, repoPath: opts.repo, dataDir: opts.dataDir,
     ...(opts.turnTimeoutMs !== undefined ? { turnTimeoutMs: opts.turnTimeoutMs } : {}),
     ...(opts.taskTimeoutMs !== undefined ? { taskTimeoutMs: opts.taskTimeoutMs } : {}),
+    ...(opts.onNotice ? { onNotice: opts.onNotice } : {}),
   });
   let server: Awaited<ReturnType<typeof startHttpServer>> | undefined;
   let bodyError: unknown;

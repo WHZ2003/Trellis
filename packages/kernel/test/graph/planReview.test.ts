@@ -220,6 +220,52 @@ test('plan review: an invalid edited plan is refused and nothing is created', as
   expect(listEdges(db, r.taskId).filter((e) => e.kind === 'depends_on')).toEqual([{ from: b.id, to: a.id, kind: 'depends_on' }]);
 }, T);
 
+test('F9: an approved plan with a non-string optional field is a validation error (a new review), and the run goes on', async () => {
+  const submitted: PlanSpec = { nodes: [spec('a')] };
+  const bad = { nodes: [{ ...spec('a'), resources: 5 }] } as unknown as PlanSpec;
+  webUser(approveFinalMerge);
+  const h = harness(planThenFinish(submitted), writeOwnFile);
+
+  const run = runGraphTask(h.input);
+  const taskId = await h.taskId();
+  const first = await openRequest(taskId, 'plan_review');
+  ch.respond(first.id, { decision: 'approve', plan: bad });
+  const second = await openRequest(taskId, 'plan_review', (x) => x.id !== first.id);
+  const childrenAfterBad = children(taskId).length;
+  ch.respond(second.id, { decision: 'approve', plan: submitted });
+  const r = await run;
+
+  expect((second.detail as { errors: string[] }).errors).toEqual([expect.stringMatching(/node "a": resources must be a text/i)]);
+  expect(childrenAfterBad).toBe(0);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(statuses(r.taskId)).toEqual([['master', 'done'], ['a', 'done']]);
+}, T);
+
+test('F9: a reply that cannot be applied is reported to the user and to the node, and the run goes on', async () => {
+  const submitted: PlanSpec = { nodes: [spec('a')] };
+  // A plan JSON cannot store (a BigInt): applying the approval throws inside the loop.
+  const unstorable = { nodes: [{ ...spec('a'), extra: 1n }] } as unknown as PlanSpec;
+  let reviews = 0;
+  const human = { ...ch, headless: false, reviewPlan: async (...args: Parameters<UiHumanChannel['reviewPlan']>) =>
+    (reviews++ === 0 ? { decision: 'approve' as const, plan: unstorable } : ch.reviewPlan(...args)) };
+  const notices: string[] = [];
+  const prompts: string[] = [];
+  webUser((x) => (x.kind === 'plan_review' ? { decision: 'approve', plan: planOf(x) } : approveFinalMerge(x)));
+  const h = harness(async (i, tools) => {
+    prompts.push(i.prompt);
+    if (isPlanning(i.prompt) || i.prompt.includes('could not be processed')) await tools.planSubmit(i.node.id, submitted);
+    else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    return {};
+  }, writeOwnFile, { human, onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(notices).toEqual([expect.stringMatching(/could not apply the user's reply to a request of node master: .*BigInt/)]);
+  expect(prompts.filter((p) => p.includes('could not be processed'))).toHaveLength(1);
+  expect(statuses(r.taskId)).toEqual([['master', 'done'], ['a', 'done']]);
+}, T);
+
 test('plan review: revise wakes the master with the feedback tagged as user', async () => {
   const replies: ToolReply[] = [];
   const revisions: string[] = [];

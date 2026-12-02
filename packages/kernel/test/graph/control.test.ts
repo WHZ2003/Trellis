@@ -10,7 +10,7 @@ import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.j
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { tag } from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
-import type { ToolHandlers } from '../../src/mcp/toolServer.js';
+import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
 import { onStoreChange } from '../../src/store/changes.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { countMetrics, getNode, getTask, listNodes, setNodeSession } from '../../src/store/repo.js';
@@ -279,6 +279,55 @@ test('revert of an unmerged child removes its branch; revert of a merged child i
   expect(r).toMatchObject({ status: 'failed', error: 'master reported failure' });
   expect(countMetrics(db, r.taskId).user_intervention).toBe(1);
   expect(fs.existsSync(path.join(repo.dir, 'beta.txt'))).toBe(false);
+}, T);
+
+/** Child script: beta waits until it is stopped (the user reverts it) unless it is a rerun; every other run writes its file. */
+const betaWaitsFirstTime = async (i: TurnInput): Promise<ScriptResult> =>
+  (i.node.key === 'beta' && i.node.version === 1 ? { ...(await untilAborted(i.signal)), writes: { 'beta.txt': 'half\n' } } : writeOwnFile(i));
+
+test('F3: after the user reverts a child, the master can finish as done and the final merge happens', async () => {
+  const finishes: ToolReply[] = [];
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha'), spec('beta')] });
+    else if (isWake(i.prompt)) finishes.push(await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'alpha is enough' }));
+    return {};
+  }, betaWaitsFirstTime);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('beta').length === 1 && h.childCalls('alpha').length === 1 && h.node('alpha').status === 'done');
+  const beta = h.node('beta');
+  expect(await h.control().revert(beta.id)).toEqual({ ok: true, text: 'Node beta is reverted: its worktree and branch are removed.' });
+  const r = await run;
+
+  expect(finishes[0]).toEqual({ ok: true, text: 'Finish accepted. End your turn now.' });
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(getNode(db, beta.id)).toMatchObject({ status: 'canceled', error: 'reverted by the user' });
+  expect(git(repo.dir, 'show', 'main:alpha.txt')).toBe('alpha');
+  expect(fs.existsSync(path.join(repo.dir, 'beta.txt'))).toBe(false);
+}, T);
+
+test('F3: the master can node_rerun a child the user reverted', async () => {
+  const reruns: ToolReply[] = [];
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha'), spec('beta')] });
+    else if (isWake(i.prompt) && i.prompt.includes('### beta: Title beta [canceled]')) {
+      reruns.push(await tools.nodeRerun(i.node.id, { key: 'beta', note: 'Do it after all.' }));
+    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'both done' });
+    return {};
+  }, betaWaitsFirstTime);
+
+  const run = runGraphTask(h.input);
+  await until(() => h.childCalls('beta').length === 1 && h.childCalls('alpha').length === 1 && h.node('alpha').status === 'done');
+  const beta1 = h.node('beta');
+  await h.control().revert(beta1.id);
+  const r = await run;
+
+  expect(reruns).toEqual([{ ok: true, text: 'Node beta runs again as version 2 after your turn ends; you will be woken with its report.' }]);
+  const betas = listNodes(db, r.taskId).filter((n) => n.key === 'beta');
+  expect(betas.map((n) => [n.version, n.status])).toEqual([[1, 'canceled'], [2, 'done']]);
+  expect(betas[1]!.supersedes).toBe(beta1.id);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(git(repo.dir, 'show', 'main:beta.txt')).toBe('beta');
 }, T);
 
 test('pause racing a gate pass: no illegal transition, the report is not lost', async () => {

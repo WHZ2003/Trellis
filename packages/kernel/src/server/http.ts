@@ -94,13 +94,13 @@ export async function startHttpServer(opts: HttpServerOptions):
 
     if (url.pathname === '/' && url.searchParams.has('t')) {
       if (!tokensEqual(url.searchParams.get('t') ?? '', token)) { sendJson(res, 401, { error: 'unauthorized' }); return; }
-      res.writeHead(302, { Location: '/', 'Set-Cookie': sessionCookie(token), 'Cache-Control': 'no-store' });
+      res.writeHead(302, { Location: '/', 'Set-Cookie': sessionCookie(token, port), 'Cache-Control': 'no-store' });
       res.end();
       return;
     }
 
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      if (!hasValidToken(req.headers, token)) { sendJson(res, 401, { error: 'unauthorized' }); return; }
+      if (!hasValidToken(req.headers, token, port)) { sendJson(res, 401, { error: 'unauthorized' }); return; }
       let body: Buffer = Buffer.alloc(0);
       if (method !== 'GET' && method !== 'HEAD') {
         try { body = await readBody(req); } catch (e) {

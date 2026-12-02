@@ -7,6 +7,7 @@ import { DEFAULT_LIMITS, type GraphLimits } from '../graph/scheduler.js';
 import { createUiHumanChannel, type HumanResponse } from '../human/uiChannel.js';
 import { startToolServer, type StartTools } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
+import { appendEvent, getHumanRequest, RequestClosedError } from '../store/repo.js';
 import type { NewTaskRequest } from './apiTypes.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 
@@ -76,6 +77,8 @@ export interface TaskRunnerDeps {
   db: Db; repoPath: string; dataDir: string; exec?: TurnExecutor; startTools?: StartTools; limits?: Partial<GraphLimits>;
   /** Per-turn and whole-task timeouts; the command line's defaults when left out. */
   turnTimeoutMs?: number; taskTimeoutMs?: number;
+  /** Also hears each kernel notice (it is stored on the task's master node in any case), e.g. to print it. */
+  onNotice?: (text: string) => void;
 }
 
 interface Active {
@@ -85,7 +88,9 @@ interface Active {
 
 /**
  * Runs graph tasks for the web service, one at a time, with the web human channel. Every task and request goes
- * through the one Db it is given.
+ * through the one Db it is given. The kernel's notices (the final merge that did not happen, worktrees left behind,
+ * a message that could not be delivered) are stored as `notice` events of the task's master node, so the page shows
+ * them in the master's conversation.
  */
 export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
   /** Resolves with the final result of the task `taskId` once it has ended; undefined when it is not running here. */
@@ -97,6 +102,14 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
   const exec = deps.exec ?? createCliExecutor({ db });
   let active: Active | null = null;
   let closed = false;
+
+  const onNotice = (text: string, at: { masterNodeId: string }): void => {
+    try {
+      if (at.masterNodeId !== '') appendEvent(db, at.masterNodeId, { kind: 'notice', level: 'warning', message: text });
+    } finally {
+      deps.onNotice?.(text);
+    }
+  };
 
   return {
     start(req) {
@@ -114,7 +127,7 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
           startTools: deps.startTools ?? startToolServer, human,
           limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax },
           turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
-          signal: ac.signal,
+          signal: ac.signal, onNotice,
           onControl: (control, taskId) => { me.control = control; me.taskId = taskId; resolve({ taskId }); },
         });
         me.result = run;
@@ -133,7 +146,17 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
     },
     finished: (taskId) => (active && active.taskId === taskId ? active.result ?? undefined : undefined),
     control: (taskId) => (active && active.taskId === taskId ? active.control : null),
-    respond: (requestId: string, response: HumanResponse) => human.respond(requestId, response),
+    /**
+     * Only the task this runner runs can take a reply: a request of any other task (left by an earlier process, or
+     * open in another Trellis process on the same data) is refused and left exactly as it is.
+     */
+    respond(requestId: string, response: HumanResponse) {
+      const rec = getHumanRequest(db, requestId);
+      if (!rec) throw new Error(`Request not found: ${requestId}`);
+      if (rec.status !== 'open') throw new RequestClosedError(requestId, rec.status);
+      if (!active || active.taskId !== rec.taskId) throw new ConflictError('the task of this request is not run by this service');
+      human.respond(requestId, response);
+    },
     running: () => (active && active.taskId !== null ? [active.taskId] : []),
     async closeAll() {
       closed = true;

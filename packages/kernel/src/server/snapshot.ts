@@ -83,8 +83,8 @@ function staleIds(nodes: NodeRecord[], dependsOn: Map<string, string[]>): Set<st
   return stale;
 }
 
-/** Everything the page shows of one task; undefined for an unknown task. */
-export function taskSnapshot(db: Db, taskId: string): TaskSnapshot | undefined {
+/** Everything the page shows of one task; undefined for an unknown task. `live`: this service runs the task now. */
+export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapshot | undefined {
   const task = getTask(db, taskId);
   if (!task) return undefined;
   const nodes = listNodes(db, taskId);
@@ -113,5 +113,6 @@ export function taskSnapshot(db: Db, taskId: string): TaskSnapshot | undefined {
     edges: edges.map((e) => ({ from: e.from, to: e.to, kind: e.kind })),
     requests: open.map(toRequestView),
     estimateUsd: estimate(db, task, nodes, open),
+    live,
   };
 }

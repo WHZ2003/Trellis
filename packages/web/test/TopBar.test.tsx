@@ -16,6 +16,7 @@ const snapshot = (over: { status?: TaskSnapshot['task']['status']; nodes?: NodeV
   task: { id: 't1', title: '任务一', status: over.status ?? 'running', createdAt: '', finishedAt: null, costUsd: over.costUsd === undefined ? 1.5 : over.costUsd,
     doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
   nodes: over.nodes ?? [], edges: [], requests: [], estimateUsd: over.estimateUsd === undefined ? 4 : over.estimateUsd,
+  live: (over.status ?? 'running') === 'running',
 });
 
 test('progress counts done over total, without the master and without superseded versions', () => {

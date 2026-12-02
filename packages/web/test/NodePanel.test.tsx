@@ -25,7 +25,7 @@ const snapshot = (nodes: NodeView[], over: Partial<TaskSnapshot> = {}, status: '
   task: { id: 't1', title: '任务一', status, createdAt: '', finishedAt: null, costUsd: null, doneNodes: 0, totalNodes: nodes.length,
     repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
   nodes, edges: nodes.filter((n) => n.parentId).map((n) => ({ from: n.parentId!, to: n.id, kind: 'dispatch' as const })),
-  requests: [], estimateUsd: null, ...over,
+  requests: [], estimateUsd: null, live: status === 'running', ...over,
 });
 
 const emptyPage = async (_nodeId: string, _after?: number, _limit?: number, _before?: number): Promise<EventsPage> => ({ events: [], nextAfter: null });

@@ -19,6 +19,8 @@ const KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const blank = (s: unknown): boolean => typeof s !== 'string' || s.trim() === '';
 const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const notCommandList = (label: string): string => `${label}: doneCommands must be an array of command strings.`;
+/** A node's optional fields that must be texts when present. */
+const OPTIONAL_TEXTS = ['resources', 'boundaries', 'vendor', 'model', 'role'] as const;
 
 /**
  * The rule for a node's check commands, for plans and for node_rerun: an array of strings; a node that writes
@@ -54,8 +56,15 @@ export function validatePlan(plan: PlanSpec, ctx: PlanContext): { ok: true } | {
       shape.push(notCommandList(label));
       node.doneCommands = [];
     }
+    // Optional fields: the kernel uses them as texts (the brief, the stored node), so another type is an error here.
+    for (const f of OPTIONAL_TEXTS) {
+      if (o[f] !== undefined && typeof o[f] !== 'string') shape.push(`${label}: ${f} must be a text.`);
+    }
+    if (o.readOnly !== undefined && typeof o.readOnly !== 'boolean') shape.push(`${label}: readOnly must be true or false.`);
     clean.push(node);
   });
+  const notes = (plan as { notes?: unknown }).notes;
+  if (notes !== undefined && typeof notes !== 'string') shape.push('plan.notes must be a text.');
   if (shape.length > 0) return { ok: false, errors: shape };
   return validateShaped({ ...plan, nodes: clean }, ctx);
 }

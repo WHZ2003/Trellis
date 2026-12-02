@@ -26,7 +26,9 @@ export interface GraphRunInput {
   db: Db; repoPath: string; dataDir: string; taskTitle: string; taskText: string; masterVendor: Vendor;
   vendors: Vendor[]; models: Partial<Record<Vendor, string>>; autonomy: Exclude<Autonomy, 'read'>;
   exec: TurnExecutor; startTools: StartTools; human: HumanChannel; limits: GraphLimits;
-  turnTimeoutMs: number; taskTimeoutMs: number; signal: AbortSignal; onNotice?: (text: string) => void;
+  turnTimeoutMs: number; taskTimeoutMs: number; signal: AbortSignal;
+  /** The kernel's notices for the user; `at` names the task and its master node (empty before they exist). */
+  onNotice?: (text: string, at: { taskId: string; masterNodeId: string }) => void;
   /** Receives the user's step-in controls once the task exists; they work until the run ends. */
   onControl?: (c: GraphControl, taskId: string) => void;
 }
@@ -556,7 +558,7 @@ class GraphRun implements StepInHost {
   }
 
   notice(text: string): void {
-    try { this.input.onNotice?.(text); } catch { /* a failing notice sink must not break the run */ }
+    try { this.input.onNotice?.(text, { taskId: this.taskId, masterNodeId: this.masterId }); } catch { /* a failing notice sink must not break the run */ }
   }
 
   private result(status: GraphRunResult['status'],

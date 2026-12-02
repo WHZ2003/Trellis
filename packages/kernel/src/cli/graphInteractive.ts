@@ -25,8 +25,9 @@ const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise((r
 
 /**
  * `trellis run --mode graph` without `--no-human`: the same web service as `trellis serve`, with the task made from
- * the `--task` file. Prints the access link, waits for the task to end, stays up `lingerMs` longer and returns the
- * headless graph mode's exit code (0 / 1 / 3 / 130). Ctrl+C (the signal) cancels the task.
+ * the `--task` file. Prints the access link and the kernel's `[trellis] <notice>` lines, waits for the task to end,
+ * stays up `lingerMs` longer and returns the headless graph mode's exit code (0 / 1 / 3 / 130). Ctrl+C (the signal)
+ * cancels the task.
  */
 export async function runGraphInteractive(input: InteractiveInput): Promise<number> {
   const { args, graph, signal } = input;
@@ -38,6 +39,7 @@ export async function runGraphInteractive(input: InteractiveInput): Promise<numb
   return withService({
     repo: args.repo, dataDir: input.dataDir, webRoot, printErr,
     turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000,
+    onNotice: (text) => printErr(`[trellis] ${text}`), // as in the headless graph mode; the page shows them too
     ...(input.createRunner ? { createRunner: input.createRunner } : {}),
   }, async ({ runner, db, dataDir, link }) => {
     print(`Trellis is running at ${link}`);

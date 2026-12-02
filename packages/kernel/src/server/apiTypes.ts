@@ -48,6 +48,11 @@ export interface TaskSnapshot {
   /** The open requests only. */
   requests: HumanRequestView[];
   estimateUsd: number | null;
+  /**
+   * This service runs the task now. A task stored as running that is not live was left by a service that is gone
+   * (or is run by another Trellis process): nothing here can act on it.
+   */
+  live: boolean;
 }
 
 /** `after` pages forward (`nextAfter`); `before` or neither pages backward from the tail (`prevBefore`, the oldest seq returned, null when nothing is older). */

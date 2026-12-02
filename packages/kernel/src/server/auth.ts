@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 
-export const COOKIE_NAME = 'trellis_token';
+/**
+ * The session cookie's name carries the service's port: cookies are per host, not per port, so with one fixed name two
+ * services on 127.0.0.1 in one browser would overwrite each other's session.
+ */
+export const cookieName = (port: number): string => `trellis_token_${port}`;
 export const TOKEN_HEADER = 'x-trellis-token';
 
 export const newToken = (): string => crypto.randomBytes(24).toString('base64url');
@@ -22,11 +26,11 @@ function cookieValue(header: string | undefined, name: string): string | undefin
   return undefined;
 }
 
-/** True when the request carries the access token in the cookie or the `X-Trellis-Token` header. */
-export function hasValidToken(headers: IncomingHttpHeaders, token: string): boolean {
+/** True when the request carries the access token in the cookie of the service on `port` or the `X-Trellis-Token` header. */
+export function hasValidToken(headers: IncomingHttpHeaders, token: string, port: number): boolean {
   const header = headers[TOKEN_HEADER];
   const fromHeader = typeof header === 'string' ? header : undefined;
-  const fromCookie = cookieValue(headers.cookie, COOKIE_NAME);
+  const fromCookie = cookieValue(headers.cookie, cookieName(port));
   return (fromHeader !== undefined && tokensEqual(fromHeader, token)) || (fromCookie !== undefined && tokensEqual(fromCookie, token));
 }
 
@@ -47,6 +51,6 @@ export function originProblem(headers: IncomingHttpHeaders, port: number): strin
   return null;
 }
 
-export function sessionCookie(token: string): string {
-  return `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/`;
+export function sessionCookie(token: string, port: number): string {
+  return `${cookieName(port)}=${token}; HttpOnly; SameSite=Strict; Path=/`;
 }

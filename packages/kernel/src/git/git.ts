@@ -150,6 +150,12 @@ function artefactRoot(file: string): string | null {
   return i >= 0 || BYTECODE.test(file) ? file : null;
 }
 
+/**
+ * True for a build artefact that commits leave out (see ARTEFACT_DIRS; `.pyc`/`.pyo` files): `path` is relative to the
+ * worktree, `/`-separated; a directory ends with `/`.
+ */
+export const isBuildArtefact = (path: string): boolean => artefactRoot(path) !== null;
+
 /** Staged changes against HEAD (or `against`), renames off: path → status letter (A, M, D, T). */
 async function stagedChanges(dir: string, against?: string): Promise<Map<string, string>> {
   const out = await gitRaw(dir, ['diff', '--cached', '--name-status', '--no-renames', '-z', ...(against ? [against] : [])],

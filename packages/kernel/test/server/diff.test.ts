@@ -48,11 +48,25 @@ test('diff includes committed, uncommitted and untracked files', async () => {
   expect(d.text).toContain('empty.txt');
 });
 
-test('at most 50 untracked files are included', async () => {
+test('untracked: build artefacts are never listed; at most 50 files, and dropping any sets truncated', async () => {
   const { wt, nodeId } = await setup();
+  // Artefacts that sort before the real files, so a plain "first 50" would list them.
+  const artefacts = ['.venv/lib/x.py', '__pycache__/m.cpython-312.pyc', 'a.pyc', 'node_modules/p/index.js', 'src/node_modules/q/index.js'];
+  for (const f of artefacts) {
+    fs.mkdirSync(path.dirname(path.join(wt, f)), { recursive: true });
+    fs.writeFileSync(path.join(wt, f), 'artefact\n');
+  }
+  fs.writeFileSync(path.join(wt, 'src', 'kept.ts'), 'kept\n');
+  const few = (await nodeDiff(db, nodeId))!;
+  expect(few.truncated).toBe(false);
+  expect(few.text).toContain('src/kept.ts');
+  for (const f of artefacts) expect(few.text).not.toContain(f);
+
   for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(wt, `f${String(i).padStart(2, '0')}.txt`), `${i}\n`);
   const d = (await nodeDiff(db, nodeId))!;
   expect(d.text.match(/^diff --git /gm)?.length).toBe(50);
+  expect(d.truncated).toBe(true);
+  for (const f of artefacts) expect(d.text).not.toContain(f);
 }, 30_000); // 50 git invocations: slow on Windows when other test files run in parallel
 
 test('diff is truncated at 1 MiB', async () => {

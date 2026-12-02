@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { git, GitOutputOverflow, type GitResult } from '../git/git.js';
+import { git, GitOutputOverflow, isBuildArtefact, type GitResult } from '../git/git.js';
 import type { Db } from '../store/db.js';
 import { getNode, getTask } from '../store/repo.js';
 import type { DiffView } from './apiTypes.js';
@@ -30,8 +30,34 @@ class Capped {
 export type GitRunner = (cwd: string, args: string[]) => Promise<GitResult>;
 
 /**
+ * The first MAX_UNTRACKED untracked files of the worktree that are not build artefacts (the ones commits leave out),
+ * in git's order, and whether more were left out; null when git cannot list them. Untracked directories come back
+ * whole from git, so an artefact directory such as `node_modules/` is skipped without listing its files; any other
+ * directory is listed file by file.
+ */
+async function untrackedFiles(g: GitRunner, cwd: string): Promise<{ files: string[]; more: boolean } | null> {
+  const list = async (...extra: string[]): Promise<string[] | null> => {
+    const r = await g(cwd, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', ...extra]);
+    return r.code === 0 ? r.stdout.split('\0').filter((f) => f !== '') : null;
+  };
+  const top = await list('--directory', '--no-empty-directory');
+  if (top === null) return null;
+  const files: string[] = [];
+  for (const p of top) {
+    if (isBuildArtefact(p)) continue;
+    for (const f of p.endsWith('/') ? (await list('--', p)) ?? [] : [p]) {
+      if (isBuildArtefact(f)) continue;
+      if (files.length === MAX_UNTRACKED) return { files, more: true };
+      files.push(f);
+    }
+  }
+  return { files, more: false };
+}
+
+/**
  * What a node changed. A writable node with a worktree on disk: the worktree against `baseCommit` (committed and
- * uncommitted changes) plus up to 50 untracked files. A read-only node, or a worktree already removed: the committed
+ * uncommitted changes) plus up to 50 untracked files, build artefacts left out (more than that: `truncated`). A
+ * read-only node, or a worktree already removed: the committed
  * changes `baseCommit..branch`. Otherwise empty. Null for an unknown node. Output beyond git's buffer is reported as
  * truncated; any other failure to run git throws (it must not look like "no changes").
  *
@@ -51,14 +77,14 @@ export async function nodeDiff(db: Db, nodeId: string, run: GitRunner = git): Pr
       const tracked = await g(node.cwd, [...DIFF_ARGS, base]);
       if (tracked.code === 0) {
         out.add(tracked.stdout);
-        const others = await g(node.cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
-        const files = others.code === 0 ? others.stdout.split('\0').filter((f) => f !== '').slice(0, MAX_UNTRACKED) : [];
-        for (const f of files) {
+        const untracked = await untrackedFiles(g, node.cwd);
+        for (const f of untracked?.files ?? []) {
           if (out.truncated) break;
           const r = await g(node.cwd, [...DIFF_ARGS, '--no-index', '--', '/dev/null', f]);
           // Exit 1 means "differs", which is the normal case here; an empty file has no diff at all.
           if (r.code <= 1) out.add(r.stdout !== '' ? r.stdout : `diff --git a/${f} b/${f}\nnew file mode 100644\n`);
         }
+        if (untracked?.more) out.truncated = true;
         return out.view();
       }
     }

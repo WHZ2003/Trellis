@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { GraphControl } from '../../src/graph/control.js';
@@ -9,7 +10,7 @@ import type { TaskRunnerApi } from '../../src/server/runnerApi.js';
 import type { TaskSnapshot } from '../../src/server/apiTypes.js';
 import type { ToolHandlers } from '../../src/mcp/toolServer.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { getHumanRequest, getTask, listHumanRequests, listNodes } from '../../src/store/repo.js';
+import { createHumanRequest, createTask, getHumanRequest, getTask, listHumanRequests, listNodes } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
@@ -266,6 +267,64 @@ test('cancel: stops the running task; a task that is not running is 409', async 
   await until(() => e.runner.running().length === 0);
   expect((await call(e, 'POST', `/api/tasks/${taskId}/cancel`)).status).toBe(409);
   expect((await call(e, 'GET', `/api/tasks/${taskId}/cancel`)).status).toBe(405);
+}, T);
+
+test('F2: a done task whose target got dirty is not merged; the kernel notice is an event on the master', async () => {
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  const e = await setup(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, plan);
+    else if (isWake(i.prompt)) {
+      fs.writeFileSync(path.join(e.repo.dir, 'README.md'), '# edited, not committed\n'); // the user's checkout is dirty now
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const review = await openOf(e, taskId, 'plan_review');
+  await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'approve', plan });
+  await until(async () => (await statusOf(e, taskId)) === 'done');
+
+  const snap = await snapshot(e, taskId);
+  expect(snap.task.mergedToTarget).toBe(false);
+  const master = snap.nodes.find((n) => n.parentId === null)!;
+  const branch = listNodes(e.db, taskId).find((n) => n.id === master.id)!.branch!;
+  const events = (await call(e, 'GET', `/api/nodes/${master.id}/events`)).json.events as { event: { kind: string; level?: string; message?: string } }[];
+  const notices = events.map((x) => x.event).filter((x) => x.kind === 'notice');
+  expect(notices).toEqual([expect.objectContaining({
+    level: 'warning', message: expect.stringMatching(new RegExp(`did not merge it into main: .*uncommitted changes.*git merge ${branch}`)),
+  })]);
+}, T);
+
+test('F4a: a snapshot says whether this service runs the task (live)', async () => {
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  const e = await setup(masterPlans(plan), writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  // A task another process left "running" (its service is gone, or it is another trellis on the same data).
+  const ghost = createTask(e.db, { title: 'ghost', description: 'd', repoPath: e.repo.dir, mode: 'graph' }).id;
+  expect(getTask(e.db, ghost)!.status).toBe('running');
+
+  expect((await snapshot(e, taskId)).live).toBe(true);
+  expect((await snapshot(e, ghost)).live).toBe(false);
+  const review = await openOf(e, taskId, 'plan_review');
+  await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'approve', plan });
+  const merge = await openOf(e, taskId, 'approval');
+  await call(e, 'POST', `/api/requests/${merge.id}`, { approved: true });
+  await until(async () => (await statusOf(e, taskId)) === 'done');
+  await until(() => e.runner.running().length === 0);
+  expect((await snapshot(e, taskId)).live).toBe(false);
+}, T);
+
+test('F4b: answering a request of a task this service does not run is 409, and the request stays open', async () => {
+  const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn);
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  await openOf(e, taskId, 'plan_review'); // this service runs a task of its own meanwhile
+  const ghost = createTask(e.db, { title: 'ghost', description: 'd', repoPath: e.repo.dir, mode: 'graph' }).id;
+  const foreign = createHumanRequest(e.db, { taskId: ghost, nodeId: null, kind: 'question', detail: { question: 'Still there?' } });
+
+  const r = await call(e, 'POST', `/api/requests/${foreign.id}`, { answer: 'yes' });
+
+  expect(r).toEqual({ status: 409, json: { error: 'the task of this request is not run by this service' } });
+  expect(getHumanRequest(e.db, foreign.id)!.status).toBe('open');
 }, T);
 
 test('closeAll cancels the running task and leaves the target branch untouched', async () => {

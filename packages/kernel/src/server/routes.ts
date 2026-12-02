@@ -135,7 +135,7 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
     }
     if (a === 'tasks' && id !== undefined && b === undefined && seg.length === 3) {
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
-      const snap = taskSnapshot(db, id);
+      const snap = taskSnapshot(db, id, deps.runner.running().includes(id));
       return snap ? ok(snap) : fail(404, 'task not found');
     }
     if (a === 'tasks' && id !== undefined && b === 'metrics' && seg.length === 4) {

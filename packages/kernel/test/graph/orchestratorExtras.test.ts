@@ -492,7 +492,7 @@ test('node_rerun of a done node warns that its finished dependents may be stale'
 
   expect(r.status).toBe('done');
   expect(replies.map((x) => x.ok)).toEqual([false, false, false, true]);
-  expect(replies[0]!.text).toContain('failed or done');
+  expect(replies[0]!.text).toContain('failed, done or canceled');
   expect(replies[1]!.text).toContain('codex');
   expect(replies[2]!.text).toContain('nope');
   const [a1, a2] = childByKey(r.taskId, 'a');

@@ -100,7 +100,7 @@ test('an interactive run: plan and final merge approved over HTTP, exit code 0, 
   expect(e.host.closed()).toBe(true);
 }, T);
 
-test('the final merge declined: done but not merged, exit code 3', async () => {
+test('the final merge declined: done but not merged, exit code 3, and the kernel notice is printed', async () => {
   const e = await start();
   const c = await connect(e.lines);
   const review = await openRequest(c, 'plan_review');
@@ -108,6 +108,8 @@ test('the final merge declined: done but not merged, exit code 3', async () => {
   const merge = await openRequest(c, 'approval');
   await c.call('POST', `/api/requests/${merge.id}`, { approved: false });
   expect(await e.done).toBe(3);
+  // F2: like the headless graph mode, the interactive run prints the kernel's notices.
+  expect(e.errs.join('\n')).toMatch(/\[trellis\] The task finished, but Trellis did not merge it into main: the final merge was not approved\. .*git merge trellis\//);
 }, T);
 
 test('Ctrl+C during an interactive run cancels the task and exits 130', async () => {

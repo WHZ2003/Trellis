@@ -34,7 +34,8 @@ test('ws without a token or with a bad origin or host is refused', async () => {
   expect(await tryConnect({ 'X-Trellis-Token': h.token, Origin: 'http://evil.example' })).toBe(403);
   expect(await tryConnect({ 'X-Trellis-Token': h.token, Host: 'evil.example:80' })).toBe(403);
   expect(await tryConnect({ 'X-Trellis-Token': h.token })).toBe('open');
-  expect(await tryConnect({ Cookie: `trellis_token=${h.token}`, Origin: `http://localhost:${h.port}` })).toBe('open');
+  expect(await tryConnect({ Cookie: `trellis_token_${h.port}=${h.token}`, Origin: `http://localhost:${h.port}` })).toBe('open');
+  expect(await tryConnect({ Cookie: `trellis_token=${h.token}` })).toBe(401);
 });
 
 test('ws with token gets hello (same serverId as /api/session), then coalesced changes', async () => {

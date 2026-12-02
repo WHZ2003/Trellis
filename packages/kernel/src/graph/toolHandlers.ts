@@ -1,5 +1,5 @@
 import { canTransition } from '../core/stateMachine.js';
-import type { LedgerEntry, NodeRecord, Vendor } from '../core/types.js';
+import type { LedgerEntry, NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import type { ToolHandlers, ToolReply } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import { inTransaction } from '../store/changes.js';
@@ -364,19 +364,22 @@ async function nodeMessage(ctx: HandlerContext, nodeId: string, a: { key: string
   return { ok: true, text: `Node ${a.key} is reopened and continues with your message after your turn ends; you will be woken with its report.` };
 }
 
+/** The node statuses node_rerun takes: ended ones. A canceled node was reverted by the user (or replaced): F3. */
+const RERUNNABLE: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['failed', 'done', 'canceled']);
+
 /** The caller's child `key` if node_rerun may replace it, else why not. */
 function rerunTarget(ctx: HandlerContext, parentId: string, key: string): NodeRecord | ToolReply {
   const old = findChild(ctx, parentId, key);
   if (!old) return noChild(key);
-  if (old.status !== 'failed' && old.status !== 'done') {
-    return { ok: false, text: `node ${key} is ${old.status}; node_rerun works only on failed or done nodes` };
+  if (!RERUNNABLE.has(old.status)) {
+    return { ok: false, text: `node ${key} is ${old.status}; node_rerun works only on failed, done or canceled nodes` };
   }
   return old;
 }
 const isReply = (x: NodeRecord | ToolReply): x is ToolReply => 'ok' in x;
 
 /**
- * Runs a failed or done child again as a new version (approval required): same key, a new branch from the
+ * Runs a failed, done or canceled child again as a new version (approval required): same key, a new branch from the
  * parent's current commit, optionally another vendor or model, and optionally new check commands (checked by the
  * plan rule). Dependents that have not started wait for the new version; the user is told that dependents which
  * already started or finished may be stale. With a person deciding (R9), the call returns at once and the decision
@@ -569,7 +572,8 @@ async function taskFinish(ctx: HandlerContext, nodeId: string,
   if (a.outcome === 'done') {
     const nodes = listNodes(db, taskId);
     const superseded = supersededIds(nodes);
-    const open = nodes.filter((n) => n.id !== masterId && !superseded.has(n.id) && n.status !== 'done');
+    // A canceled child was reverted (dropped on purpose by the user) or replaced: it holds nothing up (F3).
+    const open = nodes.filter((n) => n.id !== masterId && !superseded.has(n.id) && n.status !== 'done' && n.status !== 'canceled');
     if (open.length > 0) {
       return {
         ok: false,

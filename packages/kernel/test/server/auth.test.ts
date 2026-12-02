@@ -19,13 +19,17 @@ test('token flow: ?t= sets the cookie; API without token is 401', async () => {
   expect(r.status).toBe(302);
   expect(r.headers.location).toBe('/');
   const cookie = String(r.headers['set-cookie']);
-  expect(cookie).toContain(`trellis_token=${h.token}`);
+  // F4c: the cookie name carries the port, so two services on 127.0.0.1 in one browser keep their own sessions.
+  expect(cookie).toMatch(new RegExp(`^trellis_token_${h.port}=${h.token};`));
   expect(cookie).toContain('HttpOnly');
   expect(cookie).toContain('SameSite=Strict');
   expect(cookie).toContain('Path=/');
 
-  const viaCookie = await raw(h, 'GET', '/api/session', { Cookie: `a=b; trellis_token=${h.token}` });
+  const viaCookie = await raw(h, 'GET', '/api/session', { Cookie: `a=b; trellis_token_${h.port}=${h.token}` });
   expect(viaCookie.status).toBe(200);
+  // Another service's cookie (another port), or the old fixed name, is not this service's session.
+  expect((await raw(h, 'GET', '/api/session', { Cookie: `trellis_token=${h.token}` })).status).toBe(401);
+  expect((await raw(h, 'GET', '/api/session', { Cookie: `trellis_token_${h.port + 1}=${h.token}` })).status).toBe(401);
   expect((await api(h, '/api/session')).status).toBe(200);
 });
 

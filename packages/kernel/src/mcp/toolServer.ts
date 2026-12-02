@@ -84,7 +84,7 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
       inputSchema: { key: z.string(), message: z.string() },
     }, (a) => run(() => h.nodeMessage(nodeId, a)));
     server.registerTool('node_rerun', {
-      description: "Run a failed or done child node again as a new version, optionally on a different vendor or model, with a note about what to do differently, and with corrected doneCommands that replace its check commands (a node that writes code needs at least one, a read-only node none). Use it when a node failed, its check command was wrong, or its result was not good enough. It may need the user's approval; if so, end your turn — you will be woken with the decision.",
+      description: "Run a failed, done or canceled (for example reverted by the user) child node again as a new version, optionally on a different vendor or model, with a note about what to do differently, and with corrected doneCommands that replace its check commands (a node that writes code needs at least one, a read-only node none). Use it when a node failed, its check command was wrong, or its result was not good enough. It may need the user's approval; if so, end your turn — you will be woken with the decision.",
       inputSchema: {
         key: z.string(), vendor: vendor.optional(), model: z.string().optional(), note: z.string().optional(),
         doneCommands: z.array(z.string()).optional().describe('Check commands for the new version, replacing the old ones.'),

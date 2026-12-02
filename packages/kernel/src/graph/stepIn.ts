@@ -4,7 +4,7 @@ import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
 import { getNode, listNodes, recordMetric, transitionNode, updateNode } from '../store/repo.js';
 import { refuse, type ControlAction, type ControlReply, type RerunEdits } from './control.js';
-import type { HumanEvent, HumanFlow } from './humanFlow.js';
+import type { Delivery, HumanEvent, HumanFlow } from './humanFlow.js';
 import type { NodeRunResult } from './nodeRunner.js';
 import { doneCommandsErrors } from './plan.js';
 import { chatAnswer, chatMessage, FINISH_WITHDRAWN, renderChatNote, tag } from './prompts.js';
@@ -46,6 +46,7 @@ const REVERTED = 'reverted by the user';
 const NOT_STARTED: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['pending', 'approved', 'queued']);
 const ok = (text: string): ControlReply => ({ ok: true, text });
 const label = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const joined = (...parts: (string | undefined)[]): string => parts.filter((p) => p !== undefined && p !== '').join('\n\n');
 
 /**
@@ -98,7 +99,7 @@ export class StepIn {
 
   /** A control from the user. The reply comes now, or (for a child whose run is in flight) once that run settled. */
   async receive(a: ControlAction, reply: Reply): Promise<void> {
-    await this.handle({ action: a, texts: a.kind === 'message' ? [a.text] : [], replies: [reply] }, false);
+    await this.apply({ action: a, texts: a.kind === 'message' ? [a.text] : [], replies: [reply] }, false);
   }
 
   /**
@@ -107,7 +108,16 @@ export class StepIn {
    * meanwhile gets nothing: its requests were withdrawn.
    */
   heard(ev: HumanEvent): void {
-    const d = ev.apply();
+    let d: Delivery | null;
+    try {
+      d = ev.apply();
+    } catch (e) {
+      // F9: one reply that cannot be applied must not end the run. The user is told; the node hears it went nowhere.
+      const why = errText(e);
+      const node = getNode(this.run.db, ev.nodeId);
+      this.run.notice(`Trellis could not apply the user's reply to a request of node ${node ? label(node) : ev.nodeId}: ${why}`);
+      d = { text: tag('kernel', `The user's reply to your request could not be processed (${why}). Make the request again if you still need it.`) };
+    }
     if (!d) return;
     if (d.note) this.chat.push(d.note);
     if (ev.nodeId === this.run.masterId) {
@@ -131,7 +141,7 @@ export class StepIn {
     }
     const queued = this.waiting.get(nodeId) ?? [];
     this.waiting.delete(nodeId);
-    for (const q of queued) await this.handle(q, true);
+    for (const q of queued) await this.apply(q, true);
     const node = getNode(this.run.db, nodeId)!;
     if (node.status === 'waiting_input' && this.held.has(nodeId) && !this.run.inFlight(nodeId)) this.continueChild(node);
   }
@@ -143,6 +153,18 @@ export class StepIn {
     this.afterMerge.delete(node.id);
     const r = this.message(node, texts);
     if (!r.ok) this.run.notice(`Trellis could not deliver your message to node ${label(node)}: ${r.text}`);
+  }
+
+  /** `handle`, but a control that fails is refused with the reason and reported: it must not end the run (F9). */
+  private async apply(q: Queued, parked: boolean): Promise<void> {
+    try {
+      await this.handle(q, parked);
+    } catch (e) {
+      const why = errText(e);
+      const node = getNode(this.run.db, q.action.nodeId);
+      this.run.notice(`Trellis could not apply your ${q.action.kind} for node ${node ? label(node) : q.action.nodeId}: ${why}`);
+      for (const reply of q.replies) reply(refuse(`Trellis could not apply this: ${why}`)); // no effect once answered
+    }
   }
 
   /**
