@@ -47,6 +47,11 @@ export function getTask(db: Db, id: string): TaskRecord | undefined {
   return r ? toTask(r) : undefined;
 }
 
+/** Every task, newest first. */
+export function listTasks(db: Db): TaskRecord[] {
+  return (db.prepare('SELECT * FROM tasks ORDER BY rowid DESC').all() as TaskRow[]).map(toTask);
+}
+
 export function setTaskStatus(db: Db, taskId: string, status: TaskStatus, error?: string): void {
   const finishedAt = status === 'running' ? null : now();
   if (db.prepare('UPDATE tasks SET status = ?, error = ?, finished_at = ? WHERE id = ?')
@@ -206,7 +211,15 @@ export function listEvents(db: Db, nodeId: string): StoredEvent[] {
   return rows.map(r => ({ seq: r.seq, at: r.at, event: JSON.parse(r.payload_json) as AgentEvent }));
 }
 
-export type HumanRequestKind = 'question' | 'approval' | 'plan_review';
+/** Up to `limit` events of a node with `seq` greater than `after`, in order, and whether more follow. */
+export function listEventsPage(db: Db, nodeId: string, after: number, limit: number): { events: StoredEvent[]; more: boolean } {
+  const rows = db.prepare('SELECT seq, at, payload_json FROM events WHERE node_id = ? AND seq > ? ORDER BY seq LIMIT ?')
+    .all(nodeId, after, limit + 1) as { seq: number; at: string; payload_json: string }[];
+  const events = rows.slice(0, limit).map((r) => ({ seq: r.seq, at: r.at, event: JSON.parse(r.payload_json) as AgentEvent }));
+  return { events, more: rows.length > limit };
+}
+
+export type HumanRequestKind ='question' | 'approval' | 'plan_review';
 export type HumanRequestStatus = 'open' | 'answered' | 'expired';
 export interface HumanRequestRecord { id: string; taskId: string; nodeId: string | null; kind: HumanRequestKind;
   approvalKind: string | null; detail: unknown; status: HumanRequestStatus; response: unknown | null;

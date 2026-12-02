@@ -1,11 +1,16 @@
-import type { MetricKind, NodeMetrics, NodeRecord, NodeStatus, StoredEvent } from '../core/types.js';
+import fs from 'node:fs';
+import type { MetricKind, NodeMetrics, NodeRecord, NodeStatus, StoredEvent, TaskStatus } from '../core/types.js';
 import { computeNodeMetrics } from '../run/metrics.js';
 import type { Db } from '../store/db.js';
-import { countMetrics, listEvents, listNodes } from '../store/repo.js';
+import { countMetrics, getTask, listEvents, listNodes } from '../store/repo.js';
 import type { GraphRunResult } from './orchestrator.js';
 
+/** What the metrics need of a run: a finished run's result, or the same fields read back from the database. */
+type MetricsSource = Pick<GraphRunResult, 'taskId' | 'mergedToTarget' | 'keptWorktrees'>
+  & { status: TaskStatus; masterNodeId?: string; error?: string | undefined; summary?: string | undefined };
+
 export interface GraphMetricsJson {
-  taskId: string; mode: 'graph'; status: 'done' | 'failed' | 'canceled'; durationMs: number; error: string | null;
+  taskId: string; mode: 'graph'; status: TaskStatus; durationMs: number; error: string | null;
   mergedToTarget: boolean; keptWorktrees: boolean; summary: string | null;
   totals: { turns: number; inputTokens: number; outputTokens: number; cachedInputTokens: number; costUsd: number | null;
     toolCalls: number; fileChanges: number };
@@ -13,6 +18,33 @@ export interface GraphMetricsJson {
     mergeConflicts: number; reworks: number; stalls: number; replans: number; nodesAdded: number };
   nodes: { nodeId: string; key: string | null; title: string; parentId: string | null; depth: number; vendor: string;
     model: string | null; version: number; status: NodeStatus; gateAttempts: number; metrics: NodeMetrics }[];
+}
+
+/**
+ * What the database shows of the end of a task: the final merge removes the master's worktree, so a done task whose
+ * master worktree is still on disk was not merged. Null while the task runs (or is unknown); a failed or canceled
+ * task never merged.
+ */
+export function taskMergeState(db: Db, taskId: string): { mergedToTarget: boolean | null; keptWorktrees: boolean } {
+  const task = getTask(db, taskId);
+  const master = listNodes(db, taskId).find((n) => n.parentId === null);
+  const kept = master !== undefined && task?.status !== 'running' && fs.existsSync(master.cwd) && master.cwd !== task?.repoPath;
+  if (!task || task.status === 'running') return { mergedToTarget: null, keptWorktrees: false };
+  return { mergedToTarget: task.status === 'done' && !kept, keptWorktrees: kept };
+}
+
+/** Metrics of a task as the database knows them (a running task included); null for an unknown task. */
+export function computeGraphMetricsForTask(db: Db, taskId: string): GraphMetricsJson | null {
+  const task = getTask(db, taskId);
+  if (!task) return null;
+  const master = listNodes(db, taskId).find((n) => n.parentId === null);
+  const merge = taskMergeState(db, taskId);
+  const started = Date.parse(task.createdAt);
+  const ended = task.finishedAt === null ? Date.now() : Date.parse(task.finishedAt);
+  return computeGraphMetrics(db, {
+    taskId, status: task.status, error: task.error ?? undefined, summary: master?.summary ?? undefined,
+    mergedToTarget: merge.mergedToTarget === true, keptWorktrees: merge.keptWorktrees,
+  }, started, ended);
 }
 
 /** A node's span: from its first event to its finish (its last event while unfinished); 0 for a node that never ran. */
@@ -27,7 +59,7 @@ function nodeSpan(node: NodeRecord, events: StoredEvent[]): [number, number] {
  * Metrics of one graph run: per-node metrics from each node's own events, their totals, and the task's metric
  * counters. A run refused before its task existed (`taskId === ''`) has no nodes and zero totals.
  */
-export function computeGraphMetrics(db: Db, result: GraphRunResult, startedAtMs: number, endedAtMs: number): GraphMetricsJson {
+export function computeGraphMetrics(db: Db, result: MetricsSource, startedAtMs: number, endedAtMs: number): GraphMetricsJson {
   const nodes: GraphMetricsJson['nodes'] = [];
   if (result.taskId !== '') {
     for (const n of listNodes(db, result.taskId)) {

@@ -13,7 +13,7 @@ export class GitError extends Error {
 
 export type MergeResult = { ok: true; commit: string } | { ok: false; conflicts: string[] };
 
-interface GitResult { code: number; stdout: string; stderr: string }
+export interface GitResult { code: number; stdout: string; stderr: string }
 
 const MAX_BUFFER = 16 * 1024 * 1024;
 /** A conflict marker line, LF or CRLF (`<<<<<<< ours`, `=======`, `>>>>>>> theirs`). */
@@ -30,7 +30,7 @@ const NO_SIGNING = ['-c', 'commit.gpgsign=false'];
  * Run git without stdin (nothing can wait for input) and without throwing on a non-zero exit; only a failure to
  * launch git, a kill by signal or output beyond MAX_BUFFER throws.
  */
-function git(cwd: string, args: string[]): Promise<GitResult> {
+export function git(cwd: string, args: string[]): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     const fail = (why: string): void => reject(new GitError(`could not run git: ${why}`));
     let child: ReturnType<typeof spawn>;

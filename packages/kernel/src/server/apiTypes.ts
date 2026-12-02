@@ -1,0 +1,60 @@
+// Types only: the web app imports this file with `import type`, so nothing here may exist at run time.
+import type { NodeStatus, Vendor } from '../core/types.js';
+import type { ApprovalKind } from '../graph/human.js';
+import type { StoreChangeKind } from '../store/changes.js';
+import type { StoredEvent } from '../core/types.js';
+
+export type { AgentEvent, NodeStatus, StoredEvent, Vendor } from '../core/types.js';
+export type { ControlReply, RerunEdits } from '../graph/control.js';
+export type { ApprovalKind } from '../graph/human.js';
+export type { GraphMetricsJson } from '../graph/metrics.js';
+export type { PlanNodeSpec, PlanSpec } from '../graph/plan.js';
+export type { HumanResponse } from '../human/uiChannel.js';
+export type { StoreChangeKind } from '../store/changes.js';
+
+/** What the page sends to start a task (the same rules as the command line's graph mode). */
+export interface NewTaskRequest {
+  title?: string; text: string; masterVendor: Vendor; vendors: Vendor[];
+  models?: Partial<Record<Vendor, string>>; autonomy?: 'edits' | 'full'; maxParallel?: number; gateFixMax?: number;
+}
+
+export type TaskStatusName = 'running' | 'done' | 'failed' | 'canceled';
+
+export interface TaskSummary {
+  id: string; title: string; status: TaskStatusName; createdAt: string; finishedAt: string | null;
+  costUsd: number | null; doneNodes: number; totalNodes: number;
+}
+
+export interface NodeView {
+  id: string; key: string | null; title: string; parentId: string | null; depth: number; role: string;
+  vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; version: number;
+  /** A newer version of this node exists. */
+  superseded: boolean;
+  /** A node it depends on got a new version after this node finished. */
+  stale: boolean;
+  readOnly: boolean; dependsOn: string[]; gateAttempts: number;
+  costUsd: number | null; durationMs: number | null; hasOpenRequest: boolean;
+}
+
+export interface HumanRequestView {
+  id: string; nodeId: string | null; kind: 'question' | 'approval' | 'plan_review';
+  approvalKind: ApprovalKind | null; detail: unknown; status: 'open' | 'answered' | 'expired'; createdAt: string;
+}
+
+export interface TaskSnapshot {
+  task: TaskSummary & { repoPath: string; targetBranch: string | null; error: string | null; mergedToTarget: boolean | null };
+  nodes: NodeView[];
+  edges: { from: string; to: string; kind: 'dispatch' | 'depends_on' }[];
+  /** The open requests only. */
+  requests: HumanRequestView[];
+  estimateUsd: number | null;
+}
+
+export interface EventsPage { events: StoredEvent[]; nextAfter: number | null }
+export interface DiffView { text: string; truncated: boolean }
+export interface SessionInfo { serverId: string; repoPath: string; running: string[] }
+
+export type ChangeMessage =
+  | { type: 'change'; taskId: string; nodeId?: string; kind: StoreChangeKind }
+  | { type: 'hello'; serverId: string }
+  | { type: 'ping' };
