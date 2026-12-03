@@ -185,6 +185,20 @@ describe('openCodexSession', () => {
     expect(fileAsks).toEqual([{ kind: 'file_change', detail: 'Codex file changes under /outside — write outside' }]);
   }, 20_000);
 
+  test('a command approval without a command never shows an empty one; a network approval names host and protocol', async () => {
+    const cases: [string, string][] = [
+      ['command-null', 'Codex request (command) in /repo — needs network'],
+      ['network', 'Codex network access: https://registry.npmjs.org (command: `npm install`) in /repo — needs network'],
+      ['network-null', 'Codex network access: https://registry.npmjs.org in /repo — needs network'],
+    ];
+    for (const [mode, detail] of cases) {
+      const asks: ApprovalAsk[] = [];
+      const { session } = await open({ FAKE_APPROVAL: mode }, { approve: async (ask) => { asks.push(ask); return true; } });
+      expect(await session.turn('go', opts())).toMatchObject({ ok: true, finalText: 'got: go; approval=accept' });
+      expect(asks).toEqual([{ kind: 'command', detail }]);
+    }
+  }, 30_000);
+
   test('a headless session declines approvals without asking', async () => {
     const { session, threadParams } = await open({ FAKE_APPROVAL: 'command' });
     expect(threadParams()[0]).toMatchObject({ approvalPolicy: 'never' });
@@ -249,6 +263,35 @@ describe('openCodexSession', () => {
       { threadId: 'thr-1', input: text('first') }, { threadId: 'thr-1', input: text('second\n\nthird') },
     ]);
     expect(session.interject('after')).toBe('no_turn');
+  }, 20_000);
+
+  test('M4: interjections moved into a follow-up turn whose turn/start is refused are reported undelivered', async () => {
+    const { session, events, requests } = await open({ FAKE_ITEM_MS: '1000', FAKE_ITEM_TURNS: '1', FAKE_STEER_FAIL: '1',
+      FAKE_START_FAIL_FROM: '2' });
+    const p = session.turn('first', opts());
+    await waitFor(() => events.some((e) => e.kind === 'tool_call'), 10_000);
+    expect(session.interject('second')).toBe('sent');
+    expect(session.interject('third')).toBe('sent');
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, canceled: false, timedOut: false, undelivered: ['second', 'third'] });
+    expect(out.error).toMatch(/^turn\/start failed: .*turn refused/);
+    expect(requests('turn/start').map((m) => m.params)).toEqual([
+      { threadId: 'thr-1', input: text('first') }, { threadId: 'thr-1', input: text('second\n\nthird') },
+    ]);
+    expect(session.alive).toBe(true);
+  }, 20_000);
+
+  test('M4: interjections moved into a follow-up turn are reported undelivered when the app-server exits before it starts', async () => {
+    const { session, events, requests } = await open({ FAKE_ITEM_MS: '1000', FAKE_ITEM_TURNS: '1', FAKE_STEER_FAIL: '1',
+      FAKE_START_EXIT_FROM: '2' });
+    const p = session.turn('first', opts());
+    await waitFor(() => events.some((e) => e.kind === 'tool_call'), 10_000);
+    expect(session.interject('second')).toBe('sent');
+    const out = await p;
+    expect(out).toMatchObject({ ok: false, exitCode: 1, undelivered: ['second'] });
+    expect(out.error).toContain('boom');
+    expect(requests('turn/start')).toHaveLength(2);
+    expect(session.alive).toBe(false);
   }, 20_000);
 
   test('abort sends turn/interrupt, resolves canceled, and the next turn works', async () => {

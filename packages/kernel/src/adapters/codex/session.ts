@@ -15,7 +15,9 @@
 // - `turn/interrupt {threadId, turnId}` returns {} and the turn then completes with status "interrupted".
 // - Server requests `item/commandExecution/requestApproval {command, cwd, reason, …}` and
 //   `item/fileChange/requestApproval {reason, grantRoot, …}` are answered {decision:"accept"|"decline"|"cancel"}; a declined
-//   item ends with status "declined", and "cancel" also interrupts the turn (0.172.0 schema).
+//   item ends with status "declined", and "cancel" also interrupts the turn (0.172.0 schema). Per the same schema (not
+//   seen live) a command approval's `command` may be null, and one for network access carries
+//   `networkApprovalContext {host, protocol}`; the user's permission card names what is asked either way.
 // - Closing stdin makes the app-server exit with code 0.
 // Verified live 2026-12-02 by test/live/codexSession.live.test.ts (codex-cli 0.172.0, Windows 11, default model):
 // - The steered text's userMessage item carries `clientId` equal to the `clientUserMessageId` we sent (other userMessage
@@ -54,6 +56,23 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const textInput = (text: string) => [{ type: 'text', text, text_elements: [] }];
+
+/**
+ * D4: what an `item/commandExecution/requestApproval` asks, as the user's permission card shows it. Its `command` may be
+ * null (never shown as an empty command), and a network access request names the host and protocol it wants.
+ */
+function commandApprovalDetail(p: Obj, cwd: string): string {
+  const raw = str(p.command);
+  const command = raw !== undefined && raw.trim() !== '' ? raw : undefined;
+  const tail = ` in ${str(p.cwd) ?? cwd}${str(p.reason) ? ` — ${str(p.reason)}` : ''}`;
+  const net = isObj(p.networkApprovalContext) ? p.networkApprovalContext : undefined;
+  if (net) {
+    const host = str(net.host) ?? 'an unnamed host';
+    const target = str(net.protocol) ? `${str(net.protocol)}://${host}` : host;
+    return `Codex network access: ${target}${command ? ` (command: \`${command}\`)` : ''}${tail}`;
+  }
+  return command ? `Codex command: \`${command}\`${tail}` : `Codex request (command)${tail}`;
+}
 
 /** D4: interactive edit nodes ask before leaving the sandbox; headless runs, read-only and full nodes never ask. */
 export function codexThreadPolicy(autonomy: Autonomy, interactive: boolean):
@@ -102,6 +121,11 @@ interface Pending { id: string; text: string; steered: boolean }
 interface Turn extends TurnBase {
   /** The Codex turn running now; undefined while its turn/start is unanswered. */
   turnId?: string;
+  /**
+   * Interjections moved into a follow-up turn whose turn/start is not answered yet (M4): they count as delivered only
+   * once that turn's id is known, and are reported undelivered if it never starts (refused, or the app-server exits).
+   */
+  followUp?: Pending[];
   /** A turn/completed that arrived before we knew the id of our turn. */
   early?: { id: string; completed?: TurnCompleted };
   /** Approval questions put to the user and not answered yet; aborted when the turn stops or ends. */
@@ -131,6 +155,7 @@ function createCodexSession(o: SessionOpen) {
     t.lastCompleted = completed;
     if (!t.stop && pending.length > 0) {
       const text = pending.map((p) => p.text).join('\n\n');
+      t.followUp = pending;
       pending = [];
       startCodexTurn(t, text);
       return;
@@ -140,6 +165,7 @@ function createCodexSession(o: SessionOpen) {
 
   const turnKnown = (t: Turn, id: string) => {
     t.turnId = id;
+    t.followUp = undefined; // the follow-up turn started with them
     const early = t.early;
     t.early = undefined;
     if (early?.id === id) { codexTurnEnded(t, early.completed); return; }
@@ -204,12 +230,12 @@ function createCodexSession(o: SessionOpen) {
 
   const onServerRequest = (method: string, params: unknown): Promise<unknown> => {
     const p = isObj(params) ? params : {};
-    const reason = str(p.reason) ? ` — ${str(p.reason)}` : '';
     switch (method) {
       case 'item/commandExecution/requestApproval':
-        return askApproval({ kind: 'command', detail: `Codex command: \`${str(p.command) ?? ''}\` in ${str(p.cwd) ?? o.cwd}${reason}` });
+        return askApproval({ kind: 'command', detail: commandApprovalDetail(p, o.cwd) });
       case 'item/fileChange/requestApproval': {
         const root = str(p.grantRoot) ? ` under ${str(p.grantRoot)}` : '';
+        const reason = str(p.reason) ? ` — ${str(p.reason)}` : '';
         return askApproval({ kind: 'file_change', detail: `Codex file changes${root}${reason}` });
       }
       case 'item/permissions/requestApproval': return Promise.resolve({ permissions: {}, scope: 'turn' });
@@ -238,11 +264,13 @@ function createCodexSession(o: SessionOpen) {
         return true;
       },
       // Interjections are left pending at the end only when the turn was stopped or failed (otherwise they start a
-      // follow-up turn): they never reached the model and are reported back, in the order sent.
-      undelivered: () => pending.map((p) => p.text),
+      // follow-up turn): they never reached the model and are reported back, in the order sent. So are those moved into
+      // a follow-up turn that never started (they were sent before the ones still pending).
+      undelivered: (t) => [...(t.followUp ?? []), ...pending].map((p) => p.text),
       onFinish: (t) => {
         for (const ac of t.approvals) ac.abort();
         t.approvals.clear();
+        t.followUp = undefined;
         pending = []; // reported as undelivered just before
       },
       onExit: (e) => client.failAll(exitText(e)),

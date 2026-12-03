@@ -3,11 +3,15 @@
 // codex-cli 0.172.0. FAKE_* env vars control it:
 //   FAKE_INIT_FAIL     answer `initialize` with an error
 //   FAKE_PARAMS_FILE   append {method, cwd, sandbox, approvalPolicy, model} of thread/start and thread/resume here
-//   FAKE_APPROVAL      command | file: each turn asks the matching approval and waits for the reply
+//   FAKE_APPROVAL      command | file | command-null | network | network-null: each turn asks the matching approval
+//                      (a command approval with command null; a network approval with or without its command) and
+//                      waits for the reply
 //   FAKE_SERVER_REQ    comma-separated server request methods sent in each turn; each reply goes to FAKE_REPLY_FILE
 //   FAKE_ITEM_MS       each turn runs a command item for this long; steers arriving meanwhile join the turn
 //   FAKE_ITEM_TURNS    FAKE_ITEM_MS applies to the first n turns only (default: all)
 //   FAKE_STEER_FAIL    answer every turn/steer with the error "no active turn"
+//   FAKE_START_FAIL_FROM  answer the n-th turn/start request and every later one with the error "turn refused"
+//   FAKE_START_EXIT_FROM  on the n-th turn/start request, write "boom" to stderr and exit 1 without answering
 //   FAKE_EXIT_IN_TURN  after turn/started, write "boom" to stderr and exit 1
 //   FAKE_IGNORE_INTERRUPT  answer turn/interrupt with {} but keep the turn running
 //   FAKE_LOG           append {"pid","line"} to this file for every stdin line
@@ -17,12 +21,15 @@ import readline from 'node:readline';
 const env = process.env;
 const itemMs = Number(env.FAKE_ITEM_MS ?? 0);
 const itemTurns = env.FAKE_ITEM_TURNS === undefined ? Infinity : Number(env.FAKE_ITEM_TURNS);
+const startFailFrom = env.FAKE_START_FAIL_FROM === undefined ? Infinity : Number(env.FAKE_START_FAIL_FROM);
+const startExitFrom = env.FAKE_START_EXIT_FROM === undefined ? Infinity : Number(env.FAKE_START_EXIT_FROM);
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const note = (method, params) => out({ method, params });
 
 let initialized = false;
 let serverIds = 0;
 const waiting = new Map(); // server request id -> resolve(reply message)
+let starts = 0; // turn/start requests received
 let turnNo = 0;
 let active = null; // { id, threadId, joined: string[], interrupted, wake }
 const totals = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 };
@@ -72,16 +79,20 @@ async function runTurn(reqId, params) {
     if (env.FAKE_REPLY_FILE) fs.appendFileSync(env.FAKE_REPLY_FILE, JSON.stringify({ method, reply }) + '\n');
   }
   let decision = 'none';
-  if (env.FAKE_APPROVAL === 'command' || env.FAKE_APPROVAL === 'file') {
-    const base = { threadId: turn.threadId, turnId: turn.id, startedAtMs: Date.now() };
-    const reply = env.FAKE_APPROVAL === 'command'
-      ? await serverRequest('item/commandExecution/requestApproval',
-        { ...base, itemId: 'cmd-a', command: 'npm publish', cwd: '/repo', reason: 'needs network' })
-      : await serverRequest('item/fileChange/requestApproval',
-        { ...base, itemId: 'fc-a', reason: 'write outside', grantRoot: '/outside' });
+  const approval = env.FAKE_APPROVAL;
+  if (approval === 'file') {
+    const reply = await serverRequest('item/fileChange/requestApproval',
+      { threadId: turn.threadId, turnId: turn.id, startedAtMs: Date.now(), itemId: 'fc-a', reason: 'write outside', grantRoot: '/outside' });
     decision = reply.result?.decision ?? 'error';
-    if (decision === 'cancel') turn.interrupted = true; // like Codex: cancel also interrupts the turn
+  } else if (approval === 'command' || approval === 'command-null' || approval === 'network' || approval === 'network-null') {
+    const params = { threadId: turn.threadId, turnId: turn.id, startedAtMs: Date.now(), itemId: 'cmd-a',
+      command: approval === 'command' ? 'npm publish' : approval === 'network' ? 'npm install' : null, cwd: '/repo',
+      reason: 'needs network' };
+    if (approval.startsWith('network')) params.networkApprovalContext = { host: 'registry.npmjs.org', protocol: 'https' };
+    const reply = await serverRequest('item/commandExecution/requestApproval', params);
+    decision = reply.result?.decision ?? 'error';
   }
+  if (decision === 'cancel') turn.interrupted = true; // like Codex: cancel also interrupts the turn
   if (!turn.interrupted && itemMs > 0 && turnNo <= itemTurns) {
     const item = { type: 'commandExecution', id: `cmd-${turn.id}`, command: 'npm test', cwd: '/repo', status: 'inProgress' };
     note('item/started', { threadId: turn.threadId, turnId: turn.id, item, startedAtMs: Date.now() });
@@ -127,6 +138,9 @@ function onRequest(msg) {
       return;
     }
     case 'turn/start':
+      starts += 1;
+      if (starts >= startExitFrom) { process.stderr.write('boom', () => process.exit(1)); return; }
+      if (starts >= startFailFrom) { error('turn refused'); return; }
       if (active) { error('a turn is already active'); return; }
       void runTurn(id, params);
       return;
