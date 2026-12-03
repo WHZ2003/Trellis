@@ -56,7 +56,6 @@ export const S = {
   },
   panel: {
     tabs: { group: '节点详情', conversation: '对话', changes: '改动', memory: '记忆' },
-    memoryPlaceholder: '共享记忆在后续版本',
     role: '角色', model: '模型', account: '账户', accountHint: '账户功能在后续版本',
     applyHint: '角色和模型的修改，通过“改指令重跑”或“换模型重跑”应用。',
     master: '主控',
@@ -88,6 +87,35 @@ export const S = {
       `用量：输入 ${inTok}，输出 ${outTok}${cost === null ? '' : `，$${cost.toFixed(4)}`}`,
     turnFailed: (error: string): string => `本轮失败：${error}`,
     notice: { warning: '警告', error: '错误' },
+    remember: '记下来',
+    rememberFailed: (msg: string): string => `记下失败：${msg}`,
+    memoryInjected: (via: string, items: string): string => `已注入记忆（${via}）：${items}`,
+  },
+  memory: {
+    via: { brief: '启动时', hook: '读文件时', compact: '压缩后', steer: '插入当前轮', tool_reply: '工具回复', search: '检索', get: '读取' },
+    trust: { user_verified: '用户确认', agent: '节点写入', provisional: '暂定' },
+    match: { path: '文件路径', symbol: '符号', keyword: '关键词', related: '关联' },
+    entryStatus: { active: '生效中', needs_recheck: '待复查', superseded: '已被取代', quarantined: '已隔离', archived: '已归档' },
+    cardStatus: { drafting: '起草中', proposed: '待确认', saved: '已记下', ignored: '已忽略', not_correction: '不是纠正', failed: '起草失败' },
+    card: {
+      label: '纠正卡片',
+      drafting: '正在起草…',
+      failedNote: '起草失败，可手动填写',
+      wrong: '错误说法', right: '正确说法', paths: '关联文件（每行一个 glob）', symbols: '符号（逗号或换行分隔）',
+      keywords: '关键词（逗号或换行分隔）', scope: '范围', scopeProject: '长期', scopeGraph: '本任务',
+      save: '保存', ignore: '忽略', saving: '处理中…',
+      saved: (id: string | null): string => `已记下${id === null ? '' : `（${id}）`}`,
+      failed: (msg: string): string => `操作失败：${msg}`,
+    },
+    tab: {
+      reads: '读过的', written: '写过的条目', cards: '这个节点的卡片',
+      noReads: '还没有读过共享记忆。', noWritten: '还没有写过条目。', noCards: '还没有卡片。',
+      readRow: (id: string, title: string, via: string, match: string, at: string): string => `${id} ${title} · ${via} · ${match} · ${at}`,
+      writtenRow: (id: string, title: string, status: string, trust: string): string => `${id} ${title} · ${status} · ${trust}`,
+      card: (status: string, text: string): string => `${status}：${text}`,
+      noMatch: '—',
+      loading: '加载中…',
+    },
   },
   changes: {
     label: '改动',
@@ -114,7 +142,7 @@ export const S = {
   },
   taskBar: {
     progress: (done: number, total: number): string => `进度 ${done}/${total}`,
-    memory: '共享记忆 —',
+    memory: (n: number): string => `共享记忆 ${n} 条`,
     cost: (spent: number | null, estimate: number | null): string =>
       `已花 ${spent === null ? '—' : `$${spent.toFixed(2)}`} / 预估 ${estimate === null ? '—' : `$${estimate.toFixed(2)}`}`,
     cancel: '取消任务',
@@ -172,6 +200,7 @@ export const S = {
       turns: '轮次', inputTokens: '输入 token', outputTokens: '输出 token', cachedInputTokens: '缓存输入 token',
       costUsd: '成本合计', toolCalls: '工具调用', fileChanges: '文件改动',
     },
+    memory: { title: '记忆', hits: '命中', recurrences: '复发', writes: '写入', draftCostUsd: '起草花费' },
     counter: {
       humanNudges: '人工催促', userInterventions: '用户介入', kernelNudges: '内核催促', autoApprovals: '自动批准',
       askHuman: '向人提问', gateFailures: '门禁失败', mergeConflicts: '合并冲突', reworks: '返工', stalls: '停滞',

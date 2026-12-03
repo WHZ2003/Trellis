@@ -46,6 +46,16 @@ export function MetricsView(props: { api: Pick<Api, 'getMetrics'>; taskId: strin
         </tbody>
       </table>
 
+      <h3>{S.metrics.memory.title}</h3>
+      <table className="metrics-table">
+        <tbody>
+          {([
+            [S.metrics.memory.hits, String(d.memory.hits)], [S.metrics.memory.recurrences, String(d.memory.recurrences)],
+            [S.metrics.memory.writes, String(d.memory.writes)], [S.metrics.memory.draftCostUsd, usd(d.memory.draftCostUsd)],
+          ] as [string, string][]).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
+        </tbody>
+      </table>
+
       <h3>{S.metrics.nodes}</h3>
       <div className="plan-table-wrap">
         <table className="metrics-table">

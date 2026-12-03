@@ -44,3 +44,19 @@ test('shows a load failure', async () => {
   render(<MetricsView api={{ getMetrics: async () => { throw new Error('无法读取'); } }} taskId="t1" />);
   expect((await screen.findByRole('alert')).textContent).toContain('无法读取');
 });
+
+test('PF2: shows the memory row: hits, recurrences, writes and the draft cost', async () => {
+  render(<MetricsView api={{ getMetrics: async () => ({ ...metrics, memory: { hits: 5, recurrences: 2, writes: 3, draftCostUsd: 0.12 } }) }} taskId="t1" />);
+  await screen.findByRole('heading', { name: S.metrics.memory.title });
+  const row = (label: string) => screen.getByText(label).closest('tr')!;
+  expect(within(row(S.metrics.memory.hits)).getByText('5')).toBeTruthy();
+  expect(within(row(S.metrics.memory.recurrences)).getByText('2')).toBeTruthy();
+  expect(within(row(S.metrics.memory.writes)).getByText('3')).toBeTruthy();
+  expect(within(row(S.metrics.memory.draftCostUsd)).getByText('$0.12')).toBeTruthy();
+});
+
+test('PF2: an unknown draft cost shows a dash', async () => {
+  render(<MetricsView api={{ getMetrics: async () => metrics }} taskId="t1" />);
+  await screen.findByRole('heading', { name: S.metrics.memory.title });
+  expect(within(screen.getByText(S.metrics.memory.draftCostUsd).closest('tr')!).getByText(S.metrics.none)).toBeTruthy();
+});

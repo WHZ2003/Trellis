@@ -13,9 +13,9 @@ const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   hasOpenRequest: false, ...over,
 });
 const snapshot = (over: { status?: TaskSnapshot['task']['status']; nodes?: NodeView[]; costUsd?: number | null; estimateUsd?: number | null;
-  error?: string | null; mergedToTarget?: boolean | null; live?: boolean } = {}): TaskSnapshot => ({
+  error?: string | null; mergedToTarget?: boolean | null; live?: boolean; memoryCount?: number } = {}): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status: over.status ?? 'running', createdAt: '', finishedAt: null, costUsd: over.costUsd === undefined ? 1.5 : over.costUsd,
-    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: 'main', error: over.error ?? null, mergedToTarget: over.mergedToTarget ?? null, memoryCount: 0 },
+    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: 'main', error: over.error ?? null, mergedToTarget: over.mergedToTarget ?? null, memoryCount: over.memoryCount ?? 0 },
   nodes: over.nodes ?? [], edges: [], requests: [], estimateUsd: over.estimateUsd === undefined ? 4 : over.estimateUsd,
   live: over.live ?? (over.status ?? 'running') === 'running',
 });
@@ -33,12 +33,11 @@ test('progress counts done over total, without the master and without superseded
   expect(countProgress([])).toEqual({ done: 0, total: 0 });
 });
 
-test('the bar shows title, progress from the nodes, the fixed memory dash and spent over estimate', () => {
+test('the bar shows title, progress from the nodes, spent over estimate', () => {
   const nodes = [node('m', { parentId: null, status: 'done' }), node('a', { status: 'done' }), node('b')];
   render(<TaskTopBar snapshot={snapshot({ nodes })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
   expect(screen.getByText('任务一')).toBeTruthy();
   expect(screen.getByText(S.taskBar.progress(1, 2))).toBeTruthy();
-  expect(screen.getByText(S.taskBar.memory)).toBeTruthy();
   expect(screen.getByText('已花 $1.50 / 预估 $4.00')).toBeTruthy();
 });
 
@@ -103,4 +102,10 @@ test('F4a: a task stored as running that this service does not run shows as inte
   expect(screen.queryByText(S.status.running)).toBeNull();
   expect(screen.getByText(S.taskBar.interruptedHint)).toBeTruthy();
   expect(screen.queryByRole('button', { name: S.taskBar.cancel })).toBeNull();
+});
+
+test('TopBar shows the memory count and links to the memory page', () => {
+  render(<TaskTopBar snapshot={snapshot({ memoryCount: 7 })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
+  const link = screen.getByText('共享记忆 7 条').closest('a')!;
+  expect(link.getAttribute('href')).toBe('#/memory?task=t1');
 });

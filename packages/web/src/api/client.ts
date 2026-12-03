@@ -1,5 +1,6 @@
 import type {
-  ControlReply, DiffView, EventsPage, GraphMetricsJson, HumanResponse, NewTaskRequest, RerunEdits, TaskSnapshot, TaskSummary,
+  CardDraft, ControlReply, DiffView, EntryAction, EventsPage, GraphMetricsJson, HumanResponse, MemoryCard, MemoryEntry,
+  MemoryProposal, MemoryRead, NewTaskRequest, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskSnapshot, TaskSummary,
 } from '@trellis/api';
 
 /** A non-2xx reply; `message` is the service's `error` text when it sent one. */
@@ -16,6 +17,9 @@ export type NodeActionBody =
   | { action: 'pause' | 'resume' | 'revert' }
   | { action: 'message'; text: string }
   | { action: 'rerun'; edits: RerunEdits };
+
+/** Filters of the memory list; every one is optional. */
+export interface MemoryFilter { type?: string; status?: string; trust?: string; scope?: string; task?: string; q?: string; limit?: number; offset?: number }
 
 export type Api = ReturnType<typeof createApi>;
 
@@ -82,5 +86,25 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
       call<{ ok: boolean; queued?: boolean; text?: string }>(`/api/requests/${seg(requestId)}`, 'POST', response),
     nodeAction: (nodeId: string, body: NodeActionBody) =>
       call<ControlReply | QueuedReply>(`/api/nodes/${seg(nodeId)}/actions`, 'POST', body),
+    getNodeMemory: (nodeId: string) => call<NodeMemoryView>(`/api/nodes/${seg(nodeId)}/memory`),
+    /** Asks for a correction card from a user message (`anchorSeq`: the prompt event it came from). */
+    rememberMessage: (nodeId: string, text: string, anchorSeq: number | null) =>
+      call<MemoryCard>(`/api/nodes/${seg(nodeId)}/memory-cards`, 'POST', anchorSeq === null ? { text } : { text, anchorSeq }),
+    saveCard: (cardId: string, draft: CardDraft) => call<MemoryEntry>(`/api/memory/cards/${seg(cardId)}/save`, 'POST', draft),
+    ignoreCard: (cardId: string) => call<MemoryCard>(`/api/memory/cards/${seg(cardId)}/ignore`, 'POST'),
+    listMemory: (filter: MemoryFilter = {}) => {
+      const q = new URLSearchParams();
+      for (const [k, v] of Object.entries(filter)) if (v !== undefined && v !== '') q.set(k, String(v));
+      const qs = q.toString();
+      return call<{ entries: MemoryEntry[]; total: number }>(`/api/memory/entries${qs === '' ? '' : `?${qs}`}`);
+    },
+    getMemoryEntry: (entryId: string) =>
+      call<{ entry: MemoryEntry; versions: MemoryEntry[]; reads: MemoryRead[] }>(`/api/memory/entries/${seg(entryId)}`),
+    memoryEntryAction: (entryId: string, action: EntryAction) =>
+      call<MemoryEntry>(`/api/memory/entries/${seg(entryId)}/actions`, 'POST', action),
+    listProposals: (status?: string) =>
+      call<ProposalView[]>(`/api/memory/proposals${status === undefined ? '' : `?status=${seg(status)}`}`),
+    resolveProposal: (proposalId: string, action: ProposalAction) =>
+      call<MemoryProposal>(`/api/memory/proposals/${seg(proposalId)}`, 'POST', action),
   };
 }

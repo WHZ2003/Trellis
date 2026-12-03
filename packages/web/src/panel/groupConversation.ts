@@ -8,7 +8,7 @@ export type PromptSource = { kind: 'user' | 'parent' | 'kernel' } | { kind: 'nod
 
 export interface ToolResult { isError: boolean; preview: string; full: string; truncated: boolean }
 
-export type SystemEvent = Extract<AgentEvent, { kind: 'file_change' | 'usage' | 'notice' | 'turn_completed' }>;
+export type SystemEvent = Extract<AgentEvent, { kind: 'file_change' | 'usage' | 'notice' | 'turn_completed' | 'memory_injected' }>;
 
 export type ConversationItem =
   | { type: 'prompt'; seq: number; source: PromptSource | null; text: string; /** A user message delivered into a turn already running. */ interjected: boolean }
@@ -64,7 +64,7 @@ export function groupConversation(events: StoredEvent[]): ConversationItem[] {
         else place({ type: 'tool', seq, id: null, name: null, input: undefined, result: toResult(e.isError, e.output), children: [] }, e.parentToolUseId);
         break;
       }
-      case 'file_change': case 'usage': case 'notice': place({ type: 'system', seq, event: e }, undefined); break;
+      case 'file_change': case 'usage': case 'notice': case 'memory_injected': place({ type: 'system', seq, event: e }, undefined); break;
       case 'turn_completed': if (!e.ok) place({ type: 'system', seq, event: e }, undefined); break;
       case 'session_started': case 'raw_unparsed': break;
     }

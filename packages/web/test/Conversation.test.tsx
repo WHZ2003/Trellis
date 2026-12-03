@@ -250,3 +250,49 @@ test('an interjected prompt shows the 插话 marker; a normal prompt does not', 
   expect(prompts[0]!.textContent).not.toContain(S.conversation.interjected);
   expect(prompts[1]!.textContent).toContain(S.conversation.interjected);
 });
+
+// ---- shared memory: correction cards, 记下来, memory_injected ----
+import type { CardDraft, MemoryCard } from '@trellis/api';
+
+const mcard = (id: string, over: Partial<MemoryCard> = {}): MemoryCard => ({
+  id, taskId: 't1', nodeId: 'n1', userText: '', anchorSeq: null, source: 'auto', status: 'proposed',
+  draft: { wrong: `w-${id}`, right: 'r', paths: [], symbols: [], keywords: [], scope: 'project' } as CardDraft, entryId: null, error: null,
+  createdAt: '', resolvedAt: null, ...over,
+});
+const userPrompt = (seq: number, t: string) => ev(seq, { kind: 'prompt', text: `[from: user] ${t}` });
+const pageApi = (events: StoredEvent[]) => ({
+  getEvents: vi.fn(async (): Promise<EventsPage> => ({ events, nextAfter: null })),
+  saveCard: vi.fn(), ignoreCard: vi.fn(),
+});
+
+test('Conversation places a card under the user message whose text it quotes, or under its anchor', async () => {
+  const events = [userPrompt(1, '别用 var'), text(2, 'ok'), userPrompt(3, '别用 var 啊'), text(4, 'again'), userPrompt(5, '另一条')];
+  const cards = [
+    mcard('quote', { userText: '别用 var' }), // last user prompt containing it: seq 3
+    mcard('anch', { userText: '别用 var', anchorSeq: 1 }), // anchor wins: seq 1
+    mcard('lost', { userText: '查无此文' }), // end of the conversation
+  ];
+  const { container } = render(<Conversation api={pageApi(events)} nodeId="n1" cards={cards} onRemember={vi.fn()} />);
+  await screen.findByText('另一条');
+  const order = Array.from(container.querySelectorAll('.conv-prompt, .correction-card')).map((el) =>
+    el.classList.contains('correction-card') ? (el.querySelector('textarea') as HTMLTextAreaElement).value : (el.querySelector('.conv-body')!.textContent));
+  expect(order).toEqual(['别用 var', 'w-anch', '别用 var 啊', 'w-quote', '另一条', 'w-lost']);
+});
+
+test('every user message has 记下来, which calls rememberMessage with its seq', async () => {
+  const events = [userPrompt(1, '别用 var'), ev(2, { kind: 'prompt', text: '[from: parent] 子任务' }), userPrompt(7, '再说一遍')];
+  const onRemember = vi.fn();
+  render(<Conversation api={pageApi(events)} nodeId="n1" cards={[]} onRemember={onRemember} />);
+  await screen.findByText('再说一遍');
+  const buttons = screen.getAllByRole('button', { name: S.conversation.remember });
+  expect(buttons).toHaveLength(2);
+  fireEvent.click(buttons[1]!);
+  expect(onRemember).toHaveBeenCalledWith('再说一遍', 7);
+});
+
+test('memory_injected renders as a system row with ids and trust', async () => {
+  const events = [ev(1, { kind: 'memory_injected', via: 'hook', entries: [
+    { id: 'c12', version: 1, title: 'a', trust: 'user_verified' }, { id: 'd3', version: 2, title: 'b', trust: 'agent' }] })];
+  render(<Conversation api={pageApi(events)} nodeId="n1" />);
+  expect(await screen.findByText('已注入记忆（读文件时）：c12 用户确认 · d3 节点写入')).toBeTruthy();
+});

@@ -30,7 +30,8 @@ const snapshot = (nodes: NodeView[], over: Partial<TaskSnapshot> = {}, status: '
 
 const emptyPage = async (_nodeId: string, _after?: number, _limit?: number, _before?: number): Promise<EventsPage> => ({ events: [], nextAfter: null });
 const api = (diff: DiffView = { text: '', truncated: false }) => ({
-  getEvents: vi.fn(emptyPage), getDiff: vi.fn(async () => diff), nodeAction: vi.fn(async () => ({ ok: true, text: 'ok' })),
+  getEvents: vi.fn(emptyPage), getDiff: vi.fn(async () => diff), getNodeMemory: vi.fn(async () => ({ reads: [], written: [], cards: [] })),
+  rememberMessage: vi.fn(), saveCard: vi.fn(), ignoreCard: vi.fn(), nodeAction: vi.fn(async () => ({ ok: true, text: 'ok' })),
 });
 const noPin = { pinnedId: null, onPin: () => {}, onUnpin: () => {} };
 
@@ -84,7 +85,7 @@ test('without a selection the placeholder shows', () => {
   expect(screen.getByText(S.taskView.panelPlaceholder)).toBeTruthy();
 });
 
-test('tabs: conversation by default, changes loads the diff, memory is a placeholder', async () => {
+test('tabs: conversation by default, changes loads the diff, memory shows the node memory', async () => {
   const a = api({ text: 'diff --git a/x.ts b/x.ts\n+hi\n', truncated: false });
   render(<NodePanel api={a} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} />);
   expect(screen.getByRole('tab', { name: S.panel.tabs.conversation }).getAttribute('aria-selected')).toBe('true');
@@ -93,7 +94,8 @@ test('tabs: conversation by default, changes loads the diff, memory is a placeho
   expect(await screen.findByText('+hi')).toBeTruthy();
   expect(a.getDiff).toHaveBeenCalledWith('n1');
   fireEvent.click(screen.getByRole('tab', { name: S.panel.tabs.memory }));
-  expect(screen.getByText(S.panel.memoryPlaceholder)).toBeTruthy();
+  expect(await screen.findByText(S.memory.tab.noReads)).toBeTruthy();
+  expect(a.getNodeMemory).toHaveBeenCalledWith('n1');
 });
 
 test('open requests for the selected node show as placeholders, or through renderRequest', () => {

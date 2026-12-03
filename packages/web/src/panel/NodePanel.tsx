@@ -4,9 +4,11 @@ import type { Api } from '../api/client';
 import { S } from '../strings';
 import { Actions, MODEL_CHOICES, type Draft } from './Actions';
 import { ChangesTab } from './ChangesTab';
+import { NodeMemoryTab } from '../memory/NodeMemoryTab';
+import { useNodeMemory } from '../memory/useMemory';
 import { Conversation } from './Conversation';
 
-export type PanelApi = Pick<Api, 'getEvents' | 'getDiff' | 'nodeAction'>;
+export type PanelApi = Pick<Api, 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'>;
 /** The pinned second conversation; its state lives in the task view. */
 export interface PinControl { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
 
@@ -24,6 +26,10 @@ function NodeColumn(props: {
   const [draft, setDraft] = useState<Draft>({ role: node.role, model: node.model ?? '' });
   const choices = node.vendor === 'claude' ? MODEL_CHOICES.claude : [];
   const pinned = pin.pinnedId === node.id;
+  const memory = useNodeMemory(api, node.id);
+  const onRemember = async (text: string, seq: number): Promise<void> => {
+    try { await api.rememberMessage(node.id, text, seq); } finally { memory.reload(); }
+  };
   const style = { '--vendor': `var(--vendor-${node.vendor})` } as CSSProperties;
 
   return (
@@ -68,9 +74,9 @@ function NodeColumn(props: {
       </div>
       {TABS.filter((t) => t === 'conversation' || t === tab).map((t) => (
         <div key={t} role="tabpanel" id={`tabpanel-${node.id}-${t}`} aria-labelledby={`tab-${node.id}-${t}`} className="tabpanel" hidden={tab !== t}>
-          {t === 'conversation' && <Conversation api={api} nodeId={node.id} />}
+          {t === 'conversation' && <Conversation api={api} nodeId={node.id} cards={memory.data?.cards ?? []} onRemember={onRemember} onCardsChanged={memory.reload} />}
           {t === 'changes' && <ChangesTab api={api} nodeId={node.id} />}
-          {t === 'memory' && <p className="muted">{S.panel.memoryPlaceholder}</p>}
+          {t === 'memory' && <NodeMemoryTab data={memory.data} error={memory.error} />}
         </div>
       ))}
     </section>

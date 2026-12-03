@@ -1,5 +1,7 @@
-import { useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react';
+import type { MemoryCard } from '@trellis/api';
 import type { Api } from '../api/client';
+import { CorrectionCard } from '../memory/CorrectionCard';
 import { S } from '../strings';
 import { clip, groupConversation, type ConversationItem, type PromptSource, type ToolResult } from './groupConversation';
 import { useNodeEvents } from './useNodeEvents';
@@ -59,7 +61,25 @@ function ToolItem({ item }: { item: Extract<ConversationItem, { type: 'tool' }> 
   );
 }
 
-function Item({ item }: { item: ConversationItem }) {
+/** "Remember this" on a user message: asks for a correction card; a refusal shows under the message. */
+function RememberButton({ text, seq, onRemember }: { text: string; seq: number; onRemember: (text: string, seq: number) => void | Promise<void> }) {
+  const [error, setError] = useState<string | null>(null);
+  const click = (): void => {
+    setError(null);
+    const fail = (e: unknown): void => setError(e instanceof Error ? e.message : String(e));
+    try { void Promise.resolve(onRemember(text, seq)).catch(fail); } catch (e) { fail(e); }
+  };
+  return (
+    <>
+      <button type="button" className="btn btn-quiet remember-btn" onClick={click}>{S.conversation.remember}</button>
+      {error !== null && <span className="notice notice-error" role="alert">{S.conversation.rememberFailed(error)}</span>}
+    </>
+  );
+}
+
+type RememberFn = (text: string, seq: number) => void | Promise<void>;
+
+function Item({ item, onRemember }: { item: ConversationItem; onRemember?: RememberFn | undefined }) {
   switch (item.type) {
     case 'prompt':
       return (
@@ -67,6 +87,7 @@ function Item({ item }: { item: ConversationItem }) {
           {item.source !== null && <span className={`source-badge source-${item.source.kind}`}>{sourceLabel(item.source)}</span>}
           {item.interjected && <span className="source-badge source-interjected">{S.conversation.interjected}</span>}
           <div className="conv-body">{item.text}</div>
+          {item.source?.kind === 'user' && onRemember && <RememberButton text={item.text} seq={item.seq} onRemember={onRemember} />}
         </div>
       );
     case 'text': return <div className="conv-text">{item.text}</div>;
@@ -78,6 +99,9 @@ function Item({ item }: { item: ConversationItem }) {
       else if (e.kind === 'usage') line = S.conversation.usage(e.inputTokens, e.outputTokens, e.costUsd);
       else if (e.kind === 'notice') line = `${S.conversation.notice[e.level]}：${e.message}`;
       else if (e.kind === 'turn_completed') line = S.conversation.turnFailed(e.error ?? '');
+      else if (e.kind === 'memory_injected') {
+        line = S.conversation.memoryInjected(S.memory.via[e.via], e.entries.map((x) => `${x.id} ${S.memory.trust[x.trust]}`).join(' · '));
+      }
       const bad = (e.kind === 'notice' && e.level === 'error') || e.kind === 'turn_completed';
       return <div className={bad ? 'conv-system is-error' : 'conv-system'}>{line}</div>;
     }
@@ -85,12 +109,42 @@ function Item({ item }: { item: ConversationItem }) {
 }
 
 /**
+ * Where each card goes: under the prompt at its `anchorSeq`; else under the last user prompt whose text contains the
+ * card's `userText`; else at the end (key -1).
+ */
+function placeCards(items: ConversationItem[], cards: MemoryCard[]): Map<number, MemoryCard[]> {
+  const by = new Map<number, MemoryCard[]>();
+  for (const card of cards) {
+    let at = -1;
+    const anchored = card.anchorSeq === null ? undefined : items.find((i) => i.type === 'prompt' && i.seq === card.anchorSeq);
+    if (anchored) at = anchored.seq;
+    else if (card.userText !== '') {
+      for (let k = items.length - 1; k >= 0; k -= 1) {
+        const i = items[k]!;
+        if (i.type === 'prompt' && i.source?.kind === 'user' && i.text.includes(card.userText)) { at = i.seq; break; }
+      }
+    }
+    by.set(at, [...(by.get(at) ?? []), card]);
+  }
+  return by;
+}
+
+/**
  * One node's conversation: the latest events (see `useNodeEvents` for the paging), older ones on demand through the
  * "show earlier" button or by scrolling to the top. Stays at the bottom while new events arrive.
  */
-export function Conversation({ api, nodeId }: { api: Pick<Api, 'getEvents'>; nodeId: string }) {
+export function Conversation(props: {
+  api: Pick<Api, 'getEvents'> & Partial<Pick<Api, 'saveCard' | 'ignoreCard'>>; nodeId: string;
+  /** The node's correction cards, shown in the conversation; `onRemember` adds the "remember this" button to user messages. */
+  cards?: MemoryCard[]; onRemember?: RememberFn; onCardsChanged?: () => void;
+}) {
+  const { api, nodeId, cards = [], onRemember, onCardsChanged } = props;
   const { events, loading, error, hasOlder, loadingOlder, loadOlder } = useNodeEvents(api, nodeId);
   const items = useMemo(() => groupConversation(events), [events]);
+  const placed = useMemo(() => placeCards(items, cards), [items, cards]);
+  const cardApi = { saveCard: (id: string, d: Parameters<Api['saveCard']>[1]) => api.saveCard!(id, d), ignoreCard: (id: string) => api.ignoreCard!(id) };
+  const renderCards = (at: number): ReactNode =>
+    (placed.get(at) ?? []).map((c) => <CorrectionCard key={c.id} card={c} api={cardApi} onChanged={() => onCardsChanged?.()} />);
   const list = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const before = useRef<{ height: number; firstSeq: number | null }>({ height: 0, firstSeq: null });
@@ -119,7 +173,13 @@ export function Conversation({ api, nodeId }: { api: Pick<Api, 'getEvents'>; nod
           {loadingOlder ? S.loading : S.conversation.loadOlder}
         </button>
       )}
-      {items.map((item) => <Item key={item.seq} item={item} />)}
+      {items.map((item) => (
+        <Fragment key={item.seq}>
+          <Item item={item} onRemember={onRemember} />
+          {renderCards(item.seq)}
+        </Fragment>
+      ))}
+      {renderCards(-1)}
       {loading && error === null && <p className="muted">{S.conversation.loading}</p>}
       {!loading && error === null && items.length === 0 && <p className="muted">{S.conversation.empty}</p>}
     </div>

@@ -179,3 +179,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .metrics-table { border-collapse: collapse; font-size: 13px; }
 .metrics-table th, .metrics-table td { padding: 4px 10px; border: 1px solid var(--border); text-align: left; }
 .metrics-table tbody th { font-weight: 500; }
+
+.correction-card { margin: 6px 0 6px 12px; padding: 8px 10px; border: 1px dashed var(--accent); border-radius: var(--radius); display: grid; gap: 6px; }
+.correction-card textarea, .correction-card input[type="text"] { width: 100%; box-sizing: border-box; }
+.card-scope { border: 0; padding: 0; display: flex; gap: 12px; align-items: center; }
+.card-actions { display: flex; gap: 8px; }
+.remember-btn { margin-left: 8px; }
+.node-memory h4 { margin: 10px 0 4px; }
