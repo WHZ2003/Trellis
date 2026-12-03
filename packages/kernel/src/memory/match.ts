@@ -301,3 +301,10 @@ const SECRET_PATTERNS = [
 export function looksSecret(text: string): boolean {
   return SECRET_PATTERNS.some((re) => re.test(text));
 }
+
+/** The text with every part that looksSecret would flag replaced by `[redacted]`; text without secrets comes back unchanged. */
+export function redactSecrets(text: string): string {
+  let out = text;
+  for (const re of SECRET_PATTERNS) out = out.replace(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`), '[redacted]');
+  return out;
+}
