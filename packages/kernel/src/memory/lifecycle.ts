@@ -2,10 +2,10 @@ import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
 import { checkCodeRefSync, looksSecret, pathKey } from './match.js';
 import {
-  createProposal, getEntry, getProposal, insertVersion, listEntries, resolveProposal, setPinned, setStatus,
+  createProposal, getEntry, getProposal, insertEntry, insertVersion, listEntries, resolveProposal, setPinned, setStatus,
   type EntryPatch,
 } from './store.js';
-import type { MemoryEntry, MemoryProposal } from './types.js';
+import type { CodeRef, MemoryEntry, MemoryProposal } from './types.js';
 
 /** Edits or proposal fields the user sent were not acceptable (the HTTP layer answers 400). */
 export class MemoryValidationError extends Error {}
@@ -106,11 +106,51 @@ function editPatch(e: MemoryEntry, f: EntryEdit): EntryPatch {
   return patch;
 }
 
+function applyMerge(db: Db, p: MemoryProposal, detail: Record<string, unknown>, fields: EntryEdit | undefined): void {
+  const members = p.entryIds.map((id) => {
+    const e = getEntry(db, id);
+    if (!e) throw new MemoryValidationError(`entry ${id} no longer exists`);
+    return e;
+  });
+  const first = members[0];
+  if (!first) throw new MemoryValidationError('the merge proposal has no entries');
+  for (const e of members) {
+    if (e.type !== first.type) throw new MemoryValidationError(`entry ${e.id} is a ${e.type}, not a ${first.type}`);
+    if (e.status === 'quarantined' || e.status === 'superseded') throw new MemoryValidationError(`entry ${e.id} is ${e.status}; it cannot be merged`);
+  }
+  const merged = (typeof detail.merged === 'object' && detail.merged !== null ? detail.merged : {}) as Record<string, unknown>;
+  const f = { ...merged, ...(fields ?? {}) } as EntryEdit;
+  checkText('title', f.title, LIMITS.title, true);
+  checkText('body', f.body, LIMITS.body, false);
+  let correction: { wrong: string; right: string } | undefined;
+  if (first.type === 'correction') {
+    checkText('wrong', f.wrong, LIMITS.pair, true);
+    checkText('right', f.right, LIMITS.pair, true);
+    correction = { wrong: f.wrong as string, right: f.right as string };
+  }
+  const triggers = {
+    paths: checkList('paths', f.paths ?? []), symbols: checkList('symbols', f.symbols ?? []), keywords: checkList('keywords', f.keywords ?? []),
+  };
+  const refs = new Map<string, CodeRef>();
+  for (const e of members) for (const r of e.codeRefs) refs.set(`${r.file}\0${r.symbol}`, r);
+  const entry = insertEntry(db, {
+    type: first.type, scope: members.some((e) => e.scope === 'project') ? 'project' : 'graph', taskId: p.taskId,
+    title: f.title as string, body: f.body as string, ...(correction ? { correction } : {}), triggers, codeRefs: [...refs.values()],
+    supersedes: members.map((e) => e.id), source: { nodeId: null, nodeKey: null, cli: null, sessionId: null, userWords: null },
+  }, 'user');
+  const anyActive = members.some((e) => e.status === 'active');
+  setStatus(db, members.map((e) => e.id), 'superseded');
+  if (!anyActive) setStatus(db, [entry.id], 'archived');
+}
+
 /**
  * Applies the user's decision on a proposal, in one transaction; throws ProposalClosedError if it is not open.
  * promote: the chosen entries (default: those the proposal lists as checked) get a project-scope version, trust unchanged.
  * conflict: keep_correction archives the agent entry; use_agent activates it and archives the correction (the user chose the node's statement; a recheck must not revive it).
- * invalidate: accepting archives the entry. merge: applied by the curator, not here yet.
+ * invalidate: accepting archives the entry.
+ * merge: the members (same type, none quarantined or superseded) are superseded by one new user_verified entry written from
+ * detail.merged with the user's fields over it; it takes the members' code refs, is project scope if any member is, and is
+ * archived at once when no member was active.
  */
 export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProposal {
   return inTransaction(db, () => {
@@ -134,7 +174,7 @@ export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProp
     } else if (p.kind === 'invalidate') {
       setStatus(db, p.entryIds, 'archived');
     } else {
-      throw new Error('merge proposals are applied by the curator (not yet available)');
+      applyMerge(db, p, detail, a.fields);
     }
     return resolveProposal(db, id, 'accepted');
   });

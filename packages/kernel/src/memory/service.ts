@@ -8,6 +8,7 @@ import { tag } from '../graph/prompts.js';
 import type { ToolReply } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import { appendEvent, getNode, recordMetric } from '../store/repo.js';
+import { proposeMerges } from './curator.js';
 import { endTaskMemory, markStale, quarantineNodes } from './lifecycle.js';
 import {
   correctionMatcher, looksSecret, signatureHash, toRepoPath, touchFromEvent, touchFromText, touchFromTool, type Touch,
@@ -145,6 +146,7 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
   const toolCalls = new Map<string, number>();
   const hookCalls = new Set<string>();
   const noticed = new Set<string>();
+  let ended = false;
 
   const seenOf = (nodeId: string): Set<string> => {
     let s = seen.get(nodeId);
@@ -476,7 +478,10 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
       }
     },
     async end(o) {
+      if (ended) return;
+      ended = true;
       try {
+        if (o.interactive && deps.drafter) await proposeMerges(db, taskId, deps.drafter);
         endTaskMemory(db, taskId, { interactive: o.interactive });
       } catch (e) {
         deps.notice(`Trellis could not close the shared memory of this task: ${e instanceof Error ? e.message : String(e)}`);

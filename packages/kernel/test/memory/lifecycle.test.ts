@@ -160,7 +160,7 @@ test('conflict resolutions keep_correction and use_agent; invalidate accept arch
   expect(status(target.id)).toBe('archived');
 
   const merge = createProposal(db, { kind: 'merge', taskId: null, entryIds: [target.id], detail: {} });
-  expect(() => applyProposal(db, merge.id, { action: 'accept' })).toThrow(/curator/);
+  expect(() => applyProposal(db, merge.id, { action: 'accept' })).toThrow(MemoryValidationError); // no merged content
   expect(listProposals(db, { kind: 'merge' })[0]!.status).toBe('open');
 });
 
