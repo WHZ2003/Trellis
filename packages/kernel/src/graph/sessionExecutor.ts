@@ -3,18 +3,32 @@
 import { openClaudeSession } from '../adapters/claude/session.js';
 import { openCodexSession } from '../adapters/codex/session.js';
 import { SessionStartError, type AgentSession, type InterjectResult, type SessionOpen } from '../adapters/session.js';
-import type { AgentEvent, TurnOutcome, Vendor } from '../core/types.js';
+import type { AgentEvent, TurnOutcome, TurnRequest, Vendor } from '../core/types.js';
 import type { Db } from '../store/db.js';
 import { createCliExecutor, persistEvent, turnRequestFor, type TurnExecutor, type TurnInput } from './nodeRunner.js';
 
 /** An idle session (no turn in flight) is closed after this long; the next turn reopens it with resume (D2). */
 export const SESSION_IDLE_MS = 5 * 60_000;
 
-/** `busy` counts turns in flight; the idle timer only runs at zero. */
-interface Entry { session: AgentSession; busy: number; timer?: NodeJS.Timeout }
+/**
+ * `busy` counts turns in flight; the idle timer only runs at zero. `spawn` is the fingerprint of the request the
+ * session was started with (see `spawnKey`).
+ */
+interface Entry { session: AgentSession; busy: number; spawn: string; timer?: NodeJS.Timeout }
 
 function defaultOpen(vendor: Vendor, o: SessionOpen): Promise<AgentSession> {
   return vendor === 'codex' ? openCodexSession(o) : openClaudeSession(o);
+}
+
+/**
+ * What a session's process was started with and cannot change while it lives (F1): the kernel MCP endpoint (a node
+ * gets a new URL each time its run starts; the old one is unregistered when the run ends), autonomy, model, allowed
+ * commands, sub-agents, the permission tool, the MCP tool timeout, and whether vendor approvals go to the user (the
+ * Codex thread's approval policy). A run whose fingerprint differs gets a new session, resumed from the node's.
+ */
+function spawnKey(req: Omit<TurnRequest, 'prompt'>, interactive: boolean): string {
+  return JSON.stringify([req.mcp?.name ?? null, req.mcp?.url ?? null, req.autonomy, req.model ?? null, req.allowCommands ?? [],
+    req.noSubagents ?? false, req.permissionTool ?? null, req.toolTimeoutMs ?? null, interactive]);
 }
 
 export function createSessionExecutor(deps: {
@@ -60,23 +74,27 @@ export function createSessionExecutor(deps: {
     await safeClose(entry.session);
   }
 
-  /** Returns the node's live session with a turn registered on it (so it is not idle-closed), opening one if needed. */
+  /**
+   * Returns the node's live session with a turn registered on it (so it is not idle-closed), opening one if needed. A
+   * live session started with a different request (`spawnKey`, F1) is closed first and reopened with resume.
+   */
   function acquire(input: TurnInput): Promise<Entry> {
     const { node } = input;
     return serial(node.id, async () => {
+      const req = turnRequestFor(input);
+      const spawn = spawnKey(req, input.approve !== undefined);
       const existing = pool.get(node.id);
       if (existing) {
-        if (existing.session.alive) { clearTimer(existing); existing.busy++; return existing; }
+        if (existing.session.alive && existing.spawn === spawn) { clearTimer(existing); existing.busy++; return existing; }
         await closeEntry(node.id, existing);
       }
-      const req = turnRequestFor(input);
       // The session path intentionally resumes from the node's stored session id: callers only pass `resume: false`
       // when the node has none (orchestrator, stepIn, runNodeUntilGate), so ignoring `input.resume` is safe.
       delete req.resumeSessionId;
       if (node.sessionId) req.resumeSessionId = node.sessionId;
       const o: SessionOpen = { req, ctx: {}, cwd: node.cwd, onEvent: (e) => emit(node.id, e) };
       if (input.approve) o.approve = input.approve;
-      const entry: Entry = { session: await open(node.vendor as Vendor, o), busy: 1 };
+      const entry: Entry = { session: await open(node.vendor as Vendor, o), busy: 1, spawn };
       pool.set(node.id, entry);
       return entry;
     });

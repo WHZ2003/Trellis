@@ -353,9 +353,10 @@ class GraphRun implements StepInHost {
     this.runs.delete(nodeId);
     this.runAcs.delete(nodeId);
     this.host?.unregister(nodeId);
-    // D2: a child that stopped has no use for its session until it continues (with resume). One that passed keeps it
-    // until its merge is over; one waiting for an answer keeps it as well (the executor closes it after 5 idle minutes).
-    if (result.status === 'canceled' || result.status === 'failed' || result.status === 'paused') void this.release(nodeId);
+    // D2: a child out of its run has no use for its session until it continues (with resume); one that passed keeps it
+    // until its merge is over. A child waiting for an answer lets it go too (F1): its endpoint was just unregistered, so
+    // that session could no longer reach the kernel's tools; the continuation registers a new endpoint and session.
+    if (result.status !== 'passed') void this.release(nodeId);
     const node = getNode(this.db, nodeId)!;
     if (result.status === 'passed') {
       if (result.skipped.length > 0) {

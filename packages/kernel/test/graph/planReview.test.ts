@@ -2,12 +2,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { AgentSession, SessionOpen } from '../../src/adapters/session.js';
+import type { Vendor } from '../../src/core/types.js';
 import type { GraphControl } from '../../src/graph/control.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { tag } from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
+import { createSessionExecutor } from '../../src/graph/sessionExecutor.js';
 import { createUiHumanChannel, type HumanResponse, type UiHumanChannel } from '../../src/human/uiChannel.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
 import { onStoreChange } from '../../src/store/changes.js';
@@ -623,4 +626,63 @@ test.each([
   const branch = getNode(db, r.masterNodeId)!.branch!;
   expect(notices.some((n) => n.includes(why) && n.includes(`git merge ${branch}`))).toBe(true);
   expect(fs.existsSync(path.join(repo.dir, 'alpha.txt'))).toBe(false);
+}, T);
+
+// ---- F1: persistent sessions and the node's kernel MCP endpoint ----
+
+test('F1: a child answered after waiting continues on a session opened with its new endpoint; the waiting session was released', async () => {
+  webUser(approveAll);
+  const host = memoryToolHost({ mint: true });
+  /** Each session the executor opened: its node, endpoint and resume id, its prompts, and the node's status at close. */
+  interface Opened { nodeId: string; url: string; resume: string | undefined; prompts: string[]; closedAt?: string }
+  const opened: Opened[] = [];
+  const openSession = async (_v: Vendor, o: SessionOpen): Promise<AgentSession> => {
+    const url = o.req.mcp!.url;
+    const nodeId = /^memory:\/\/([^/]+)\/\d+$/.exec(url)![1]!;
+    const rec: Opened = { nodeId, url, resume: o.req.resumeSessionId, prompts: [] };
+    opened.push(rec);
+    const sessionId = `s-${nodeId}`;
+    let alive = true;
+    return {
+      get sessionId() { return sessionId; },
+      get alive() { return alive; },
+      async turn(prompt) {
+        rec.prompts.push(prompt);
+        o.onEvent({ kind: 'session_started', sessionId });
+        const node = getNode(db, nodeId)!;
+        const tools = host.handlers();
+        if (isPlanning(prompt)) await tools.planSubmit(nodeId, { nodes: [spec('alpha')] });
+        else if (isWake(prompt)) await tools.taskFinish(nodeId, { outcome: 'done', summary: 'ok' });
+        else if (node.key === 'alpha' && isUser(prompt)) fs.writeFileSync(path.join(o.cwd, 'alpha.txt'), 'alpha\n');
+        else if (node.key === 'alpha') await tools.askHuman(nodeId, { question: 'Which colour?' });
+        return { ok: true, exitCode: 0, timedOut: false, canceled: false, finalText: 'did it', sessionId };
+      },
+      interject: () => 'no_turn',
+      async close() {
+        if (alive) rec.closedAt = getNode(db, nodeId)!.status;
+        alive = false;
+      },
+    };
+  };
+  const input: GraphRunInput = {
+    db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
+    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', exec: createSessionExecutor({ db, openSession }),
+    startTools: host.start, human: ch, limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000 },
+    turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal,
+  };
+
+  const run = runGraphTask(input);
+  await until(() => opened.length > 0);
+  const question = await openRequest(getNode(db, opened[0]!.nodeId)!.taskId, 'question');
+  await until(() => getNode(db, question.nodeId!)!.status === 'waiting_input');
+  ch.respond(question.id, { answer: 'Blue.' });
+  const r = await run;
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(opened.filter((s) => s.nodeId === r.masterNodeId)).toHaveLength(1); // the master's endpoint never changes
+  const alpha = opened.filter((s) => s.nodeId === question.nodeId);
+  expect(alpha).toHaveLength(2);
+  expect(alpha[0]).toMatchObject({ resume: undefined, prompts: [expect.stringMatching(/^\[from: parent\]/)], closedAt: 'waiting_input' });
+  expect(alpha[1]).toMatchObject({ resume: `s-${question.nodeId}`, prompts: [tag('user', 'Blue.')] });
+  expect(alpha[1]!.url).not.toBe(alpha[0]!.url);
 }, T);

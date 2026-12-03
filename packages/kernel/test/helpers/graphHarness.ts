@@ -47,21 +47,23 @@ export function scriptedExecutor(
 
 /**
  * In-memory ToolHost: no server, endpoints are fake `memory://<nodeId>` addresses. Scripts reach the
- * orchestrator's handlers through `handlers()` to simulate the model calling tools.
+ * orchestrator's handlers through `handlers()` to simulate the model calling tools. With `mint`, each registration
+ * gets an address of its own, `memory://<nodeId>/<n>`, like the real server's new token per registration.
  */
-export function memoryToolHost(): {
+export function memoryToolHost(opts: { mint?: boolean } = {}): {
   start: StartTools; handlers(): ToolHandlers; registered(): Map<string, Toolset>; closed(): boolean;
 } {
   let current: ToolHandlers | undefined;
   const endpoints = new Map<string, Toolset>();
   let isClosed = false;
+  let minted = 0;
   return {
     start: async (h) => {
       current = h;
       return {
         register(nodeId, toolset) {
           endpoints.set(nodeId, toolset);
-          return { name: 'trellis', url: `memory://${nodeId}` };
+          return { name: 'trellis', url: opts.mint ? `memory://${nodeId}/${++minted}` : `memory://${nodeId}` };
         },
         unregister(nodeId) { endpoints.delete(nodeId); },
         async close() { isClosed = true; },

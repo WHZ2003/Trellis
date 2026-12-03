@@ -5,7 +5,7 @@ import { SESSION_IDLE_MS, createSessionExecutor } from '../../src/graph/sessionE
 import type { TurnExecutor, TurnInput } from '../../src/graph/nodeRunner.js';
 import { SessionStartError, type AgentSession, type InterjectResult, type SessionOpen } from '../../src/adapters/session.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { createNode, createTask, getNode, listEvents, setNodeSession } from '../../src/store/repo.js';
+import { createNode, createTask, getNode, listEvents, setNodeSession, updateNode } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 
 let db: Db;
@@ -343,6 +343,53 @@ test('release never rejects even if close throws', async () => {
   const exec = createSessionExecutor({ db, openSession: p.openSession });
   await exec.run(input());
   await expect(exec.release(node.id)).resolves.toBeUndefined();
+});
+
+test('F1: a run whose MCP endpoint differs from the live session\'s reopens it with resume; the same endpoint reuses it', async () => {
+  const p = pool((o) => new FakeSession(o, 'sess-a'));
+  const exec = createSessionExecutor({ db, openSession: p.openSession });
+  const mcp = (url: string) => ({ name: 'trellis', url });
+  await exec.run(input({ mcp: mcp('http://127.0.0.1:1/mcp/one') }));
+  setNodeSession(db, node.id, 'sess-a');
+  await exec.run(input({ mcp: mcp('http://127.0.0.1:1/mcp/one'), resume: true }));
+  expect(p.opened).toHaveLength(1);
+  expect(p.opened[0]!.o.req.mcp?.url).toBe('http://127.0.0.1:1/mcp/one');
+
+  await exec.run(input({ mcp: mcp('http://127.0.0.1:1/mcp/two'), prompt: 'answered', resume: true }));
+  expect(p.opened).toHaveLength(2);
+  expect(p.opened[0]!.closes).toBe(1);
+  expect(p.opened[1]!.o.req).toMatchObject({ mcp: mcp('http://127.0.0.1:1/mcp/two'), resumeSessionId: 'sess-a' });
+  expect(p.opened[1]!.prompts).toEqual(['answered']);
+  await exec.release(node.id);
+});
+
+test('F1: any other spawn-relevant change of the request reopens the session too; a new approve function alone does not', async () => {
+  const p = pool();
+  const exec = createSessionExecutor({ db, openSession: p.openSession });
+  const approve = async () => true;
+  await exec.run(input({ approve }));
+  await exec.run(input({ approve: async () => false })); // still interactive: reused
+  expect(p.opened).toHaveLength(1);
+  const changes: Partial<TurnInput>[] = [
+    {}, // no approve: headless
+    { autonomy: 'read' },
+    { allowCommands: ['npm test'] },
+    { noSubagents: true },
+    { timeoutMs: 30_000, mcp: { name: 'trellis', url: 'http://x/1' } },
+    { timeoutMs: 40_000, mcp: { name: 'trellis', url: 'http://x/1' } }, // the MCP tool timeout follows the turn timeout
+  ];
+  for (const [i, over] of changes.entries()) {
+    await exec.run(input(over));
+    expect(p.opened).toHaveLength(i + 2);
+    expect(p.opened[i]!.closes).toBe(1);
+  }
+  updateNode(db, node.id, { model: 'opus' });
+  await exec.run(input({ timeoutMs: 40_000, mcp: { name: 'trellis', url: 'http://x/1' } }));
+  expect(p.opened).toHaveLength(changes.length + 2);
+  expect(p.opened.at(-1)!.o.req).toMatchObject({ model: 'opus', permissionTool: 'mcp__trellis__permission', toolTimeoutMs: 40_000 });
+  await exec.run(input({ timeoutMs: 40_000, mcp: { name: 'trellis', url: 'http://x/1' } }));
+  expect(p.opened).toHaveLength(changes.length + 2); // unchanged: reused
+  await exec.release(node.id);
 });
 
 test('approve from the turn input reaches the opened session', async () => {
