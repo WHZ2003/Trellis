@@ -105,6 +105,76 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE tasks ADD COLUMN merged_to_target INTEGER;
   `,
+  `
+  CREATE TABLE memory_entries (
+    rid INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    is_latest INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    task_id TEXT,
+    trust TEXT NOT NULL,
+    status TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    correction_json TEXT,
+    decision_json TEXT,
+    triggers_json TEXT NOT NULL,
+    code_refs_json TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    valid_from TEXT,
+    source_json TEXT NOT NULL,
+    supersedes_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (id, version)
+  );
+  CREATE INDEX idx_memory_latest ON memory_entries(is_latest, scope, task_id);
+  CREATE TABLE memory_counters (prefix TEXT PRIMARY KEY, next INTEGER NOT NULL);
+  CREATE VIRTUAL TABLE memory_fts USING fts5(
+    title, body, wrong, right_text, signature, tokenize = 'trigram'
+  );
+  CREATE TABLE memory_reads (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    via TEXT NOT NULL,
+    match_kind TEXT,
+    at TEXT NOT NULL
+  );
+  CREATE INDEX idx_memory_reads_node ON memory_reads(node_id);
+  CREATE INDEX idx_memory_reads_task ON memory_reads(task_id);
+  CREATE TABLE memory_cards (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    user_text TEXT NOT NULL,
+    anchor_seq INTEGER,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    draft_json TEXT,
+    entry_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX idx_memory_cards_node ON memory_cards(node_id);
+  CREATE INDEX idx_memory_cards_task ON memory_cards(task_id);
+  CREATE TABLE memory_proposals (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    task_id TEXT,
+    entry_ids_json TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  `,
 ];
 
 export function openDb(file: string): Db {

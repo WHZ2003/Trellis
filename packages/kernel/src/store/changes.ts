@@ -1,6 +1,6 @@
 import type { Db } from './db.js';
 
-export type StoreChangeKind = 'task' | 'node' | 'event' | 'request' | 'metric' | 'ledger';
+export type StoreChangeKind = 'task' | 'node' | 'event' | 'request' | 'metric' | 'ledger' | 'memory';
 export interface StoreChange { taskId: string; nodeId?: string; kind: StoreChangeKind }
 
 const listeners = new Set<(c: StoreChange) => void>();
