@@ -181,7 +181,7 @@ export function codeTokens(text: string): string[] {
     const tok = m[1]!.trim();
     if (tok) found.push({ at: m.index!, tok });
   }
-  const dotted = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+/g;
+  const dotted = /(?<![\w$])[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+/g;
   const call = /(?<![\w$.])[A-Za-z_$][\w$]*(?=\()/g;
   for (const re of [dotted, call]) for (const m of text.matchAll(re)) found.push({ at: m.index!, tok: m[0] });
   found.sort((a, b) => a.at - b.at);
@@ -255,8 +255,8 @@ export async function checkCodeRef(root: string, ref: CodeRef): Promise<boolean>
 }
 
 const SECRET_PATTERNS = [
-  /sk-[A-Za-z0-9_-]{20,}/,
-  /[A-Za-z0-9_]*API_KEY\s*=\s*\S+/i,
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/,
+  /API_KEY\s*=\s*\S+/i,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];

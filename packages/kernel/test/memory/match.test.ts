@@ -165,4 +165,15 @@ test('looksSecret flags sk- keys, *_API_KEY= assignments and long bearer tokens,
   expect(looksSecret('-----BEGIN RSA PRIVATE KEY-----')).toBe(true);
   expect(looksSecret('Rotate the API key monthly; use sk-short and a Bearer token header')).toBe(false);
   expect(looksSecret('use auth.login instead')).toBe(false);
+  expect(looksSecret('see task-runner-configuration-loader and risk-assessment-for-the-release-branch')).toBe(false);
+  expect(looksSecret('(sk-abcdefghijklmnopqrstuvwx)')).toBe(true);
+});
+
+test('looksSecret and codeTokens stay fast on a long alphanumeric blob', () => {
+  const blob = 'a'.repeat(60000);
+  for (const fn of [() => looksSecret(blob), () => codeTokens(blob)]) {
+    const t0 = performance.now();
+    fn();
+    expect(performance.now() - t0).toBeLessThan(200);
+  }
 });
