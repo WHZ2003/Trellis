@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
+import { listNodes } from '../store/repo.js';
 import { checkCodeRefSync, looksSecret, pathKey, repinCodeRefs } from './match.js';
 import {
   createProposal, getEntry, getProposal, insertEntry, insertVersion, listEntries, resolveProposal, setPinned, setStatus,
@@ -216,27 +218,42 @@ export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProp
   });
 }
 
+const isDir = (p: string): boolean => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
 /**
- * The user's action on an entry. Restore and edit pin the entry's code refs again to the repository's working tree
- * (`o.repoPath`, see repinCodeRefs), so that a stale entry the user vouches for is injectable again.
- * restore: a quarantined, archived or needs_recheck entry gets a new version (by the kernel, trust unchanged) with the
- * re-pinned refs, status active (else it throws).
- * edit: writes a new user_verified version with the re-pinned refs; a needs_recheck entry becomes active, any other
- * status is kept (an edit does not revive an archived or quarantined entry).
+ * The code an entry's refs are pinned to again: for a graph entry of a task whose master worktree still exists, that
+ * worktree (the task's merged code, the one its nodes and its merge-time check verify against; the task's changes are
+ * not in the repository yet); otherwise the repository's working tree.
+ */
+function pinRoot(db: Db, e: MemoryEntry, repoPath: string): string {
+  if (e.scope !== 'graph' || e.taskId === null) return repoPath;
+  const master = listNodes(db, e.taskId).find((n) => n.parentId === null);
+  return master && master.cwd !== '' && isDir(master.cwd) ? master.cwd : repoPath;
+}
+
+/**
+ * The user's action on an entry. Restore and edit of a needs_recheck entry pin its code refs again (see repinCodeRefs)
+ * to the code it is checked against (pinRoot: the task's worktree for a graph entry of a task, else the repository), so
+ * that a stale entry the user vouches for is injectable again; other entries keep their refs, which still hold.
+ * restore: a quarantined, archived or needs_recheck entry gets a new version (by the kernel, trust unchanged), status
+ * active (else it throws).
+ * edit: writes a new user_verified version; a needs_recheck entry becomes active, any other status is kept (an edit does
+ * not revive an archived or quarantined entry).
  */
 export function entryAction(db: Db, id: string, a: EntryAction, o: { repoPath: string }): MemoryEntry {
   return inTransaction(db, () => {
     const e = getEntry(db, id);
     if (!e) throw new Error(`memory entry not found: ${id}`);
+    const refs = (): CodeRef[] => (e.status === 'needs_recheck' ? repinCodeRefs(pinRoot(db, e, o.repoPath), e.codeRefs) : e.codeRefs);
     switch (a.action) {
       case 'archive': setStatus(db, [id], 'archived'); break;
       case 'restore':
         if (e.status !== 'quarantined' && e.status !== 'archived' && e.status !== 'needs_recheck') throw new MemoryValidationError(`entry ${id} is ${e.status}; it cannot be restored`);
-        return insertVersion(db, id, { codeRefs: repinCodeRefs(o.repoPath, e.codeRefs), status: 'active' }, 'kernel');
+        return insertVersion(db, id, { codeRefs: refs(), status: 'active' }, 'kernel');
       case 'pin': setPinned(db, id, true); break;
       case 'unpin': setPinned(db, id, false); break;
       case 'edit': {
-        const patch: EntryPatch = { ...editPatch(e, a.fields), codeRefs: repinCodeRefs(o.repoPath, e.codeRefs) };
+        const patch: EntryPatch = { ...editPatch(e, a.fields), codeRefs: refs() };
         if (e.status === 'needs_recheck') patch.status = 'active';
         return insertVersion(db, id, patch, 'user');
       }

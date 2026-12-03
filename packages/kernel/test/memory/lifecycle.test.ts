@@ -275,6 +275,74 @@ test('C2: a user edit of a stale entry writes a user_verified version with re-pi
   expect(entryAction(db, archived.id, { action: 'edit', fields: { title: 'x' } }, { repoPath: s.repoPath }).status).toBe('archived');
 });
 
+/** A running task whose master worktree holds `masterCode` in src/auth/login.ts while the repository holds `repoCode`. */
+function taskWithWorktree(repoCode: string | null, masterCode: string | null, o: { worktreeGone?: boolean } = {}):
+  { taskId: string; masterCwd: string; scope: MemoryScope } {
+  const taskId = createTask(db, { title: 't', description: 'd', repoPath: s.repoPath, mode: 'graph' }).id;
+  const masterCwd = path.join(tmp, 'master-wt');
+  createNode(db, { taskId, parentId: null, role: 'orchestrator', vendor: 'claude', model: null, brief: 'b', cwd: masterCwd, key: 'master', title: 'M' });
+  const write = (root: string, code: string | null): void => {
+    if (code === null) return;
+    fs.mkdirSync(path.join(root, 'src', 'auth'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'auth', 'login.ts'), code);
+  };
+  write(s.repoPath, repoCode);
+  if (!o.worktreeGone) {
+    fs.mkdirSync(masterCwd, { recursive: true });
+    write(masterCwd, masterCode);
+  }
+  return { taskId, masterCwd, scope: { db, taskId, repoPath: s.repoPath } };
+}
+const oldLogin = 'export function login(email, pw) { return 1; }\n';
+const newLogin = 'export function login(email, pw, otp) { return 1; }\n';
+
+test("N1: restoring a stale graph entry of a running task re-pins it against the task's worktree, not the repository", async () => {
+  const t = taskWithWorktree(oldLogin, newLogin);
+  const e = insertEntry(db, graphCorrection({
+    taskId: t.taskId, status: 'needs_recheck',
+    codeRefs: [{ file: 'src/auth/login.ts', symbol: 'login', sigHash: 'stale-hash' }],
+  }), 'user');
+
+  const r = entryAction(db, e.id, { action: 'restore' }, { repoPath: s.repoPath });
+
+  expect(r.codeRefs).toEqual([{ file: 'src/auth/login.ts', symbol: 'login', sigHash: signatureHash(newLogin, 'login') }]);
+  expect(ids(await selectForTouch(t.scope, t.masterCwd, touch, new Set()))).toEqual([e.id]);
+});
+
+test("N1: editing a healthy graph entry keeps its code refs, so it keeps reaching the task's nodes", async () => {
+  const t = taskWithWorktree(oldLogin, newLogin);
+  const ref = { file: 'src/auth/login.ts', symbol: 'login', sigHash: signatureHash(newLogin, 'login')! };
+  const e = insertEntry(db, graphEntry({
+    type: 'decision', taskId: t.taskId, title: 'login API',
+    decision: { topic: 'login', signature: 'login(email, pw, otp)', rationale: '', owner: 'n2' }, codeRefs: [ref],
+  }), 'agent');
+  expect(ids(await selectForTouch(t.scope, t.masterCwd, touch, new Set()))).toEqual([e.id]);
+
+  const r = entryAction(db, e.id, { action: 'edit', fields: { title: 'login takes an otp' } }, { repoPath: s.repoPath });
+
+  expect(r).toMatchObject({ status: 'active', trust: 'user_verified', version: 2 });
+  expect(r.codeRefs).toEqual([ref]);
+  expect(ids(await selectForTouch(t.scope, t.masterCwd, touch, new Set()))).toEqual([e.id]);
+});
+
+test('N1: a code ref of a file that exists only in the task keeps its pin when the stale entry is restored', () => {
+  const t = taskWithWorktree(null, newLogin);
+  const e = insertEntry(db, graphEntry({
+    taskId: t.taskId, status: 'needs_recheck', codeRefs: [{ file: 'src/auth/login.ts', symbol: 'login', sigHash: 'stale-hash' }],
+  }), 'agent');
+  expect(entryAction(db, e.id, { action: 'restore' }, { repoPath: s.repoPath }).codeRefs)
+    .toEqual([{ file: 'src/auth/login.ts', symbol: 'login', sigHash: signatureHash(newLogin, 'login') }]);
+});
+
+test("N1: a graph entry whose task worktree is gone is re-pinned against the repository", () => {
+  const t = taskWithWorktree(oldLogin, newLogin, { worktreeGone: true });
+  const e = insertEntry(db, graphEntry({
+    taskId: t.taskId, status: 'needs_recheck', codeRefs: [{ file: 'src/auth/login.ts', symbol: 'login', sigHash: 'stale-hash' }],
+  }), 'agent');
+  expect(entryAction(db, e.id, { action: 'restore' }, { repoPath: s.repoPath }).codeRefs)
+    .toEqual([{ file: 'src/auth/login.ts', symbol: 'login', sigHash: signatureHash(oldLogin, 'login') }]);
+});
+
 test("I2: markStale after an internal merge changes only this task's graph entries; project entries are left alone", () => {
   fs.mkdirSync(path.join(s.repoPath, 'src'), { recursive: true });
   fs.writeFileSync(path.join(s.repoPath, 'src', 'a.ts'), 'export function foo() {}\n');
