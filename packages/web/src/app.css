@@ -186,3 +186,20 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .card-actions { display: flex; gap: 8px; }
 .remember-btn { margin-left: 8px; }
 .node-memory h4 { margin: 10px 0 4px; }
+
+/* Memory page */
+.memory-page { max-width: 1000px; }
+.memory-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.filter { display: grid; gap: 2px; font-size: 13px; }
+.filter select, .filter input { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.entry-row { padding: 8px 10px; }
+.entry-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.entry-title { font-weight: 600; text-align: left; }
+.entry-body, .entry-pair { white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry-detail, .entry-edit { display: grid; gap: 6px; margin-top: 8px; }
+.entry-detail h4, .proposal-card h4, .proposal-card h5 { margin: 6px 0 2px; }
+.entry-versions { margin: 0; padding-left: 18px; }
+.proposal-list { display: grid; gap: 10px; }
+.proposal-card { padding: 10px 12px; display: grid; gap: 6px; }
+.conflict-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

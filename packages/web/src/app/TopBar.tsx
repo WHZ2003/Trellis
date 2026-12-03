@@ -4,16 +4,20 @@ import type { Api } from '../api/client';
 import { S } from '../strings';
 
 /** The bar over every page; `children` is the slot for page-specific items (status, cost, actions). */
-export function TopBar(props: { title: string; onBack?: () => void; onNewTask?: () => void; children?: ReactNode }) {
+export function TopBar(props: {
+  title: string; onBack?: () => void; backLabel?: string; onNewTask?: () => void; memoryHref?: string; children?: ReactNode;
+}) {
+  const backLabel = props.backLabel ?? S.topBar.back;
   return (
     <header className="topbar">
       {props.onBack && (
-        <button type="button" className="btn btn-quiet" onClick={props.onBack} aria-label={S.topBar.back} title={S.topBar.back}>
+        <button type="button" className="btn btn-quiet" onClick={props.onBack} aria-label={backLabel} title={backLabel}>
           ←
         </button>
       )}
       <h1 className="topbar-title">{props.title}</h1>
       <div className="topbar-slot">{props.children}</div>
+      {props.memoryHref !== undefined && <a className="btn" href={props.memoryHref}>{S.topBar.memory}</a>}
       {props.onNewTask && (
         <button type="button" className="btn btn-primary" onClick={props.onNewTask}>{S.topBar.newTask}</button>
       )}

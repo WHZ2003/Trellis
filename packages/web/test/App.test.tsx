@@ -89,3 +89,10 @@ test('F8: after repeated failed reconnects the banner asks for the new link', as
     expect(FakeSocket.all).toHaveLength(sockets); // it stopped trying
   } finally { vi.useRealTimers(); }
 });
+
+test("the list top bar links to the memory page", async () => {
+  const api = createApi(async () => new Response("[]", { status: 200 }));
+  render(<App api={api} />);
+  const link = await screen.findByRole("link", { name: S.topBar.memory });
+  expect(link.getAttribute("href")).toBe("#/memory");
+});
