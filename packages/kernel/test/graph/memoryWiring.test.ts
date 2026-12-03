@@ -333,6 +333,50 @@ test('a finished interactive run leaves an open promote proposal and no active g
   expect(getEntry(db, other.id)!.status).toBe('active');
 }, T);
 
+/** Two project notes on the same path: a group the curator would put to the drafting model. */
+const seedMergeGroup = (): void => {
+  for (let i = 0; i < 2; i++) insertEntry(db, correction({ type: 'note', correction: undefined, title: `note ${i}` }), 'agent');
+};
+
+test('F5: a finished interactive run archives and promotes its graph entries before the curator runs', async () => {
+  seedMergeGroup();
+  const atCall: { statuses: string[]; promote: number }[] = [];
+  let taskId = '';
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
+    taskId = i.node.taskId;
+    await tools.memoryWrite(i.node.id, { type: 'note', title: 'Alpha note', body: 'from alpha' });
+    return writeOwnFile(i);
+  }, {
+    drafter: async () => {
+      atCall.push({ statuses: listEntries(db, { taskId }).map((e) => e.status), promote: listProposals(db, { taskId, kind: 'promote' }).length });
+      return { text: JSON.stringify({ duplicate: false }), costUsd: null };
+    },
+  });
+  h.input.human = interactive();
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('done');
+  expect(atCall).toEqual([{ statuses: ['archived'], promote: 1 }]);
+}, T);
+
+test('F5: a canceled interactive run archives its graph entries and runs no curator', async () => {
+  seedMergeGroup();
+  const ac = new AbortController();
+  const written: ToolReply[] = [];
+  let curator = 0;
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
+    written.push(await tools.memoryWrite(i.node.id, { type: 'note', title: 'Alpha note', body: 'from alpha' }));
+    return untilAborted(i.signal);
+  }, { signal: ac.signal, drafter: async () => { curator++; return { text: JSON.stringify({ duplicate: false }), costUsd: null }; } });
+  h.input.human = interactive();
+  const run = runGraphTask(h.input);
+  await until(() => written.length === 1);
+  ac.abort();
+  const r = await run;
+  expect(r.status).toBe('canceled');
+  expect(curator).toBe(0);
+  expect(listEntries(db, { taskId: r.taskId }).map((e) => e.status)).toEqual(['archived']);
+}, T);
+
 test('a headless run archives its graph entries and proposes nothing', async () => {
   const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
     await tools.memoryWrite(i.node.id, { type: 'note', title: 'Alpha note', body: 'from alpha' });

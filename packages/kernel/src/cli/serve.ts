@@ -106,7 +106,8 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
   } catch (e) { bodyError = e; }
 
   const failures: unknown[] = [];
-  for (const step of [() => runner.closeAll(), () => server?.close(), () => db.close()]) {
+  // The card drafts go first: a draft in flight is aborted rather than awaited, its card ends `interrupted`.
+  for (const step of [() => cards.close(), () => runner.closeAll(), () => server?.close(), () => db.close()]) {
     try { await step(); } catch (e) { failures.push(e); }
   }
   for (const f of failures) opts.printErr(`error while shutting down: ${f instanceof Error ? f.message : String(f)}`);

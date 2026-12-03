@@ -3,11 +3,11 @@ import path from 'node:path';
 import { headCommit } from '../git/git.js';
 import type { Db } from '../store/db.js';
 import { inTransaction } from '../store/changes.js';
-import { getNode, listEventsBefore, recordMetric } from '../store/repo.js';
+import { getNode, getTask, listEventsBefore, recordMetric } from '../store/repo.js';
 import { extractJson } from './drafter.js';
 import { correctionKey, looksSecret, redactSecrets, signatureHash, toRepoPath, wholeWord } from './match.js';
 import {
-  createCard, getCard, insertEntry, listEntries, setStatus, updateCard,
+  createCard, getCard, insertEntry, listCards, listEntries, setStatus, updateCard,
 } from './store.js';
 import type { CardDraft, CodeRef, Drafter, MemoryCard, MemoryEntry } from './types.js';
 
@@ -80,9 +80,18 @@ export interface CardService {
    */
   save(cardId: string, draft: CardDraft, o: { taskRunning: boolean }): Promise<MemoryEntry>;
   ignore(cardId: string): MemoryCard;
+  /**
+   * Shutdown: aborts the draft in flight (its drafter's signal) and drops the queued ones; their cards end `failed` with
+   * the error `interrupted`. Afterwards user messages make no cards and remember throws CardStateError.
+   */
+  close(): void;
   /** Tests: resolves once every queued draft has ended. */
   idle(): Promise<void>;
 }
+
+/** The error of a card whose draft was cut off by a shutdown (or found still drafting at the next start). */
+export const CARD_INTERRUPTED = 'interrupted';
+const GRAPH_SCOPE_ENDED = 'the task is no longer running, so this cannot be saved for this graph only; save it as long-term memory instead';
 
 type Parsed = { isCorrection: boolean; draft: CardDraft };
 
@@ -129,7 +138,7 @@ function validate(d: CardDraft, taskRunning: boolean): void {
   if (d.scope !== 'project' && d.scope !== 'graph') bad('scope must be project or graph');
   const all = [d.wrong, d.right, ...d.paths, ...d.symbols, ...d.keywords];
   if (all.some(looksSecret)) bad('the card looks like it contains a key or token; remove it');
-  if (d.scope === 'graph' && !taskRunning) bad('the task is no longer running, so this cannot be saved for this graph only; save it as long-term memory instead');
+  if (d.scope === 'graph' && !taskRunning) bad(GRAPH_SCOPE_ENDED);
 }
 
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
@@ -185,13 +194,28 @@ async function dirExists(p: string): Promise<boolean> {
   try { return (await fs.stat(p)).isDirectory(); } catch { return false; }
 }
 
-/** The correction-card service: drafts cards with `deps.drafter` one at a time and saves the user's confirmed ones. */
+/**
+ * The correction-card service: drafts cards with `deps.drafter` one at a time and saves the user's confirmed ones. Cards
+ * still `drafting` when it starts were cut off by an earlier shutdown: they are marked `failed` (`interrupted`).
+ */
 export function createCardService(deps: { db: Db; repoPath: string; drafter: Drafter }): CardService {
   const { db } = deps;
   let chain: Promise<void> = Promise.resolve();
   let pending = 0;
+  let closed = false;
+  const stop = new AbortController();
+  /** Cards queued or drafting in this service. */
+  const live = new Set<string>();
+
+  const interrupt = (id: string): void => {
+    try {
+      if (getCard(db, id)?.status === 'drafting') updateCard(db, id, { status: 'failed', draft: null, error: CARD_INTERRUPTED });
+    } catch { /* the store may already be closing */ }
+  };
+  for (const c of listCards(db, { status: 'drafting' })) interrupt(c.id);
 
   const draftJob = async (card: MemoryCard): Promise<void> => {
+    if (closed) return; // close() already marked it interrupted
     try {
       const node = getNode(db, card.nodeId);
       const prompt = renderDraftPrompt({
@@ -199,7 +223,7 @@ export function createCardService(deps: { db: Db; repoPath: string; drafter: Dra
       });
       let reply: { text: string; costUsd: number | null };
       try {
-        reply = await deps.drafter(prompt);
+        reply = await deps.drafter(prompt, stop.signal);
       } catch (e) {
         if (getCard(db, card.id)?.status !== 'drafting') return;
         updateCard(db, card.id, { status: 'failed', draft: null, error: e instanceof Error ? e.message : String(e) });
@@ -223,18 +247,20 @@ export function createCardService(deps: { db: Db; repoPath: string; drafter: Dra
 
   const queue = (card: MemoryCard): void => {
     pending++;
-    chain = chain.then(() => draftJob(card)).finally(() => { pending--; });
+    live.add(card.id);
+    chain = chain.then(() => draftJob(card)).finally(() => { pending--; live.delete(card.id); });
   };
 
   return {
     userMessage(a) {
       try {
-        if (isTrivialMessage(a.text)) return;
+        if (closed || isTrivialMessage(a.text)) return;
         queue(createCard(db, { taskId: a.taskId, nodeId: a.nodeId, userText: redactSecrets(a.text), anchorSeq: null, source: 'auto' }));
       } catch { /* never throws into the message path */ }
     },
 
     remember(a) {
+      if (closed) throw new CardStateError('the service is shutting down');
       const node = getNode(db, a.nodeId);
       if (!node) throw new CardStateError(`node not found: ${a.nodeId}`);
       const card = createCard(db, { taskId: node.taskId, nodeId: a.nodeId, userText: redactSecrets(a.text), anchorSeq: a.anchorSeq, source: 'manual' });
@@ -257,8 +283,10 @@ export function createCardService(deps: { db: Db; repoPath: string; drafter: Dra
       try { validFrom = await headCommit(root); } catch { /* not a repository, or no commit yet */ }
 
       return inTransaction(db, () => {
-        // Another save or ignore may have run while the files were read.
+        // Another save or ignore may have run while the files were read, or the task may have ended: a graph-scope entry
+        // saved after the task's end would miss its archiving.
         open(getCard(db, cardId));
+        if (draft.scope === 'graph' && getTask(db, card.taskId)?.status !== 'running') throw new CardStateError(GRAPH_SCOPE_ENDED);
         const wrong = draft.wrong.trim();
         const right = draft.right.trim();
         const key = correctionKey(wrong);
@@ -287,6 +315,13 @@ export function createCardService(deps: { db: Db; repoPath: string; drafter: Dra
       if (!c) throw new CardStateError('card not found');
       if (c.status !== 'proposed' && c.status !== 'failed' && c.status !== 'drafting') throw new CardStateError(`the card is ${c.status}, it cannot be ignored`);
       return updateCard(db, cardId, { status: 'ignored' });
+    },
+
+    close() {
+      if (closed) return;
+      closed = true;
+      stop.abort();
+      for (const id of live) interrupt(id);
     },
 
     async idle() {

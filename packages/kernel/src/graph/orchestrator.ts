@@ -179,7 +179,7 @@ class GraphRun implements StepInHost {
       try {
         return await this.conclude({ kind: 'fail', error });
       } catch {
-        await this.memory?.end({ interactive: !this.input.human.headless }); // never throws
+        await this.memory?.end({ interactive: !this.input.human.headless, canceled: this.stopReason !== null }); // never throws
         return this.result('failed', { error, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
       }
     } finally {
@@ -252,7 +252,7 @@ class GraphRun implements StepInHost {
     this.memory = startMemoryRun({
       db, taskId: task.id, repoPath: input.repoPath, dataDir: input.dataDir,
       steer: (id, text) => this.turns.executor.steer?.(id, text) ?? 'no_turn',
-      notice: (t) => this.notice(t), drafter: input.drafter,
+      notice: (t) => this.notice(t), drafter: input.drafter, signal: input.signal,
     });
     this.handlers = {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
@@ -616,7 +616,8 @@ class GraphRun implements StepInHost {
     setTaskMerged(this.db, this.taskId, false);
     setTaskStatus(this.db, this.taskId, status, error);
     await this.releaseAll();
-    await this.memory?.end({ interactive: !this.input.human.headless });
+    // A canceled or stopped task gets no curator; a failed one does (interactive runs only).
+    await this.memory?.end({ interactive: !this.input.human.headless, canceled: ending.kind === 'stop' });
     return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
   }
 
@@ -651,7 +652,7 @@ class GraphRun implements StepInHost {
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
     await this.releaseAll();
-    await this.memory?.end({ interactive: !this.input.human.headless });
+    await this.memory?.end({ interactive: !this.input.human.headless, canceled: false });
     return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });
   }
 

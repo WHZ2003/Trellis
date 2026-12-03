@@ -8,7 +8,7 @@ import { tag } from '../graph/prompts.js';
 import type { ToolReply } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import { appendEvent, getNode, recordMetric } from '../store/repo.js';
-import { proposeMerges } from './curator.js';
+import { CURATOR_BUDGET_MS, proposeMerges } from './curator.js';
 import { endTaskMemory, markStale, quarantineNodes, recheckProjectEntries } from './lifecycle.js';
 import {
   correctionMatcher, looksSecret, signatureHash, toRepoPath, touchFromEvent, touchFromText, touchFromTool, type Touch,
@@ -57,13 +57,20 @@ export interface MemoryRun {
   readonly tools: MemoryToolHandlers;
   childMerged(nodeId: string, changedFiles: string[]): void;
   quarantine(nodeIds: string[]): void;
-  end(o: { interactive: boolean }): Promise<void>;
+  /**
+   * The task has ended: archives its graph entries (and, when interactive, opens the promote proposal), then, only for an
+   * interactive ending that was not canceled or stopped and with a drafter, runs the curator within CURATOR_BUDGET_MS,
+   * stopping when the run's signal aborts. Runs once; never throws.
+   */
+  end(o: { interactive: boolean; canceled: boolean }): Promise<void>;
 }
 
 export interface MemoryRunDeps {
   db: Db; taskId: string; repoPath: string; dataDir: string;
   steer?: (nodeId: string, text: string) => InterjectResult;
   notice: (text: string) => void; drafter?: Drafter;
+  /** The run's abort signal (the user's cancel, Ctrl+C, the service shutting down): it stops the end-of-task curator. */
+  signal?: AbortSignal;
 }
 
 const LIMITS = { title: 200, body: 8000, items: 20, item: 300, topic: 200, signature: 1000, rationale: 8000, reason: 2000 };
@@ -499,10 +506,17 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
       if (ended) return;
       ended = true;
       try {
-        if (o.interactive && deps.drafter) await proposeMerges(db, taskId, deps.drafter);
         endTaskMemory(db, taskId, { interactive: o.interactive });
       } catch (e) {
         deps.notice(`Trellis could not close the shared memory of this task: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (!o.interactive || o.canceled || !deps.drafter || deps.signal?.aborted) return;
+      const budget = new AbortController();
+      const timer = setTimeout(() => budget.abort(), CURATOR_BUDGET_MS);
+      try {
+        await proposeMerges(db, taskId, deps.drafter, deps.signal ? AbortSignal.any([deps.signal, budget.signal]) : budget.signal);
+      } finally {
+        clearTimeout(timer);
       }
     },
   };

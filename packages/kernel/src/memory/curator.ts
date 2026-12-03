@@ -1,12 +1,15 @@
+import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
 import { recordMetric } from '../store/repo.js';
 import { extractJson } from './drafter.js';
 import { correctionKey, looksSecret, pathKey } from './match.js';
-import { createProposal, listEntries, listProposals } from './store.js';
+import { createProposal, listEntries, listProposals, resolveProposal } from './store.js';
 import type { Drafter, MemoryEntry, MemoryProposal } from './types.js';
 
 /** At most this many candidate groups are put to the drafting model per task end. */
 export const MAX_MERGE_GROUPS = 5;
+/** The end-of-task curator's total time; a call still running then is abandoned and the remaining groups are skipped. */
+export const CURATOR_BUDGET_MS = 60_000;
 const GROUP_MAX = 5;
 const PAGE = 1000;
 const TITLE_MAX = 200;
@@ -132,33 +135,72 @@ function parseAnswer(reply: string, type: string): { duplicate: false } | { dupl
   return { duplicate: true, merged };
 }
 
+/** The members of a group as `id@version`, sorted: the identity of what was judged. */
+const memberKeys = (group: MemoryEntry[]): string[] => group.map((e) => `${e.id}@${e.version}`).sort();
+
+/** Keys of the groups some merge proposal (open, accepted or rejected) already judged; older proposals without members count by ids. */
+function judgedGroups(db: Db): Set<string> {
+  const out = new Set<string>();
+  for (const p of listProposals(db, { kind: 'merge' })) {
+    const members = (typeof p.detail === 'object' && p.detail !== null ? (p.detail as { members?: unknown }).members : undefined);
+    if (Array.isArray(members) && members.every((m) => typeof m === 'string')) out.add(`v:${[...members].sort().join(',')}`);
+    else out.add(`i:${[...p.entryIds].sort().join(',')}`);
+  }
+  return out;
+}
+
+/** The promise, or a rejection as soon as the signal aborts (a drafter that ignores its signal cannot hold the curator). */
+function orAbort<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return p;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(new Error('the curator was stopped'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then((v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      (e: unknown) => { signal.removeEventListener('abort', onAbort); reject(e instanceof Error ? e : new Error(String(e))); });
+  });
+}
+
 /**
- * Looks for candidate groups among the active project-scope entries (this task's graph entries go through promotion first; leaving out entries already in an open merge proposal),
- * asks the drafting model about at most MAX_MERGE_GROUPS of them, and opens a merge proposal (detail = { merged }) for each
- * group it calls a duplicate. Never throws: a failed or unusable answer skips the group. Each answered call is recorded
- * as a memory_draft metric.
+ * Looks for candidate groups among the active project-scope entries (this task's graph entries go through promotion first;
+ * entries already in an open merge proposal are left out), skips every group whose exact members (`id@version`) some merge
+ * proposal already judged, and asks the drafting model about at most MAX_MERGE_GROUPS of the rest. A duplicate opens a
+ * merge proposal (detail = { merged, members }); "not a duplicate" is recorded as a merge proposal rejected at once
+ * (detail = { notDuplicate: true, members }), so the same group is not asked about again until one of its members changes.
+ * Stops when `signal` aborts (the rest of the groups are skipped). Never throws: a failed or unusable answer skips the
+ * group and records nothing. Each answered call is recorded as a memory_draft metric.
  */
 export async function proposeMerges(db: Db, taskId: string, drafter: Drafter, signal?: AbortSignal): Promise<MemoryProposal[]> {
   const made: MemoryProposal[] = [];
   try {
     const taken = new Set(listProposals(db, { status: 'open', kind: 'merge' }).flatMap((p) => p.entryIds));
+    const judged = judgedGroups(db);
     const entries: MemoryEntry[] = [];
     for (let offset = 0; ; offset += PAGE) {
       const page = listEntries(db, { scope: 'project', statuses: ['active'], types: ['correction', 'fact', 'note'], limit: PAGE, offset });
       entries.push(...page);
       if (page.length < PAGE) break;
     }
-    const groups = mergeCandidates(entries.filter((e) => !taken.has(e.id))).slice(0, MAX_MERGE_GROUPS);
+    const groups = mergeCandidates(entries.filter((e) => !taken.has(e.id)))
+      .filter((g) => !judged.has(`v:${memberKeys(g).join(',')}`) && !judged.has(`i:${g.map((e) => e.id).sort().join(',')}`))
+      .slice(0, MAX_MERGE_GROUPS);
     for (const group of groups) {
       if (signal?.aborted) break;
       try {
-        const reply = await drafter(renderMergePrompt(group), signal);
+        const reply = await orAbort(drafter(renderMergePrompt(group), signal), signal);
         recordMetric(db, { taskId, kind: 'memory_draft', detail: { costUsd: reply.costUsd } });
         const ans = parseAnswer(reply.text, group[0]!.type);
+        const entryIds = group.map((e) => e.id);
+        const members = memberKeys(group);
         if (ans?.duplicate === true) {
-          made.push(createProposal(db, { kind: 'merge', taskId, entryIds: group.map((e) => e.id), detail: { merged: ans.merged } }));
+          made.push(createProposal(db, { kind: 'merge', taskId, entryIds, detail: { merged: ans.merged, members } }));
+        } else if (ans?.duplicate === false) {
+          inTransaction(db, () => {
+            const p = createProposal(db, { kind: 'merge', taskId, entryIds, detail: { notDuplicate: true, members } });
+            resolveProposal(db, p.id, 'rejected');
+          });
         }
-      } catch { /* a failed call skips this group */ }
+      } catch { /* a failed or stopped call skips this group */ }
     }
   } catch { /* the curator never breaks the end of a task */ }
   return made;

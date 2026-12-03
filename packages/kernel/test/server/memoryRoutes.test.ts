@@ -8,7 +8,7 @@ import type { CardDraft } from '../../src/memory/types.js';
 import type { TaskSnapshot } from '../../src/server/apiTypes.js';
 import { createApiRoutes, type RouteResponse } from '../../src/server/routes.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { createNode, createTask } from '../../src/store/repo.js';
+import { createNode, createTask, setTaskStatus } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { fakeRunner } from './harness.js';
 
@@ -114,6 +114,16 @@ test('card save returns the entry; a second save is 409; graph scope after the t
   expect((await call('POST', `/api/memory/cards/${i}/ignore`)).status).toBe(200);
   expect(getCard(db, i)?.status).toBe('ignored');
   expect((await call('POST', `/api/memory/cards/${id}/ignore`)).status).toBe(409);
+});
+
+test('F5: a graph-scope save is 409 once the task record has ended, even while the runner still holds the task', async () => {
+  running = [taskId];
+  setTaskStatus(db, taskId, 'done');
+  const g = proposed();
+  const r = await call('POST', `/api/memory/cards/${g}/save`, draft({ scope: 'graph' }));
+  expect(r.status).toBe(409);
+  expect((r.body as { error: string }).error).toContain('no longer running');
+  expect(getCard(db, g)?.status).toBe('proposed');
 });
 
 test('remember on a node creates a manual card', async () => {

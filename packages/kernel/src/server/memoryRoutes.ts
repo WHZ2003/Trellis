@@ -8,7 +8,7 @@ import {
 } from '../memory/store.js';
 import type { CardDraft, EntryStatus, EntryType, MemoryProposal, Scope, Trust } from '../memory/types.js';
 import type { Db } from '../store/db.js';
-import { getNode } from '../store/repo.js';
+import { getNode, getTask } from '../store/repo.js';
 import type { NodeMemoryView, ProposalView } from './apiTypes.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 import { BadRequestError } from './taskRunner.js';
@@ -232,7 +232,9 @@ async function route(deps: MemoryRouteDeps, req: Req, seg: string[]): Promise<Re
     if (!card) return fail(404, 'memory card not found');
     if (d === 'ignore') return ok(deps.cards.ignore(c));
     const draft = draftBody(jsonBody(req.body));
-    const taskRunning = deps.runner.running().includes(card.taskId);
+    // Running = the runner still holds the task and its record says so: once the task has ended (its graph entries are
+    // archived right after), a graph-scope save would be lost.
+    const taskRunning = deps.runner.running().includes(card.taskId) && getTask(db, card.taskId)?.status === 'running';
     // A state conflict, not a bad field (the brief asks for 409): the service would refuse it as a validation error.
     if (draft.scope === 'graph' && !taskRunning) {
       return fail(409, 'the task is no longer running, so this cannot be saved for this graph only; save it as long-term memory instead');

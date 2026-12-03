@@ -6,6 +6,9 @@ import { afterEach, expect, test } from 'vitest';
 import { UsageError } from '../../src/cli/args.js';
 import { createTaskRunner } from '../../src/server/taskRunner.js';
 import { parseServeArgs, runServe, webRootFor } from '../../src/cli/serve.js';
+import { createCard, getCard } from '../../src/memory/store.js';
+import type { MemoryCard } from '../../src/memory/types.js';
+import { createNode, createTask } from '../../src/store/repo.js';
 
 const tmps: string[] = [];
 const mkTmp = (): string => {
@@ -83,6 +86,38 @@ test('a failing runner shutdown still closes the server and the database and is 
   expect(errs.join(' ')).toContain('boom');
   expect(dbClosed).toBe(true);
   await expect(fetch(`${base}/`)).rejects.toThrow();
+});
+
+test('F5: serve marks cards left drafting as interrupted at start and closes the card service on shutdown', async () => {
+  const tmp = mkTmp();
+  const web = path.join(tmp, 'web');
+  fs.mkdirSync(web);
+  fs.writeFileSync(path.join(web, 'index.html'), 'X');
+  const lines: string[] = [];
+  const ac = new AbortController();
+  let cardId = '';
+  let atStart: MemoryCard | undefined;
+  let closed = 0;
+  const done = runServe({
+    argv: ['--repo', tmp, '--data-dir', path.join(tmp, 'data')], cwd: tmp, webRoot: web, signal: ac.signal, print: (l) => lines.push(l),
+    onDb: (db) => { // a card that was drafting when the service last went down
+      const taskId = createTask(db, { title: 't', description: 'd', repoPath: tmp, mode: 'graph' }).id;
+      const nodeId = createNode(db, { taskId, parentId: null, role: 'worker', vendor: 'claude', model: null, brief: 'b', cwd: tmp }).id;
+      cardId = createCard(db, { taskId, nodeId, userText: 'x', anchorSeq: null, source: 'manual' }).id;
+    },
+    createRunner: (deps) => {
+      atStart = getCard(deps.db, cardId);
+      const cards = deps.cards!;
+      const close = cards.close.bind(cards);
+      cards.close = () => { closed++; close(); };
+      return createTaskRunner(deps);
+    },
+  });
+  await expect.poll(() => lines.length, { timeout: 10_000 }).toBeGreaterThan(0);
+  ac.abort();
+  expect(await done).toBe(130);
+  expect(atStart).toMatchObject({ status: 'failed', error: 'interrupted' });
+  expect(closed).toBe(1);
 });
 
 test('serve rejects a missing repo directory', async () => {

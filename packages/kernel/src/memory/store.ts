@@ -270,11 +270,12 @@ export function getCard(db: Db, id: string): MemoryCard | undefined {
   return r ? toCard(r) : undefined;
 }
 
-export function listCards(db: Db, f: { nodeId?: string; taskId?: string }): MemoryCard[] {
+export function listCards(db: Db, f: { nodeId?: string; taskId?: string; status?: CardStatus }): MemoryCard[] {
   const conds: string[] = [];
   const args: string[] = [];
   if (f.nodeId !== undefined) { conds.push('node_id = ?'); args.push(f.nodeId); }
   if (f.taskId !== undefined) { conds.push('task_id = ?'); args.push(f.taskId); }
+  if (f.status !== undefined) { conds.push('status = ?'); args.push(f.status); }
   return (db.prepare(`SELECT * FROM memory_cards ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''} ORDER BY seq`).all(...args) as CardRow[]).map(toCard);
 }
 

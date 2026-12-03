@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { openDb, type Db } from '../../src/store/db.js';
-import { appendEvent, createNode, createTask, setNodeSession } from '../../src/store/repo.js';
-import { getCard, getEntry, listCards, listEntries } from '../../src/memory/store.js';
+import { appendEvent, createNode, createTask, setNodeSession, setTaskStatus } from '../../src/store/repo.js';
+import { createCard, getCard, getEntry, listCards, listEntries, updateCard } from '../../src/memory/store.js';
 import { redactSecrets, signatureHash } from '../../src/memory/match.js';
 import {
   CARD_TEXT_MAX, CardStateError, createCardService, isTrivialMessage, renderDraftPrompt, type CardService,
@@ -153,6 +153,50 @@ test('graph scope is refused when the task is not running; project scope is acce
   const card2 = svc.remember({ nodeId: node.id, text: 'y', anchorSeq: null });
   await svc.idle();
   expect((await svc.save(card2.id, draft({ scope: 'graph', wrong: 'other thing' }), { taskRunning: true })).scope).toBe('graph');
+});
+
+test('F5: a graph-scope save is refused when the task ended while the save was reading files', async () => {
+  const card = svc.remember({ nodeId: node.id, text: 'x', anchorSeq: null });
+  await svc.idle();
+  const saving = svc.save(card.id, draft({ scope: 'graph' }), { taskRunning: true });
+  setTaskStatus(db, taskId, 'done'); // the task ends before the save's transaction
+  await expect(saving).rejects.toThrow(/no longer running/);
+  await expect(svc.save(card.id, draft({ scope: 'graph' }), { taskRunning: true })).rejects.toBeInstanceOf(CardStateError);
+  expect(getCard(db, card.id)?.status).toBe('proposed');
+  expect(listEntries(db, {})).toHaveLength(0);
+  expect((await svc.save(card.id, draft({ scope: 'project' }), { taskRunning: false })).scope).toBe('project');
+});
+
+test('F5: close aborts the draft in flight and the queued ones; they end failed as interrupted and nothing more is drafted', async () => {
+  const signals: (AbortSignal | undefined)[] = [];
+  const drafter: Drafter = (_p, signal) => {
+    signals.push(signal);
+    return new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }); });
+  };
+  const s2 = createCardService({ db, repoPath: repo, drafter });
+  const a = s2.remember({ nodeId: node.id, text: 'a', anchorSeq: null });
+  const b = s2.remember({ nodeId: node.id, text: 'b', anchorSeq: null });
+  await vi.waitFor(() => { expect(signals).toHaveLength(1); });
+
+  s2.close();
+
+  expect(signals[0]!.aborted).toBe(true);
+  for (const c of [a, b]) expect(getCard(db, c.id)).toMatchObject({ status: 'failed', error: 'interrupted', draft: null });
+  await s2.idle();
+  expect(signals).toHaveLength(1);
+  expect(getCard(db, a.id)).toMatchObject({ status: 'failed', error: 'interrupted' });
+  s2.userMessage({ taskId, nodeId: node.id, text: '不对，要用 newApi()' });
+  expect(() => s2.remember({ nodeId: node.id, text: 'c', anchorSeq: null })).toThrow(CardStateError);
+  expect(listCards(db, { taskId })).toHaveLength(2);
+});
+
+test('F5: cards left drafting when a card service starts (a restart) are marked failed as interrupted', () => {
+  const left = createCard(db, { taskId, nodeId: node.id, userText: 'x', anchorSeq: null, source: 'manual' });
+  const proposed = createCard(db, { taskId, nodeId: node.id, userText: 'y', anchorSeq: null, source: 'manual' });
+  updateCard(db, proposed.id, { status: 'proposed', draft: draft() });
+  createCardService({ db, repoPath: repo, drafter: async () => ({ text: CORR, costUsd: null }) });
+  expect(getCard(db, left.id)).toMatchObject({ status: 'failed', error: 'interrupted' });
+  expect(getCard(db, proposed.id)?.status).toBe('proposed');
 });
 
 test('a save is refused for empty, oversized or secret-looking fields, leaving the card proposed', async () => {

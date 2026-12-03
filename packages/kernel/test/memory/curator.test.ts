@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
-import { MAX_MERGE_GROUPS, mergeCandidates, proposeMerges, renderMergePrompt } from '../../src/memory/curator.js';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { CURATOR_BUDGET_MS, MAX_MERGE_GROUPS, mergeCandidates, proposeMerges, renderMergePrompt } from '../../src/memory/curator.js';
 import { applyProposal, MemoryValidationError } from '../../src/memory/lifecycle.js';
 import { startMemoryRun } from '../../src/memory/service.js';
-import { createProposal, getEntry, insertEntry, listProposals, listVersions, setStatus, type NewEntry } from '../../src/memory/store.js';
+import {
+  createProposal, getEntry, insertEntry, insertVersion, listProposals, listVersions, setStatus, type NewEntry,
+} from '../../src/memory/store.js';
 import type { Drafter } from '../../src/memory/types.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { createTask } from '../../src/store/repo.js';
@@ -88,18 +90,19 @@ test('proposeMerges creates proposals only for groups the drafter calls duplicat
   const made = await proposeMerges(db, taskId, drafter);
   expect(prompts).toHaveLength(MAX_MERGE_GROUPS);
   expect(made).toHaveLength(3);
-  expect(listProposals(db, { kind: 'merge' })).toHaveLength(3);
+  expect(listProposals(db, { kind: 'merge', status: 'open' })).toHaveLength(3);
+  expect(listProposals(db, { kind: 'merge', status: 'rejected' })).toHaveLength(2); // the "not duplicate" answers are recorded
   expect(made[0]!.entryIds).toEqual(['n1', 'n2']);
-  expect(made[0]!.detail).toEqual({ merged });
+  expect(made[0]!.detail).toEqual({ merged, members: ['n1@1', 'n2@1'] });
   expect(made[0]!.taskId).toBe(taskId);
   expect(metrics()).toHaveLength(MAX_MERGE_GROUPS);
   expect((metrics()[0] as { node_id: string | null }).node_id).toBeNull();
-  // entries already in an open merge proposal are not asked about again
+  // groups already judged (open or declined) are not asked about again; the two not yet judged get their turn
   prompts.length = 0;
   await proposeMerges(db, taskId, async (prompt) => { prompts.push(prompt); return { text: '{}', costUsd: null }; });
   const ids = listProposals(db, { kind: 'merge' }).flatMap((p) => p.entryIds);
   expect(new Set(ids).size).toBe(ids.length);
-  expect(prompts.length).toBeLessThan(MAX_MERGE_GROUPS); // only the groups not yet in an open proposal (two were declined)
+  expect(prompts).toHaveLength(2);
 });
 
 test('proposeMerges only sees entries visible to the task', async () => {
@@ -212,15 +215,111 @@ test('end() runs the curator once, only for interactive runs with a drafter, and
     db, taskId, repoPath: path.join(tmp, 'repo'), dataDir: path.join(tmp, 'data'), notice: (t) => notices.push(t), ...(drafter ? { drafter } : {}),
   });
   const counting: Drafter = async () => { calls++; return { text: JSON.stringify({ duplicate: true, merged }), costUsd: null }; };
-  await mk(counting).end({ interactive: false });
+  await mk(counting).end({ interactive: false, canceled: false });
   expect(calls).toBe(0);
-  await mk().end({ interactive: true });
+  await mk().end({ interactive: true, canceled: false });
   expect(calls).toBe(0);
   const run = mk(counting);
-  await run.end({ interactive: true });
-  await run.end({ interactive: true });
+  await run.end({ interactive: true, canceled: false });
+  await run.end({ interactive: true, canceled: false });
   expect(calls).toBe(1);
   expect(listProposals(db, { kind: 'merge' })).toHaveLength(1);
-  await mk(() => Promise.reject(new Error('x'))).end({ interactive: true });
+  await mk(() => Promise.reject(new Error('x'))).end({ interactive: true, canceled: false });
   expect(notices).toEqual([]);
+});
+
+const runFor = (drafter: Drafter, dir: string, signal?: AbortSignal) => startMemoryRun({
+  db, taskId, repoPath: path.join(tmp, 'repo'), dataDir: path.join(tmp, dir), notice: () => {}, drafter, ...(signal ? { signal } : {}),
+});
+
+test("F5: end() archives and promotes the task's graph entries before the curator asks the drafter", async () => {
+  insertEntry(db, withPath('a/**'), 'agent');
+  insertEntry(db, withPath('a/**'), 'agent');
+  const mine = insertEntry(db, withPath('b/**', { scope: 'graph', taskId }), 'agent');
+  const atCall: { status: string; promote: number }[] = [];
+  const drafter: Drafter = async () => {
+    atCall.push({ status: getEntry(db, mine.id)!.status, promote: listProposals(db, { kind: 'promote', taskId }).length });
+    return { text: JSON.stringify({ duplicate: false }), costUsd: null };
+  };
+  await runFor(drafter, 'd1').end({ interactive: true, canceled: false });
+  expect(atCall).toEqual([{ status: 'archived', promote: 1 }]);
+});
+
+test('F5: a canceled or stopped ending runs no curator, and the graph entries are still archived', async () => {
+  insertEntry(db, withPath('a/**'), 'agent');
+  insertEntry(db, withPath('a/**'), 'agent');
+  const mine = insertEntry(db, withPath('b/**', { scope: 'graph', taskId }), 'agent');
+  let calls = 0;
+  await runFor(async () => { calls++; return { text: '{}', costUsd: null }; }, 'd1').end({ interactive: true, canceled: true });
+  expect(calls).toBe(0);
+  expect(getEntry(db, mine.id)!.status).toBe('archived');
+  const ac = new AbortController();
+  ac.abort();
+  await runFor(async () => { calls++; return { text: '{}', costUsd: null }; }, 'd2', ac.signal).end({ interactive: true, canceled: false });
+  expect(calls).toBe(0);
+});
+
+test('F5: the curator gives up at CURATOR_BUDGET_MS or when the run is aborted; the remaining groups are skipped', async () => {
+  for (let g = 0; g < 3; g++) for (let i = 0; i < 2; i++) insertEntry(db, withPath(`g${g}/**`), 'agent');
+  const signals: (AbortSignal | undefined)[] = [];
+  const hang: Drafter = (_p, signal) => { signals.push(signal); return new Promise(() => {}); }; // ignores its signal
+  vi.useFakeTimers();
+  try {
+    let ended = false;
+    const ending = runFor(hang, 'd1').end({ interactive: true, canceled: false }).then(() => { ended = true; });
+    await vi.advanceTimersByTimeAsync(CURATOR_BUDGET_MS - 1);
+    expect(ended).toBe(false);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await ending;
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(true);
+
+    const ac = new AbortController();
+    const ending2 = runFor(hang, 'd2', ac.signal).end({ interactive: true, canceled: false });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(signals).toHaveLength(2);
+    ac.abort();
+    await ending2;
+    expect(signals).toHaveLength(2);
+    expect(signals[1]!.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('I4: a group judged not duplicate is recorded as a rejected proposal and asked again only when a member changes', async () => {
+  const a = insertEntry(db, withPath('src/a/**'), 'agent');
+  const b = insertEntry(db, withPath('src/a/**'), 'agent');
+  let calls = 0;
+  const no: Drafter = async () => { calls++; return { text: JSON.stringify({ duplicate: false }), costUsd: null }; };
+  expect(await proposeMerges(db, taskId, no)).toEqual([]);
+  expect(listProposals(db, { kind: 'merge' })).toMatchObject([
+    { status: 'rejected', entryIds: [a.id, b.id], detail: { notDuplicate: true, members: [`${a.id}@1`, `${b.id}@1`] } },
+  ]);
+  await proposeMerges(db, taskId, no);
+  expect(calls).toBe(1);
+  insertVersion(db, b.id, { body: 'changed' }, 'agent');
+  await proposeMerges(db, taskId, no);
+  expect(calls).toBe(2);
+});
+
+test('I4: a merge the user rejected is not proposed again, and judged groups do not count toward MAX_MERGE_GROUPS', async () => {
+  for (let g = 0; g < 7; g++) for (let i = 0; i < 2; i++) insertEntry(db, withPath(`g${g}/**`), 'agent');
+  const asked: string[][] = [];
+  const drafter: Drafter = async (prompt) => {
+    asked.push([...prompt.matchAll(/<entry id="(\w+)">/g)].map((m) => m[1]!));
+    return { text: JSON.stringify({ duplicate: true, merged }), costUsd: null };
+  };
+  const first = await proposeMerges(db, taskId, drafter);
+  expect(first).toHaveLength(MAX_MERGE_GROUPS);
+  for (const p of first) applyProposal(db, p.id, { action: 'reject' });
+  asked.length = 0;
+  const second = await proposeMerges(db, taskId, drafter);
+  expect(asked).toEqual([['n11', 'n12'], ['n13', 'n14']]);
+  expect(second.map((p) => p.entryIds)).toEqual([['n11', 'n12'], ['n13', 'n14']]);
+  asked.length = 0;
+  expect(await proposeMerges(db, taskId, drafter)).toEqual([]);
+  expect(asked).toEqual([]);
 });
