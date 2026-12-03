@@ -435,6 +435,46 @@ test('F1: any other spawn-relevant change of the request reopens the session too
   await exec.release(node.id);
 });
 
+test('a changed hookUrl or systemPromptFile reopens the session with resume', async () => {
+  const p = pool((o) => new FakeSession(o, 'sess-a'));
+  const exec = createSessionExecutor({ db, openSession: p.openSession });
+  const mcp = (hookUrl: string) => ({ name: 'trellis', url: 'http://x/mcp/1', hookUrl });
+  await exec.run(input({ mcp: mcp('http://x/hook/1'), systemPromptFile: '/d/core.md' }));
+  setNodeSession(db, node.id, 'sess-a');
+  await exec.run(input({ mcp: mcp('http://x/hook/1'), systemPromptFile: '/d/core.md', resume: true }));
+  expect(p.opened).toHaveLength(1);
+  expect(p.opened[0]!.o.req).toMatchObject({ hookUrl: 'http://x/hook/1', systemPromptFile: '/d/core.md' });
+  await exec.run(input({ mcp: mcp('http://x/hook/2'), systemPromptFile: '/d/core.md', resume: true }));
+  expect(p.opened).toHaveLength(2);
+  expect(p.opened[0]!.closes).toBe(1);
+  expect(p.opened[1]!.o.req).toMatchObject({ hookUrl: 'http://x/hook/2', resumeSessionId: 'sess-a' });
+  await exec.run(input({ mcp: mcp('http://x/hook/2'), systemPromptFile: '/d/other.md', resume: true }));
+  expect(p.opened).toHaveLength(3);
+  expect(p.opened[1]!.closes).toBe(1);
+  expect(p.opened[2]!.o.req).toMatchObject({ systemPromptFile: '/d/other.md', resumeSessionId: 'sess-a' });
+  await exec.release(node.id);
+});
+
+test('both executors forward every persisted event to TurnInput.onEvent and survive it throwing', async () => {
+  const p = pool((o) => { const s = new FakeSession(o); s.emitDuring = [{ kind: 'assistant_text', text: 'a' }, { kind: 'assistant_text', text: 'b' }]; return s; });
+  const exec = createSessionExecutor({ db, openSession: p.openSession });
+  const got: AgentEvent[] = [];
+  const out = await exec.run(input({ onEvent: (e) => { got.push(e); throw new Error('boom'); } }));
+  expect(out.ok).toBe(true);
+  expect(got.map((e) => e.kind)).toEqual(['prompt', 'assistant_text', 'assistant_text']);
+  expect(kinds()).toEqual(['prompt', 'assistant_text', 'assistant_text']);
+  // The turn is over: a late event goes nowhere (and is still persisted).
+  p.opened[0]!.o.onEvent({ kind: 'assistant_text', text: 'late' });
+  expect(got).toHaveLength(3);
+  expect(kinds()).toHaveLength(4);
+  // The next turn routes to its own onEvent only.
+  const second: AgentEvent[] = [];
+  await exec.run(input({ onEvent: (e) => second.push(e) }));
+  expect(second).toHaveLength(3);
+  expect(got).toHaveLength(3);
+  await exec.release(node.id);
+});
+
 test('approve from the turn input reaches the opened session', async () => {
   const p = pool();
   const exec = createSessionExecutor({ db, openSession: p.openSession });

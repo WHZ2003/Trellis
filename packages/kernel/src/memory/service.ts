@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentEvent, NodeRecord } from '../core/types.js';
+import { HOOK_TOOLS } from '../adapters/claude/command.js';
 import type { InterjectResult } from '../adapters/session.js';
 import { tag } from '../graph/prompts.js';
 import type { ToolReply } from '../mcp/toolServer.js';
@@ -68,6 +69,7 @@ const SEARCH_DEFAULT = 10;
 const SEARCH_MAX = 50;
 const MAX_REF_BYTES = 2 * 1024 * 1024;
 const PAGE = 1000;
+const HOOK_TOOL_SET = new Set(HOOK_TOOLS.split(', '));
 const STEER_INTRO = '[from: kernel] Shared memory for what you are working on:';
 const HOOK_INTRO = '[from: kernel] Shared memory for what you are about to use:';
 
@@ -138,6 +140,10 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
   const pending = new Map<string, string[]>();
   const chains = new Map<string, Promise<void>>();
   let queued = 0;
+  // Claude hook health, per run: hook-eligible tool calls seen, nodes whose hook the kernel received, nodes already told.
+  const toolCalls = new Map<string, number>();
+  const hookCalls = new Set<string>();
+  const noticed = new Set<string>();
 
   const seenOf = (nodeId: string): Set<string> => {
     let s = seen.get(nodeId);
@@ -173,6 +179,14 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
 
   async function observeWork(nodeId: string, e: AgentEvent): Promise<void> {
     const node = getNode(db, nodeId);
+    if (node?.vendor === 'claude') {
+      if (e.kind === 'tool_call' && HOOK_TOOL_SET.has(e.name)) toolCalls.set(nodeId, (toolCalls.get(nodeId) ?? 0) + 1);
+      if (e.kind === 'turn_completed' && (toolCalls.get(nodeId) ?? 0) > 0 && !hookCalls.has(nodeId) && !noticed.has(nodeId)) {
+        noticed.add(nodeId);
+        deps.notice(`Trellis memory hooks did not run for node ${keyOf(node)}; corrections reach it only through its brief and the memory tools. `
+          + 'Check that hooks are not disabled in your Claude settings (disableAllHooks or allowManagedHooksOnly).');
+      }
+    }
     if (!node || node.vendor !== 'codex') return;
     const touch = touchFromEvent(e, roots(node));
     if (!touch) return;
@@ -216,6 +230,7 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
   }
 
   async function hook(nodeId: string, body: unknown): Promise<Record<string, unknown>> {
+    hookCalls.add(nodeId);
     try {
       if (typeof body !== 'object' || body === null) return {};
       const b = body as Record<string, unknown>;

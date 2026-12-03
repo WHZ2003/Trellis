@@ -15,10 +15,17 @@
 // Persistent session (Plan 3b, verified 2026-12-02 on 2.1.325): the same flags plus `--replay-user-messages`, appended
 // last (a variadic list ends at the next `--` flag); the process stays up while stdin is open and takes one stream-json
 // user message per line. The session protocol is described in session.ts.
+// Memory hooks (Plan 4, verified 2026-12-02 on Claude Code 2.1.325): `--settings <inline JSON>` is accepted and merged with the
+// user's settings; `{"type":"http","url":...,"timeout":10}` hooks under PreToolUse (matcher = the tool names above, comma
+// separated) and SessionStart (matcher `compact`) POST the hook input as JSON; a reply of
+// `{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}` reaches the model, and `{}` means nothing to
+// add. `--append-system-prompt-file <path>` adds the file's text to the system prompt. Both come before the variadic lists.
 import type { AdapterContext, CommandSpec, TurnRequest } from '../../core/types.js';
 import type { ProcSpec } from '../../proc/sessionProcess.js';
 
-const EDIT_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+/** The tools whose PreToolUse hook asks the kernel for memory (also what memory/service.ts counts as hook-eligible). */
+export const HOOK_TOOLS = 'Read, Grep, Glob, Edit, Write, MultiEdit, NotebookEdit, Bash, PowerShell';
+const EDIT_TOOLS =['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 // The sub-agent tool is called Task in older CLIs and Agent in newer ones; disallowing both is harmless.
 const SUBAGENT_TOOLS = ['Task', 'Agent'];
 
@@ -33,6 +40,14 @@ function claudeArgs(req: Omit<TurnRequest, 'prompt'>, ctx: AdapterContext): { ar
     args.push('--mcp-config', JSON.stringify({ mcpServers: { [req.mcp.name]: { type: 'http', url: req.mcp.url } } }));
   }
   if (req.permissionTool) args.push('--permission-prompt-tool', req.permissionTool);
+  if (req.hookUrl) {
+    const hooks = [{ type: 'http', url: req.hookUrl, timeout: 10 }];
+    args.push('--settings', JSON.stringify({ hooks: {
+      PreToolUse: [{ matcher: HOOK_TOOLS, hooks }],
+      SessionStart: [{ matcher: 'compact', hooks }],
+    } }));
+  }
+  if (req.systemPromptFile) args.push('--append-system-prompt-file', req.systemPromptFile);
   const allowed: string[] = [];
   if (req.mcp) allowed.push(`mcp__${req.mcp.name}`);
   // Headless Claude cannot run shell commands without a rule; Windows uses the PowerShell tool, other platforms Bash.

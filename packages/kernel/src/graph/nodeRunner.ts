@@ -16,6 +16,10 @@ export interface TurnInput {
   node: NodeRecord; prompt: string; resume: boolean; autonomy: Autonomy; mcp?: McpEndpoint;
   allowCommands: string[]; noSubagents: boolean; timeoutMs: number; signal: AbortSignal;
   approve?: ApproveFn;
+  /** Claude only: a file appended to the system prompt (the shared-memory core block). */
+  systemPromptFile?: string;
+  /** Every event of this turn is passed to it after the executor persisted it (both executors); a throw is ignored. */
+  onEvent?: (e: AgentEvent) => void;
 }
 
 /** Where a Codex node's vendor approvals go in an interactive run (D4) is `approve`; absent when headless. */
@@ -59,7 +63,9 @@ export function turnRequestFor(input: TurnInput): Omit<TurnRequest, 'prompt'> {
     req.toolTimeoutMs = input.timeoutMs;
     // R1: Claude's permission prompts go to the human channel through the kernel's own MCP tool.
     if (node.vendor === 'claude') req.permissionTool = `mcp__${input.mcp.name}__permission`;
+    if (node.vendor === 'claude' && input.mcp.hookUrl) req.hookUrl = input.mcp.hookUrl;
   }
+  if (node.vendor === 'claude' && input.systemPromptFile) req.systemPromptFile = input.systemPromptFile;
   if (input.resume && node.sessionId) req.resumeSessionId = node.sessionId;
   return req;
 }
@@ -72,16 +78,22 @@ export function createCliExecutor(deps: {
   return {
     async run(input: TurnInput): Promise<TurnOutcome> {
       const { node } = input;
+      /** Persists the event, then hands it to the turn's own consumer. */
+      const emitTurn = (e: AgentEvent): void => {
+        emit(node.id, e);
+        try { input.onEvent?.(e); } catch { /* a faulty consumer must not break the turn */ }
+      };
       try {
         const adapter = adapterFor(node.vendor as Vendor);
-        emit(node.id, { kind: 'prompt', text: input.prompt });
+        emitTurn({ kind: 'prompt', text: input.prompt });
         const req: TurnRequest = { ...turnRequestFor(input), prompt: input.prompt };
         if (input.resume && !node.sessionId) {
-          emit(node.id, { kind: 'notice', level: 'warning', message: 'resume requested but the node has no session id; starting a fresh session' });
+          emitTurn({ kind: 'notice', level: 'warning', message: 'resume requested but the node has no session id; starting a fresh session' });
         }
         const spec = adapter.buildCommand(req, {});
         return await runTurn(spec, (l) => adapter.parseLine(l), {
-          cwd: node.cwd, timeoutMs: input.timeoutMs, signal: input.signal, onEvent: (e) => emit(node.id, e),
+          cwd: node.cwd, timeoutMs: input.timeoutMs, signal: input.signal,
+          onEvent: emitTurn,
         });
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err), exitCode: null, timedOut: false, canceled: false };

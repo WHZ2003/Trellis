@@ -353,3 +353,31 @@ test('tool replies carry pending memory except permission, and memory tools say 
   expect(await bare.memoryGet(m.id, { id: 'c1' })).toEqual({ ok: false, text: 'Shared memory is not available in this run.' });
   expect(await bare.hook(m.id, {})).toEqual({});
 });
+
+test('a Claude node that read files with no hook call gets one notice per run', async () => {
+  const notices: string[] = [];
+  const r = startMemoryRun({ db, taskId, repoPath: repo, dataDir: path.join(tmp, 'data'), notice: (t) => notices.push(t) });
+  const n = mkNode('api');
+  const other = mkNode('web');
+  const codex = mkNode('cx', 'codex');
+  const call = { kind: 'tool_call' as const, id: 't1', name: 'Read', input: {} };
+  const done = { kind: 'turn_completed' as const, ok: true };
+  r.observe(n.id, { kind: 'tool_call', id: 't0', name: 'mcp__trellis__memory_search', input: {} });
+  r.observe(n.id, done);
+  await r.idle();
+  expect(notices).toEqual([]); // a non-matcher tool alone proves nothing
+  r.observe(n.id, call);
+  r.observe(n.id, done);
+  r.observe(n.id, call);
+  r.observe(n.id, done);
+  r.observe(codex.id, call);
+  r.observe(codex.id, done);
+  r.observe(other.id, call);
+  await r.hook(other.id, readHook());
+  r.observe(other.id, done);
+  await r.idle();
+  expect(notices).toEqual([
+    'Trellis memory hooks did not run for node api; corrections reach it only through its brief and the memory tools. '
+    + 'Check that hooks are not disabled in your Claude settings (disableAllHooks or allowManagedHooksOnly).',
+  ]);
+});

@@ -19,7 +19,11 @@ export const SESSION_MAX_IDLE = 4;
  * `busy` counts turns in flight; the idle timer only runs at zero. `spawn` is the fingerprint of the request the
  * session was started with (see `spawnKey`). `lastUsed` orders the sessions by when their last turn ended.
  */
-interface Entry { session: AgentSession; busy: number; spawn: string; lastUsed: number; timer?: NodeJS.Timeout }
+interface Entry {
+  session: AgentSession; busy: number; spawn: string; lastUsed: number; timer?: NodeJS.Timeout;
+  /** The `onEvent` of the turn in flight; the session's events go there after they are persisted. */
+  turnEvent?: (e: AgentEvent) => void;
+}
 
 function defaultOpen(vendor: Vendor, o: SessionOpen): Promise<AgentSession> {
   return vendor === 'codex' ? openCodexSession(o) : openClaudeSession(o);
@@ -33,7 +37,8 @@ function defaultOpen(vendor: Vendor, o: SessionOpen): Promise<AgentSession> {
  */
 function spawnKey(req: Omit<TurnRequest, 'prompt'>, interactive: boolean): string {
   return JSON.stringify([req.mcp?.name ?? null, req.mcp?.url ?? null, req.autonomy, req.model ?? null, req.allowCommands ?? [],
-    req.noSubagents ?? false, req.permissionTool ?? null, req.toolTimeoutMs ?? null, interactive]);
+    req.noSubagents ?? false, req.permissionTool ?? null, req.toolTimeoutMs ?? null, interactive,
+    req.hookUrl ?? null, req.systemPromptFile ?? null]);
 }
 
 export function createSessionExecutor(deps: {
@@ -101,9 +106,17 @@ export function createSessionExecutor(deps: {
       // when the node has none (orchestrator, stepIn, runNodeUntilGate), so ignoring `input.resume` is safe.
       delete req.resumeSessionId;
       if (node.sessionId) req.resumeSessionId = node.sessionId;
-      const o: SessionOpen = { req, ctx: {}, cwd: node.cwd, onEvent: (e) => emit(node.id, e) };
+      let entryRef: Entry | undefined;
+      const o: SessionOpen = {
+        req, ctx: {}, cwd: node.cwd,
+        onEvent: (e) => {
+          emit(node.id, e);
+          try { entryRef?.turnEvent?.(e); } catch { /* a faulty consumer must not break the session */ }
+        },
+      };
       if (input.approve) o.approve = input.approve;
       const entry: Entry = { session: await open(node.vendor as Vendor, o), busy: 1, spawn, lastUsed: clock };
+      entryRef = entry;
       pool.set(node.id, entry);
       return entry;
     });
@@ -160,11 +173,15 @@ export function createSessionExecutor(deps: {
           return await fallback.run(input);
         }
         try {
-          emit(node.id, { kind: 'prompt', text: input.prompt });
+          if (input.onEvent) entry.turnEvent = input.onEvent; else delete entry.turnEvent;
+          const prompt: AgentEvent = { kind: 'prompt', text: input.prompt };
+          emit(node.id, prompt);
+          try { entry.turnEvent?.(prompt); } catch { /* a faulty consumer must not break the turn */ }
           const outcome = await entry.session.turn(input.prompt, { timeoutMs: input.timeoutMs, signal: input.signal });
           if (outcome.undelivered?.length) undelivered.set(node.id, [...(undelivered.get(node.id) ?? []), ...outcome.undelivered]);
           return outcome;
         } finally {
+          if (entry.turnEvent === input.onEvent) delete entry.turnEvent;
           turnDone(node.id, entry);
         }
       } catch (err) {
@@ -178,7 +195,9 @@ export function createSessionExecutor(deps: {
       let sent: InterjectResult;
       try { sent = entry.session.interject(text); } catch { return 'no_turn'; }
       if (sent !== 'sent') return 'no_turn';
-      emit(nodeId, { kind: 'prompt', text, interjected: true });
+      const note: AgentEvent = { kind: 'prompt', text, interjected: true };
+      emit(nodeId, note);
+      try { entry.turnEvent?.(note); } catch { /* a faulty consumer must not break the turn */ }
       return 'sent';
     },
 

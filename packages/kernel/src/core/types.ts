@@ -35,6 +35,10 @@ export interface TurnRequest {
   mcp?: McpEndpoint; allowCommands?: string[]; noSubagents?: boolean;
   /** Claude only: the MCP tool (`mcp__<server>__<tool>`) that answers the CLI's permission prompts. */
   permissionTool?: string;
+  /** Claude only: the kernel hook address; becomes the two http hooks in `--settings`. */
+  hookUrl?: string;
+  /** Claude only: a file whose text is appended to the system prompt (`--append-system-prompt-file`). */
+  systemPromptFile?: string;
   /** How long an MCP tool call may take before the CLI gives up on it (a permission call waits for a person). */
   toolTimeoutMs?: number;
 }

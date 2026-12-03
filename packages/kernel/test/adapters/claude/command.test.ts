@@ -68,3 +68,31 @@ test('toolTimeoutMs sets MCP_TOOL_TIMEOUT (ms) on the child, only when given', (
   expect(buildClaudeCommand({ prompt: 'p', autonomy: 'edits', mcp, toolTimeoutMs: 900000 }, {}).env.MCP_TOOL_TIMEOUT).toBe('900000');
   expect('MCP_TOOL_TIMEOUT' in buildClaudeCommand({ prompt: 'p', autonomy: 'edits', mcp }, {}).env).toBe(false);
 });
+
+const MATCHER = 'Read, Grep, Glob, Edit, Write, MultiEdit, NotebookEdit, Bash, PowerShell';
+test('claudeArgs adds --settings with both http hooks and --append-system-prompt-file, before the variadic lists', () => {
+  const hookUrl = 'http://127.0.0.1:5/hook/t';
+  const s = buildClaudeCommand({ prompt: 'p', autonomy: 'read', mcp, hookUrl, allowCommands: ['npm test'], noSubagents: true,
+    systemPromptFile: 'C:\\data dir\\core.md' }, {});
+  const settings = JSON.parse(s.args[s.args.indexOf('--settings') + 1]!);
+  const h = [{ type: 'http', url: hookUrl, timeout: 10 }];
+  expect(settings).toEqual({ hooks: { PreToolUse: [{ matcher: MATCHER, hooks: h }], SessionStart: [{ matcher: 'compact', hooks: h }] } });
+  const f = s.args.indexOf('--append-system-prompt-file');
+  expect(s.args.slice(f, f + 2)).toEqual(['--append-system-prompt-file', 'C:\\data dir\\core.md']);
+  const first = Math.min(s.args.indexOf('--allowedTools'), s.args.indexOf('--disallowedTools'));
+  expect(s.args.indexOf('--settings')).toBeLessThan(first);
+  expect(f).toBeLessThan(first);
+  const plain = buildClaudeCommand({ prompt: 'p', autonomy: 'edits' }, {});
+  expect(plain.args).not.toContain('--settings');
+  expect(plain.args).not.toContain('--append-system-prompt-file');
+});
+test('the session command carries the same flags; codex commands never do', async () => {
+  const { buildClaudeSessionCommand } = await import('../../../src/adapters/claude/command.js');
+  const { buildCodexCommand } = await import('../../../src/adapters/codex/command.js');
+  const req = { autonomy: 'edits' as const, hookUrl: 'http://127.0.0.1:5/hook/t', systemPromptFile: '/d/core.md' };
+  const a = buildClaudeSessionCommand(req, {}).args;
+  expect(JSON.parse(a[a.indexOf('--settings') + 1]!).hooks.PreToolUse[0].hooks[0].url).toBe(req.hookUrl);
+  expect(a[a.indexOf('--append-system-prompt-file') + 1]).toBe('/d/core.md');
+  const c = buildCodexCommand({ prompt: 'p', ...req }, {});
+  expect(c.args.join(' ')).not.toMatch(/settings|append-system|hook/);
+});

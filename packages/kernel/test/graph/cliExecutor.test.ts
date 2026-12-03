@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { AgentAdapter, AgentEvent, NodeRecord, TurnRequest } from '../../src/core/types.js';
-import { createCliExecutor, type TurnInput } from '../../src/graph/nodeRunner.js';
+import { createCliExecutor, turnRequestFor, type TurnInput } from '../../src/graph/nodeRunner.js';
 import { addWorktree } from '../../src/git/git.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { createNode, createTask, getNode, listEvents, setNodeSession } from '../../src/store/repo.js';
@@ -60,6 +60,17 @@ test('persists events in order, records the session, forwards onEvent and report
   expect(forwarded).toHaveLength(5);
   expect(forwarded.every(([id]) => id === node.id)).toBe(true);
   expect(forwarded.map(([, e]) => e)).toEqual(stored.map((e) => e.event));
+});
+
+test('the per-turn executor forwards every persisted event to TurnInput.onEvent and survives it throwing', async () => {
+  const node = await mkNode();
+  const lines = writeLines(path.dirname(repoDir), 'ev.jsonl', [{ type: 'text', text: 'one' }, { type: 'done', ok: true, session: 's' }]);
+  const got: AgentEvent[] = [];
+  const out = await createCliExecutor({ db, adapterFor: () => makeFakeAdapter({ FAKE_LINES: lines }) })
+    .run(input(node, { onEvent: (e) => { got.push(e); throw new Error('boom'); } }));
+  expect(out.ok).toBe(true);
+  expect(got).toEqual(listEvents(db, node.id).map((e) => e.event));
+  expect(got.map((e) => e.kind)).toEqual(['prompt', 'assistant_text', 'session_started', 'turn_completed']);
 });
 
 test('a turn the CLI reports as failed gives ok false', async () => {
@@ -139,4 +150,15 @@ test('every node turn with an endpoint gets the turn timeout as tool timeout; on
   expect(seen.codextrue).not.toHaveProperty('permissionTool');
   expect(await run('claude', false)).not.toHaveProperty('permissionTool');
   expect(seen.claudefalse).not.toHaveProperty('toolTimeoutMs');
+});
+
+test('only Claude turns get hookUrl and systemPromptFile', async () => {
+  const mcp = { name: 'trellis', url: 'http://127.0.0.1:1/mcp', hookUrl: 'http://127.0.0.1:1/hook' };
+  const base = await mkNode();
+  const run = (vendor: 'claude' | 'codex', over: Partial<TurnInput>) => turnRequestFor(input({ ...base, vendor }, over));
+  expect(run('claude', { mcp, systemPromptFile: '/d/core.md' })).toMatchObject({ hookUrl: mcp.hookUrl, systemPromptFile: '/d/core.md' });
+  const cx = run('codex', { mcp, systemPromptFile: '/d/core.md' });
+  expect(cx).not.toHaveProperty('hookUrl');
+  expect(cx).not.toHaveProperty('systemPromptFile');
+  expect(run('claude', { mcp: { name: 'trellis', url: 'u' } })).not.toHaveProperty('hookUrl');
 });
