@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { MAX_MERGE_GROUPS, mergeCandidates, proposeMerges, renderMergePrompt } from '../../src/memory/curator.js';
 import { applyProposal, MemoryValidationError } from '../../src/memory/lifecycle.js';
 import { startMemoryRun } from '../../src/memory/service.js';
-import { getEntry, insertEntry, listProposals, listVersions, setStatus, type NewEntry } from '../../src/memory/store.js';
+import { createProposal, getEntry, insertEntry, listProposals, listVersions, setStatus, type NewEntry } from '../../src/memory/store.js';
 import type { Drafter } from '../../src/memory/types.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { createTask } from '../../src/store/repo.js';
@@ -156,20 +156,30 @@ test('accepting a merge supersedes the members and writes one user_verified entr
   expect(listVersions(db, a.id).length).toBeGreaterThan(0);
 });
 
-test('accepting a merge of corrections keeps wrong/right; graph scope when no member is project; archived when none was active', async () => {
+test('accepting a merge of corrections keeps wrong/right; graph scope when no member is project; archived when none was active', () => {
   const mk = (extra: Partial<NewEntry>) => insertEntry(db, {
     ...withPath('src/a/**'), type: 'correction', scope: 'graph', taskId, title: 'c', correction: { wrong: 'use `oldApi()`', right: 'use `newApi()`' }, ...extra,
   }, 'agent');
   const a = mk({});
   const b = mk({});
-  const [p] = await proposeMerges(db, taskId, yes({ ...merged, wrong: 'use `oldApi()` always', right: 'use `newApi()`' }));
+  const p = createProposal(db, {
+    kind: 'merge', taskId, entryIds: [a.id, b.id], detail: { merged: { ...merged, wrong: 'use `oldApi()` always', right: 'use `newApi()`' } },
+  });
   setStatus(db, [a.id, b.id], 'archived');
-  applyProposal(db, p!.id, { action: 'accept' });
+  applyProposal(db, p.id, { action: 'accept' });
   const e = getEntry(db, 'c3')!;
   expect(e.scope).toBe('graph');
   expect(e.correction).toEqual({ wrong: 'use `oldApi()` always', right: 'use `newApi()`' });
   expect(e.status).toBe('archived');
   expect(e.trust).toBe('user_verified');
+});
+
+test('proposeMerges considers only active project-scope entries; this task graph entries are left to promotion', async () => {
+  insertEntry(db, withPath('a/**', { scope: 'graph', taskId }), 'agent');
+  insertEntry(db, withPath('a/**', { scope: 'graph', taskId }), 'agent');
+  let calls = 0;
+  expect(await proposeMerges(db, taskId, async () => { calls++; return { text: '{}', costUsd: null }; })).toEqual([]);
+  expect(calls).toBe(0);
 });
 
 test('a merge whose member was quarantined meanwhile is refused and changes nothing', async () => {

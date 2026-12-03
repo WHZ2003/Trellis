@@ -145,7 +145,8 @@ function applyMerge(db: Db, p: MemoryProposal, detail: Record<string, unknown>, 
 
 /**
  * Applies the user's decision on a proposal, in one transaction; throws ProposalClosedError if it is not open.
- * promote: the chosen entries (default: those the proposal lists as checked) get a project-scope version, trust unchanged.
+ * promote: the chosen entries (default: those the proposal lists as checked) get a project-scope version, trust unchanged;
+ * those superseded or quarantined meanwhile are skipped.
  * conflict: keep_correction archives the agent entry; use_agent activates it and archives the correction (the user chose the node's statement; a recheck must not revive it).
  * invalidate: accepting archives the entry.
  * merge: the members (same type, none quarantined or superseded) are superseded by one new user_verified entry written from
@@ -164,7 +165,11 @@ export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProp
       const chosen = a.entryIds ?? checked;
       const bad = chosen.filter((x) => !p.entryIds.includes(x));
       if (bad.length > 0) throw new Error(`entries not in this proposal: ${bad.join(', ')}`);
-      for (const eid of new Set(chosen)) insertVersion(db, eid, { scope: 'project', status: 'active' }, 'kernel');
+      for (const eid of new Set(chosen)) {
+        const st = getEntry(db, eid)?.status;
+        if (st === 'superseded' || st === 'quarantined') continue; // replaced or hidden meanwhile: do not revive it
+        insertVersion(db, eid, { scope: 'project', status: 'active' }, 'kernel');
+      }
     } else if (p.kind === 'conflict') {
       if (a.resolution !== 'keep_correction' && a.resolution !== 'use_agent') throw new Error('a conflict needs a resolution: keep_correction or use_agent');
       const correctionId = String(detail.correctionId ?? '');

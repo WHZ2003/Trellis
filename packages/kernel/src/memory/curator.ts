@@ -133,7 +133,7 @@ function parseAnswer(reply: string, type: string): { duplicate: false } | { dupl
 }
 
 /**
- * Looks for candidate groups among the entries visible to the task (leaving out entries already in an open merge proposal),
+ * Looks for candidate groups among the active project-scope entries (this task's graph entries go through promotion first; leaving out entries already in an open merge proposal),
  * asks the drafting model about at most MAX_MERGE_GROUPS of them, and opens a merge proposal (detail = { merged }) for each
  * group it calls a duplicate. Never throws: a failed or unusable answer skips the group. Each answered call is recorded
  * as a memory_draft metric.
@@ -144,7 +144,7 @@ export async function proposeMerges(db: Db, taskId: string, drafter: Drafter, si
     const taken = new Set(listProposals(db, { status: 'open', kind: 'merge' }).flatMap((p) => p.entryIds));
     const entries: MemoryEntry[] = [];
     for (let offset = 0; ; offset += PAGE) {
-      const page = listEntries(db, { visibleTo: taskId, statuses: ['active'], types: ['correction', 'fact', 'note'], limit: PAGE, offset });
+      const page = listEntries(db, { scope: 'project', statuses: ['active'], types: ['correction', 'fact', 'note'], limit: PAGE, offset });
       entries.push(...page);
       if (page.length < PAGE) break;
     }

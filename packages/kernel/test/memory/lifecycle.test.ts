@@ -203,3 +203,14 @@ test('after use_agent, a markStale whose refs pass leaves the correction archive
   expect(markStale(db, 't1', ['src/a.ts'], s.repoPath)).toEqual({ stale: [], restored: [] });
   expect(status(c.id)).toBe('archived');
 });
+test('promote accept skips members that were superseded or quarantined meanwhile and promotes the rest', () => {
+  const a = insertEntry(db, graphEntry(), 'agent');
+  const b = insertEntry(db, graphEntry(), 'agent');
+  const c = insertEntry(db, graphEntry(), 'agent');
+  const p = createProposal(db, { kind: 'promote', taskId: 't1', entryIds: [a.id, b.id, c.id], detail: { checked: [] } });
+  setStatus(db, [a.id], 'superseded');
+  setStatus(db, [b.id], 'quarantined');
+  expect(applyProposal(db, p.id, { action: 'accept', entryIds: [a.id, b.id, c.id] }).status).toBe('accepted');
+  expect([status(a.id), status(b.id), status(c.id)]).toEqual(['superseded', 'quarantined', 'active']);
+  expect([getEntry(db, a.id)!.scope, getEntry(db, c.id)!.scope]).toEqual(['graph', 'project']);
+});
