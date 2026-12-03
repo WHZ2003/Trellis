@@ -9,12 +9,17 @@ import { createCliExecutor, persistEvent, turnRequestFor, type TurnExecutor, typ
 
 /** An idle session (no turn in flight) is closed after this long; the next turn reopens it with resume (D2). */
 export const SESSION_IDLE_MS = 5 * 60_000;
+/**
+ * At most this many live sessions stay idle (F3); when a turn ends with more, the least recently used idle ones are
+ * closed at once (reopened with resume when their node continues). Sessions with a turn in flight are never closed.
+ */
+export const SESSION_MAX_IDLE = 4;
 
 /**
  * `busy` counts turns in flight; the idle timer only runs at zero. `spawn` is the fingerprint of the request the
- * session was started with (see `spawnKey`).
+ * session was started with (see `spawnKey`). `lastUsed` orders the sessions by when their last turn ended.
  */
-interface Entry { session: AgentSession; busy: number; spawn: string; timer?: NodeJS.Timeout }
+interface Entry { session: AgentSession; busy: number; spawn: string; lastUsed: number; timer?: NodeJS.Timeout }
 
 function defaultOpen(vendor: Vendor, o: SessionOpen): Promise<AgentSession> {
   return vendor === 'codex' ? openCodexSession(o) : openClaudeSession(o);
@@ -37,12 +42,16 @@ export function createSessionExecutor(deps: {
   openSession?: (vendor: Vendor, o: SessionOpen) => Promise<AgentSession>;
   fallback?: TurnExecutor;
   idleMs?: number;
+  maxIdle?: number;
 }): Required<TurnExecutor> {
   const { db } = deps;
   const open = deps.openSession ?? defaultOpen;
   const fallback = deps.fallback ?? createCliExecutor({ db, ...(deps.onEvent ? { onEvent: deps.onEvent } : {}) });
   const idleMs = deps.idleMs ?? SESSION_IDLE_MS;
+  const maxIdle = Math.max(0, deps.maxIdle ?? SESSION_MAX_IDLE);
   const pool = new Map<string, Entry>();
+  /** Counts turn ends, for `Entry.lastUsed`. */
+  let clock = 0;
   /** Nodes whose persistent session could not start: one process per turn for the rest of the run. */
   const perTurn = new Set<string>();
   /** Per node: interjections that stopped or failed turns never took in, in send order, until takeUndelivered. */
@@ -94,23 +103,43 @@ export function createSessionExecutor(deps: {
       if (node.sessionId) req.resumeSessionId = node.sessionId;
       const o: SessionOpen = { req, ctx: {}, cwd: node.cwd, onEvent: (e) => emit(node.id, e) };
       if (input.approve) o.approve = input.approve;
-      const entry: Entry = { session: await open(node.vendor as Vendor, o), busy: 1, spawn };
+      const entry: Entry = { session: await open(node.vendor as Vendor, o), busy: 1, spawn, lastUsed: clock };
       pool.set(node.id, entry);
       return entry;
     });
   }
 
+  /** Closes the node's session through its serial chain if it is still `entry` and idle by then; never rejects. */
+  function closeIfIdle(nodeId: string, entry: Entry): void {
+    void serial(nodeId, async () => {
+      if (pool.get(nodeId) === entry && entry.busy === 0) await closeEntry(nodeId, entry);
+    }).catch(() => undefined);
+  }
+
+  /**
+   * F3: keeps at most `maxIdle` live sessions idle by closing the least recently used of the others now. A session whose
+   * close is already queued still counts until it is gone: picked again, nothing more happens; if a release is pending
+   * for a newer one, one session more than needed may close early (it reopens with resume).
+   */
+  function capIdle(): void {
+    const idle = [...pool].filter(([, e]) => e.busy === 0 && e.session.alive).sort(([, x], [, y]) => x.lastUsed - y.lastUsed);
+    for (const [nodeId, entry] of idle.slice(0, Math.max(0, idle.length - maxIdle))) {
+      clearTimer(entry);
+      closeIfIdle(nodeId, entry);
+    }
+  }
+
   function turnDone(nodeId: string, entry: Entry): void {
     entry.busy--;
     if (entry.busy > 0 || pool.get(nodeId) !== entry) return;
+    entry.lastUsed = ++clock;
     clearTimer(entry);
     entry.timer = setTimeout(() => {
       delete entry.timer;
-      void serial(nodeId, async () => {
-        if (pool.get(nodeId) === entry && entry.busy === 0) await closeEntry(nodeId, entry);
-      }).catch(() => undefined);
+      closeIfIdle(nodeId, entry);
     }, idleMs);
     entry.timer.unref?.();
+    capIdle();
   }
 
   return {

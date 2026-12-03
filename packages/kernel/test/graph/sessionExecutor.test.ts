@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { AgentEvent, NodeRecord, TurnOutcome, Vendor } from '../../src/core/types.js';
-import { SESSION_IDLE_MS, createSessionExecutor } from '../../src/graph/sessionExecutor.js';
+import { SESSION_IDLE_MS, SESSION_MAX_IDLE, createSessionExecutor } from '../../src/graph/sessionExecutor.js';
 import type { TurnExecutor, TurnInput } from '../../src/graph/nodeRunner.js';
 import { SessionStartError, type AgentSession, type InterjectResult, type SessionOpen } from '../../src/adapters/session.js';
 import { openDb, type Db } from '../../src/store/db.js';
@@ -305,8 +305,51 @@ test('an idle session is closed after idleMs and the next turn reopens it with r
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test('the default idle time is five minutes', () => {
+test('the default idle time is five minutes, and at most four sessions stay idle', () => {
   expect(SESSION_IDLE_MS).toBe(300_000);
+  expect(SESSION_MAX_IDLE).toBe(4);
+});
+
+test('F3: beyond maxIdle idle sessions the least recently used are closed at once; a busy one never is', async () => {
+  const more = ['k2', 'k3', 'k4'].map((key) => createNode(db, {
+    taskId: node.taskId, parentId: null, role: 'worker', vendor: 'claude', model: null, brief: 'b', cwd: repoDir, key, title: key,
+  }));
+  const [a, b, c, d] = [node, ...more] as [NodeRecord, NodeRecord, NodeRecord, NodeRecord];
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  const p = pool((o, n) => {
+    const s = new FakeSession(o);
+    if (n === 0) { // d's session: its turn stays in flight until finish()
+      const turn = s.turn.bind(s);
+      s.turn = async (prompt) => { await held; return turn(prompt); };
+    }
+    return s;
+  });
+  const exec = createSessionExecutor({ db, openSession: p.openSession, maxIdle: 2 });
+  const closes = () => p.opened.map((s) => s.closes);
+  const busy = exec.run(input({ node: d })); // opened[0]
+  await tick();
+  await exec.run(input({ node: a })); // opened[1]
+  await exec.run(input({ node: b })); // opened[2]
+  await exec.run(input({ node: a })); // a again: b is now the least recently used
+  await tick(10);
+  expect(closes()).toEqual([0, 0, 0]);
+  await exec.run(input({ node: c })); // opened[3]: three idle, one more than maxIdle
+  await tick(10);
+  expect(closes()).toEqual([0, 0, 1, 0]); // b closed; d (busy), a and c stay
+  expect(exec.interject(b.id, 'x')).toBe('no_turn');
+  expect(exec.interject(d.id, 'still busy')).toBe('sent');
+
+  finish();
+  expect((await busy).ok).toBe(true); // d is idle now and the most recently used: a goes
+  await tick(10);
+  expect(closes()).toEqual([0, 1, 1, 0]);
+
+  await exec.run(input({ node: b, resume: true })); // b reopens: a third idle again, and c is the oldest
+  await tick(10);
+  expect(p.opened).toHaveLength(5);
+  expect(closes()).toEqual([0, 1, 1, 1, 0]);
+  for (const n of [a, b, c, d]) await exec.release(n.id);
 });
 
 test('a session that died is reopened on the next turn', async () => {
