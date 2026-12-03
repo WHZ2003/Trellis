@@ -73,6 +73,28 @@ export function renderBrief(spec: PlanNodeSpec,
   return tag('parent', body);
 }
 
+/** The brief sections that say what a node itself works on (renderBrief's headings). */
+const TOUCH_SECTIONS = new Set(['## Goal', '## Deliverables', '## Tools and resources', '## Boundaries and non-goals']);
+
+/**
+ * The part of a node's brief that says what the node will touch, for matching shared memory: the Goal, Deliverables,
+ * Tools and resources, and Boundaries and non-goals sections of the rendered brief (not its done criteria, siblings,
+ * working rules or anything appended after them), followed by the done commands. A brief without those headings (one
+ * the user wrote) is taken whole.
+ */
+export function briefTouchText(brief: string, doneCommands: string[]): string {
+  const kept: string[] = [];
+  let inside = false;
+  let found = false;
+  for (const line of brief.split(/\r?\n/)) {
+    if (line.startsWith('## ')) {
+      inside = TOUCH_SECTIONS.has(line.trimEnd());
+      found ||= inside;
+    } else if (inside) kept.push(line);
+  }
+  return [found ? kept.join('\n').trim() : brief, ...doneCommands].join('\n');
+}
+
 export function renderWake(input: {
   reports: ChildReport[]; nodes: { key: string; title: string; status: NodeStatus }[]; note?: string;
 }): string {

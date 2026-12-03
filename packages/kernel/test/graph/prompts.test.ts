@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { HEADLESS_ANSWER, renderBrief, renderConflictPrompt, renderFinishNudge, renderFixPrompt, renderPlanNudge,
+import { briefTouchText, HEADLESS_ANSWER, renderBrief, renderConflictPrompt, renderFinishNudge, renderFixPrompt, renderPlanNudge,
   renderPlannerPrompt, renderReplanPrompt, renderWake, tag } from '../../src/graph/prompts.js';
 import type { ChildReport } from '../../src/graph/summary.js';
 
@@ -22,6 +22,17 @@ test('brief has the sections in order and is tagged as coming from the parent', 
   expect(b).toContain('npm test');
   expect(b).toContain('ui');
   expect(b).toContain('ask_human');
+});
+
+test('I5: briefTouchText keeps the goal, deliverables, tools and boundaries plus the done commands, not siblings or working rules', () => {
+  const spec = { ...base, goal: 'Fix the login\nin src/auth', deliverables: 'src/auth/login.ts', resources: 'the OAUTH docs',
+    boundaries: 'leave billing alone', doneCommands: ['npm test -- auth'] };
+  const brief = renderBrief(spec, [{ key: 'ui', title: 'UI', goal: 'restyle the sidebar' }], 'linux');
+  const t = briefTouchText(brief, spec.doneCommands);
+  for (const s of ['Fix the login\nin src/auth', 'src/auth/login.ts', 'the OAUTH docs', 'leave billing alone', 'npm test -- auth']) expect(t).toContain(s);
+  for (const s of ['restyle the sidebar', 'memory_write', 'ask_human', 'git commit', 'system shell', '[from: parent]', '## ']) expect(t).not.toContain(s);
+  // a brief that is not in the kernel's format is used whole
+  expect(briefTouchText('just do the thing', ['x'])).toBe('just do the thing\nx');
 });
 
 test('brief shows placeholders for missing optional fields and no siblings', () => {

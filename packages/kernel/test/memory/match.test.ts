@@ -103,6 +103,21 @@ describe('matchTriggers', () => {
     expect(matchTriggers(trig({ paths: ['lib/auth.js'] }), { paths: ['src/lib/auth.js'], text: '' })).toBeNull();
     expect(matchTriggers(trig({ paths: ['src/**/*.ts'] }), { paths: ['src'], text: '' })).toBeNull();
   });
+  test('F8: directory-style path triggers match every path under them', () => {
+    const hit = (p: string, touched: string): string | null => matchTriggers(trig({ paths: [p] }), { paths: [touched], text: '' });
+    expect(hit('src/auth/', 'src/auth/login.ts')).toBe('path');
+    expect(hit('src/auth/', 'src/auth/deep/x.ts')).toBe('path');
+    expect(hit('src/auth/', 'src/auth')).toBe('path'); // the directory itself (a Grep or Glob path)
+    expect(hit('src/auth', 'src/auth/login.ts')).toBe('path');
+    expect(hit('./src/auth', 'src/auth/login.ts')).toBe('path');
+    expect(hit('src\\auth', 'src/auth/login.ts')).toBe('path');
+    expect(hit('src/*/', 'src/auth/login.ts')).toBe('path');
+    expect(hit('src/auth', 'src/authz/x.ts')).toBeNull();
+    expect(hit('src/auth/', 'lib/src/auth/x.ts')).toBeNull();
+    expect(hit('src/auth.ts', 'src/auth.ts/x')).toBeNull(); // a file name is no directory
+    expect(hit('src/*.ts', 'src/a.ts/x')).toBeNull(); // nor is a glob without a trailing slash
+    expect(hit('src/Auth', 'SRC/auth/login.ts')).toBe(win ? 'path' : null);
+  });
   test('a symbol matches only as a whole word', () => {
     expect(matchTriggers(trig({ symbols: ['login'] }), { paths: [], text: 'loginUser(x)' })).toBeNull();
     expect(matchTriggers(trig({ symbols: ['login'] }), { paths: [], text: 'x.login(y)' })).toBe('symbol');

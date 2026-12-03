@@ -18,7 +18,7 @@ import {
   PAUSE, runNodeUntilGate, type ApproveFn, type NodeRunResult, type TurnExecutor, type TurnInput,
 } from './nodeRunner.js';
 import {
-  renderConflictPrompt, renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderReplanPrompt, renderWake, tag,
+  briefTouchText, renderConflictPrompt, renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderReplanPrompt, renderWake, tag,
 } from './prompts.js';
 import { readyToStart, wakeReason, type GraphLimits, type SchedNode } from './scheduler.js';
 import { StallWatch } from './stall.js';
@@ -525,8 +525,9 @@ class GraphRun implements StepInHost {
     const parts = node.vendor === 'codex' ? [tag('kernel', memory.coreText)] : [];
     parts.push(node.brief);
     try {
+      // Only what the node itself works on selects memory: not its siblings' lines nor the fixed working rules (I5).
       const section = await memory.startSection(node, {
-        text: `${node.brief}\n${node.doneCommands.join('\n')}`, relatedKeys: this.relatedKeys(node),
+        text: briefTouchText(node.brief, node.doneCommands), relatedKeys: this.relatedKeys(node),
       });
       if (section) parts.push(section);
     } catch (e) {

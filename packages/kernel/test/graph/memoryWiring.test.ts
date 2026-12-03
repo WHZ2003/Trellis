@@ -165,6 +165,27 @@ test("a child's first prompt carries the brief and a kernel-tagged memory sectio
   expect(h.calls('master')[0]!.prompt.startsWith('[from: kernel]\nYou are the master agent')).toBe(true);
 }, T);
 
+test("I5: a keyword found only in a child's working rules or in a sibling's line does not select memory for its first prompt", async () => {
+  const kw = (title: string, keyword: string, wrong: string): NewEntry => correction({
+    title, correction: { wrong: `use \`${wrong}()\``, right: 'use `ok()`' }, triggers: { paths: [], symbols: [], keywords: [keyword] },
+  });
+  const rules = insertEntry(db, kw('Rules', 'memory_write', 'a'), 'user'); // only in the fixed working rules
+  const sibling = insertEntry(db, kw('Sibling', 'Goal of beta', 'b'), 'user'); // only in alpha's list of siblings
+  const own = insertEntry(db, kw('Own', 'Goal of alpha', 'c'), 'user'); // alpha's own goal
+  const h = harness(planThenFinish({ nodes: [spec('alpha'), spec('beta')] }), writeOwnFile);
+
+  const r = await runGraphTask(h.input);
+
+  expect(r.status).toBe('done');
+  const alpha = h.calls('alpha')[0]!.prompt;
+  expect(alpha).toContain(`[${own.id}] correction (verified by the user)`);
+  expect(alpha).not.toContain(`[${rules.id}]`);
+  expect(alpha).not.toContain(`[${sibling.id}]`);
+  const beta = h.calls('beta')[0]!.prompt;
+  expect(beta).toContain(`[${sibling.id}] correction (verified by the user)`);
+  expect(beta).not.toContain(`[${own.id}]`);
+}, T);
+
 test("a Codex child's first prompt starts with the core block; a Claude child's turn input carries systemPromptFile instead", async () => {
   const c = insertEntry(db, correction(), 'user');
   const plan: PlanSpec = { nodes: [
@@ -178,7 +199,7 @@ test("a Codex child's first prompt starts with the core block; a Claude child's 
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
   const coreFile = coreFileOf(r.taskId);
   const core = fs.readFileSync(coreFile, 'utf8');
-  expect(core).toContain(`- ${c.id}: Use newApi [paths: src/auth/**]`);
+  expect(core).toContain(`- ${c.id}: Use newApi (not: oldApi()) [paths: src/auth/**]`);
   const cx = h.calls('cx')[0]!;
   const cxBrief = getNode(db, cx.node.id)!.brief;
   expect(cx.prompt.startsWith(`${tag('kernel', core)}\n\n${cxBrief}\n\n[from: kernel]\n## Relevant memory\n`)).toBe(true);

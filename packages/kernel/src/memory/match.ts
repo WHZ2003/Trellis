@@ -156,17 +156,34 @@ export function wholeWord(haystack: string, sym: string): boolean {
   return new RegExp(`(?<!${IDENT_CHAR})${escapeRe(sym)}(?!${IDENT_CHAR})`).test(haystack);
 }
 
+const GLOB_CHARS = /[*?{}[\]]/;
+
+/**
+ * The paths under a trigger meant as a directory: one ending in `/` (`src/auth/`, `src/*\/`), or a plain path with no
+ * glob characters and no file extension (`src/auth`). Null for any other trigger.
+ */
+function underDirectory(glob: string): RegExp | null {
+  let g = glob.replace(/\\/g, '/');
+  if (g.startsWith('./')) g = g.slice(2);
+  if (g.endsWith('/')) return g === '/' ? null : globToRegExp(`${g}**`);
+  if (g === '' || GLOB_CHARS.test(g) || PATH_EXT.test(g.slice(g.lastIndexOf('/') + 1))) return null;
+  return globToRegExp(`${g}/**`);
+}
+
 /**
  * Path globs hitting any touched path give 'path'; a symbol occurring as a whole word in the text or a path gives
- * 'symbol'; a case-insensitive keyword in the text gives 'keyword'. A glob without a slash also matches basenames.
+ * 'symbol'; a case-insensitive keyword in the text gives 'keyword'. A glob without a slash also matches basenames, and a
+ * directory-style trigger (see underDirectory) matches that directory and every path under it.
  */
 export function matchTriggers(t: Triggers, touch: Touch): MatchKind | null {
   for (const glob of t.paths) {
     const re = globToRegExp(glob);
     const bare = !glob.includes('/');
+    const dir = underDirectory(glob);
     for (const p of touch.paths) {
       if (re.test(p)) return 'path';
       if (bare && re.test(p.slice(p.lastIndexOf('/') + 1))) return 'path';
+      if (dir && (dir.test(p) || dir.test(`${p}/`))) return 'path';
     }
   }
   const hay = [touch.text, ...touch.paths].join('\n');

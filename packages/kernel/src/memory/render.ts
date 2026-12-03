@@ -1,3 +1,4 @@
+import { codeTokens, wholeWord } from './match.js';
 import type { MemoryEntry } from './types.js';
 
 export const CORE_MAX_TOKENS = 2000;
@@ -31,16 +32,19 @@ function appliesTo(e: MemoryEntry): string {
 }
 
 const QUOTE = '    | ';
+/** Every line terminator a reader may break a line at: CRLF, LF, CR, NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR. */
+const LINE_BREAK = /\r\n|[\n\r\u2028\u2029\u0085]/;
 
 /**
- * One labelled free-text field. In entries not verified by the user every line is prefixed, so agent text can never
- * start a line at column 0 and imitate a kernel-written header; runs of blank lines collapse into one.
+ * One labelled free-text field. In entries not verified by the user every line (whatever terminator ends it) is
+ * prefixed, so agent text can never start a line at column 0 and imitate a kernel-written header; runs of blank lines
+ * collapse into one.
  */
 function field(label: string, text: string, verified: boolean): string {
   if (verified) return `${label}: ${text}`;
   const out: string[] = [];
   let blank = false;
-  text.split(/\r?\n/).forEach((l, i) => {
+  text.split(LINE_BREAK).forEach((l, i) => {
     const prefix = i === 0 ? `${QUOTE}${label}: ` : QUOTE;
     if (l.trim() === '' && i > 0) {
       if (!blank) out.push(QUOTE.trimEnd());
@@ -83,9 +87,18 @@ const CORE_RULES = [
   '- Record facts and interface decisions other nodes need with memory_write. Never write that the user said or confirmed something.',
 ].join('\n');
 
+/** A correction's wrong-claim code tokens, each on one line, leaving out those inside a longer one (`oldApi` in `oldApi()`). */
+function wrongTokens(e: MemoryEntry): string[] {
+  if (e.type !== 'correction' || !e.correction) return [];
+  const toks = [...new Set(codeTokens(e.correction.wrong).map((t) => t.replace(/\s+/g, ' ').trim()).filter((t) => t !== ''))];
+  return toks.filter((t) => !toks.some((o) => o.length > t.length && wholeWord(o, t)));
+}
+
+/** `- <id>: <title> (not: <wrong-claim tokens>) [paths: …]`; the "not" part only when the wrong claim has code tokens. */
 function indexLine(e: MemoryEntry): string {
   const paths = e.triggers.paths.slice(0, 3);
-  return `- ${e.id}: ${e.title} [paths: ${paths.length > 0 ? paths.join(', ') : 'none'}]`;
+  const toks = wrongTokens(e);
+  return `- ${e.id}: ${e.title}${toks.length > 0 ? ` (not: ${toks.join(', ')})` : ''} [paths: ${paths.length > 0 ? paths.join(', ') : 'none'}]`;
 }
 
 /**
@@ -160,37 +173,47 @@ export function renderInjection(entries: MemoryEntry[], intro: string): string {
   return out.length > max ? out.slice(0, max) : out;
 }
 
+/** Room kept for the closing "… and N more not shown" line of a trimmed brief section. */
+const OMITTED_RESERVE = 80;
+
 /**
- * Body of the "Relevant memory" section of a first prompt: corrections, then decisions, in the order given (earlier means
- * higher priority). Later entries are dropped to fit BRIEF_MEMORY_MAX_CHARS, with a closing line saying how many.
+ * Body of the "Relevant memory" section of a first prompt: corrections, then decisions, each in the order given (earlier
+ * means higher priority). When everything does not fit BRIEF_MEMORY_MAX_CHARS, corrections get at most two thirds of it
+ * and decisions the rest (what the corrections leave unused included); within each list an entry that does not fit is
+ * skipped and the next ones are still tried. A closing line says how many were left out.
  */
 export function renderBriefMemory(corrections: MemoryEntry[], decisions: MemoryEntry[]): string {
   const total = corrections.length + decisions.length;
   if (total === 0) return 'None.';
-  const parts = [
-    { title: 'Corrections', items: corrections.map(renderEntry) },
-    { title: 'Decisions', items: decisions.map(renderEntry) },
-  ].filter((p) => p.items.length > 0);
-  const compose = (counts: number[], omitted: number): string => {
-    const blocks = parts.map((p, i) => ({ p, n: counts[i]! })).filter((x) => x.n > 0)
-      .map((x) => `${x.p.title}:\n${x.p.items.slice(0, x.n).join('\n\n')}`);
+  const lists = [
+    { title: 'Corrections', items: corrections.map(renderEntry), cap: Math.floor(BRIEF_MEMORY_MAX_CHARS * 2 / 3) },
+    { title: 'Decisions', items: decisions.map(renderEntry), cap: Infinity },
+  ];
+  const compose = (chosen: string[][], omitted: number): string => {
+    const blocks = lists.map((l, i) => ({ title: l.title, items: chosen[i]! })).filter((b) => b.items.length > 0)
+      .map((b) => `${b.title}:\n${b.items.join('\n\n')}`);
     if (omitted > 0) blocks.push(`… and ${omitted} more not shown (use memory_search).`);
     return blocks.join('\n\n');
   };
-  const whole = compose(parts.map((p) => p.items.length), 0);
+  const whole = compose(lists.map((l) => l.items), 0);
   if (whole.length <= BRIEF_MEMORY_MAX_CHARS) return whole;
-  const reserve = 80;
-  const counts = parts.map(() => 0);
+  const room = BRIEF_MEMORY_MAX_CHARS - OMITTED_RESERVE;
   let used = 0;
   let shown = 0;
-  outer: for (let pi = 0; pi < parts.length; pi++) {
-    for (const item of parts[pi]!.items) {
-      const cost = item.length + 2 + (counts[pi] === 0 ? parts[pi]!.title.length + 3 : 0);
-      if (used + cost > BRIEF_MEMORY_MAX_CHARS - reserve) break outer;
-      used += cost;
-      counts[pi]!++;
-      shown++;
+  const chosen = lists.map((l) => {
+    const cap = Math.min(l.cap, room - used);
+    const out: string[] = [];
+    let u = 0;
+    for (const item of l.items) {
+      // the first item also pays for "Title:\n" and the blank line before the block; later ones for the blank line between items
+      const cost = item.length + (out.length === 0 ? l.title.length + 4 : 2);
+      if (u + cost > cap) continue;
+      u += cost;
+      out.push(item);
     }
-  }
-  return compose(counts, total - shown);
+    used += u;
+    shown += out.length;
+    return out;
+  });
+  return compose(chosen, total - shown);
 }
