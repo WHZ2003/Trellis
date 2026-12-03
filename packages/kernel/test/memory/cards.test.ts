@@ -114,7 +114,7 @@ test("save creates a user_verified correction with the user's words as source an
   const entry = await svc.save(card.id, draft({ paths: ['src/api.ts', 'src/**', 'src/missing.ts'], keywords: ['api'] }), { taskRunning: true });
   expect(entry).toMatchObject({
     type: 'correction', trust: 'user_verified', scope: 'project', status: 'active', taskId, body: '',
-    title: 'Use use `newApi()` instead of use `oldApi()`', correction: { wrong: 'use `oldApi()`', right: 'use `newApi()`' },
+    title: 'use `newApi()`', correction: { wrong: 'use `oldApi()`', right: 'use `newApi()`' },
     triggers: { paths: ['src/api.ts', 'src/**', 'src/missing.ts'], symbols: ['newApi'], keywords: ['api'] },
     validFrom: head, source: { by: 'user', nodeId: node.id, nodeKey: 'api', cli: 'claude', sessionId: 'sess-1', userWords: '不是 oldApi，用 newApi' },
   });
@@ -255,4 +255,25 @@ test('a token in the user message is redacted in the card row, the prompt and th
   const entry = await svc.save(auto!.id, draft(), { taskRunning: true });
   expect(entry.source.userWords).toBe('不对，别用 [redacted]，要用 newApi()');
   expect(JSON.stringify(getEntry(db, entry.id))).not.toContain(sk);
+});
+
+test('code refs are built only for symbols of the right claim, and the title is the right claim on one line', async () => {
+  fs.writeFileSync(path.join(repo, 'README.md'), 'Call auth.signInWithToken() to sign in.\n');
+  fs.writeFileSync(path.join(repo, 'src', 'auth.js'), 'export function login(email, pw) { return 1; }\nexport function signInWithToken(t) { return 2; }\n');
+  const card = svc.remember({ nodeId: node.id, text: '不是 auth.signInWithToken()，要用 auth.login(email, pw)', anchorSeq: null });
+  await svc.idle();
+  const entry = await svc.save(card.id, draft({
+    wrong: '用 auth.signInWithToken() 登录', right: '用 auth.login(email, pw)\n登录，\n不要用令牌',
+    paths: ['README.md', 'src/auth.js'], symbols: ['auth.signInWithToken', 'auth.login'],
+  }), { taskRunning: true });
+  expect(entry.codeRefs.map((r) => `${r.file}:${r.symbol}`)).toEqual(['src/auth.js:auth.login']);
+  expect(entry.title).toBe('用 auth.login(email, pw) 登录， 不要用令牌');
+  // a symbol named in both claims gets no ref either
+  const c2 = svc.remember({ nodeId: node.id, text: 'x', anchorSeq: null });
+  await svc.idle();
+  const e2 = await svc.save(c2.id, draft({ wrong: 'login() takes a token', right: 'login(email, pw) takes a password', paths: ['src/auth.js'], symbols: ['login'] }), { taskRunning: true });
+  expect(e2.codeRefs).toEqual([]);
+  const c3 = svc.remember({ nodeId: node.id, text: 'y', anchorSeq: null });
+  await svc.idle();
+  expect((await svc.save(c3.id, draft({ wrong: 'w'.repeat(10), right: 'r'.repeat(250), symbols: [] }), { taskRunning: true })).title).toHaveLength(200);
 });

@@ -5,7 +5,7 @@ import type { Db } from '../store/db.js';
 import { inTransaction } from '../store/changes.js';
 import { getNode, listEventsBefore, recordMetric } from '../store/repo.js';
 import { extractJson } from './drafter.js';
-import { correctionKey, looksSecret, redactSecrets, signatureHash, toRepoPath } from './match.js';
+import { correctionKey, looksSecret, redactSecrets, signatureHash, toRepoPath, wholeWord } from './match.js';
 import {
   createCard, getCard, insertEntry, listEntries, setStatus, updateCard,
 } from './store.js';
@@ -150,9 +150,14 @@ function lastAssistantText(db: Db, nodeId: string, max: number): string {
 
 const NOT_CONCRETE = /[*?{[]/;
 
-/** A code ref for each symbol in each concrete, existing file whose defining line is found. */
+/**
+ * A code ref for each symbol of the right claim (it occurs in `right` and not in `wrong`) in each concrete, existing file
+ * whose defining line is found. A symbol of the wrong claim must not be pinned: fixing its source would then disable the card.
+ */
 async function codeRefsFor(root: string, d: CardDraft): Promise<CodeRef[]> {
   const refs: CodeRef[] = [];
+  const symbols = d.symbols.filter((s) => wholeWord(d.right, s) && !wholeWord(d.wrong, s));
+  if (symbols.length === 0) return refs;
   const seen = new Set<string>();
   for (const p of d.paths) {
     if (NOT_CONCRETE.test(p)) continue;
@@ -168,7 +173,7 @@ async function codeRefsFor(root: string, d: CardDraft): Promise<CodeRef[]> {
         text = buf.subarray(0, bytesRead).toString('utf8');
       } finally { await fh.close(); }
     } catch { continue; }
-    for (const symbol of d.symbols) {
+    for (const symbol of symbols) {
       const sigHash = signatureHash(text, symbol);
       if (sigHash !== null) refs.push({ file: rel, symbol, sigHash });
     }
@@ -261,7 +266,7 @@ export function createCardService(deps: { db: Db; repoPath: string; drafter: Dra
           .filter((e) => e.correction !== undefined && correctionKey(e.correction.wrong) === key);
         const entry = insertEntry(db, {
           type: 'correction', scope: draft.scope, taskId: card.taskId,
-          title: oneLine(`Use ${right} instead of ${wrong}`).slice(0, TITLE_MAX), body: '',
+          title: oneLine(right).slice(0, TITLE_MAX), body: '',
           correction: { wrong, right },
           triggers: { paths: draft.paths.map((s) => s.trim()), symbols: draft.symbols.map((s) => s.trim()), keywords: draft.keywords.map((s) => s.trim()) },
           codeRefs, validFrom,

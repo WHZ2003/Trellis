@@ -150,7 +150,8 @@ export function touchFromText(text: string, roots: string[]): Touch {
   return { paths: uniq(paths), text };
 }
 
-function wholeWord(haystack: string, sym: string): boolean {
+/** Whether `sym` occurs in the text as a whole identifier (not inside a longer one). */
+export function wholeWord(haystack: string, sym: string): boolean {
   if (!sym) return false;
   return new RegExp(`(?<!${IDENT_CHAR})${escapeRe(sym)}(?!${IDENT_CHAR})`).test(haystack);
 }
