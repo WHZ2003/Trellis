@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { openDb, type Db } from '../../src/store/db.js';
 import { createNode, createTask, listEvents, getNode, setNodeSession } from '../../src/store/repo.js';
-import { getEntry, insertEntry, listProposals, listReads, type NewEntry } from '../../src/memory/store.js';
+import { getEntry, insertEntry, listProposals, listReads, setStatus, type NewEntry } from '../../src/memory/store.js';
 import { startMemoryRun, type MemoryRun } from '../../src/memory/service.js';
 import type { NodeRecord } from '../../src/core/types.js';
 import type { InterjectResult } from '../../src/adapters/session.js';
@@ -254,6 +254,87 @@ test('coreFile holds coreText and is written under the data dir, not the repo', 
   expect(r.coreText).toContain('Correction index:');
   expect(fs.readFileSync(r.coreFile, 'utf8')).toBe(r.coreText);
   expect(fs.readdirSync(repo)).toEqual(['src']);
+});
+
+test('a D4-held entry is never injected by hook, brief, steer or tool reply, and is never auto-activated', async () => {
+  const a = mkNode('api');
+  const b = mkNode('web');
+  const cx = mkNode('cx', 'codex');
+  insertEntry(db, correction(), 'user');
+  const w = await run.tools.write(a.id, { type: 'decision', title: 'Token API', body: '', topic: 'token', signature: 'issue(): string',
+    keywords: ['oldApi()'], paths: ['src/auth/**'] });
+  expect(w.text).toMatch(/^This conflicts with/);
+  expect(getEntry(db, 'd1')!.status).toBe('needs_recheck');
+  const out = await run.hook(b.id, readHook()) as { hookSpecificOutput: { additionalContext: string } };
+  expect(out.hookSpecificOutput.additionalContext).not.toContain('[d1]');
+  expect(await run.startSection(mkNode('dep'), { text: 'x', relatedKeys: ['api'] })).not.toContain('[d1]');
+  const call = { kind: 'tool_call' as const, id: 'i', name: 'shell', input: { command: ['cat', 'src/auth/login.ts'] } };
+  run.observe(cx.id, call);
+  await run.idle();
+  expect(steered.map((s) => s.text).join('\n')).not.toContain('[d1]');
+  steerResult = 'no_turn';
+  const cx2 = mkNode('cx2', 'codex');
+  run.observe(cx2.id, call);
+  await run.idle();
+  expect(run.takePending(cx2.id) ?? '').not.toContain('[d1]');
+  expect(getEntry(db, 'd1')!.status).toBe('needs_recheck');
+});
+
+test('two concurrent PreToolUse hooks deliver an entry once', async () => {
+  const n = mkNode('web');
+  insertEntry(db, correction(), 'user');
+  const outs = await Promise.all([run.hook(n.id, readHook('src/auth/a.ts')), run.hook(n.id, readHook('src/auth/b.ts'))]);
+  expect(outs.filter((o) => Object.keys(o).length > 0)).toHaveLength(1);
+  expect(listReads(db, { nodeId: n.id })).toHaveLength(1);
+  expect(metrics('memory_hit')).toHaveLength(1);
+  expect(events(n)).toHaveLength(1);
+});
+
+test('a takePending during an observe await does not cause a second delivery, and a quarantined pending entry is not delivered', async () => {
+  const n = mkNode('cx', 'codex');
+  const c1 = insertEntry(db, correction(), 'user');
+  fs.mkdirSync(path.join(repo, 'src', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src', 'web', 'x.ts'), 'export function render() {}\n');
+  const c2 = insertEntry(db, correction({ triggers: { paths: ['src/web/**'], symbols: [], keywords: [] }, codeRefs: [{ file: 'src/web/x.ts', symbol: 'render' }] }), 'user');
+  steerResult = 'no_turn';
+  run.observe(n.id, { kind: 'tool_call', id: 'i', name: 'shell', input: { command: ['cat', 'src/auth/login.ts'] } });
+  await run.idle();
+  run.observe(n.id, { kind: 'tool_call', id: 'j', name: 'shell', input: { command: ['cat', 'src/web/x.ts'] } });
+  for (let i = 0; i < 5; i++) await Promise.resolve(); // the second observe is now waiting on its code-ref check
+  const first = run.takePending(n.id)!;
+  expect(first).toContain(`[${c1.id}]`);
+  await run.idle();
+  const second = run.takePending(n.id)!;
+  expect(second).toContain(`[${c2.id}]`);
+  expect(second).not.toContain(`[${c1.id}]`);
+  expect(listReads(db, { nodeId: n.id }).map((r) => r.entryId)).toEqual([c1.id, c2.id]);
+  // quarantined before it is taken
+  const m = mkNode('cx2', 'codex');
+  run.observe(m.id, { kind: 'tool_call', id: 'k', name: 'shell', input: { command: ['cat', 'src/auth/login.ts'] } });
+  await run.idle();
+  setStatus(db, [c1.id], 'quarantined');
+  expect(run.takePending(m.id)).toBeNull();
+});
+
+test('supersedes is refused for a quarantined, archived or superseded target (R2)', async () => {
+  const a = mkNode('api');
+  for (const st of ['quarantined', 'archived', 'superseded'] as const) {
+    await run.tools.write(a.id, fact);
+    const id = `f${['quarantined', 'archived', 'superseded'].indexOf(st) + 1}`;
+    setStatus(db, [id], st);
+    const r = await run.tools.write(a.id, { ...fact, supersedes: id });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain(st);
+  }
+});
+
+test('a write that conflicts and carries invalidates also reports the invalidation', async () => {
+  const a = mkNode('api');
+  insertEntry(db, correction(), 'user');
+  await run.tools.write(a.id, fact);
+  const r = await run.tools.write(a.id, { type: 'fact', title: 'API', body: 'Call oldApi().', invalidates: { id: 'f1', reason: 'old' } });
+  expect(r.text).toMatch(/not shared with other nodes\. The invalidation was sent to the user to decide\.$/);
+  expect(listProposals(db, { kind: 'invalidate' })).toHaveLength(1);
 });
 
 test('tool replies carry pending memory except permission, and memory tools say so without a memory run', async () => {

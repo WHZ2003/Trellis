@@ -171,7 +171,7 @@ describe('toolServer', () => {
     expect(ep.hookUrl).toBe(`http://127.0.0.1:${new URL(ep.url).port}/hook/${token}`);
   });
 
-  test('the hook route answers POST with the handler JSON and 404 for an unknown token or after unregister', async () => {
+  test("the hook route answers POST with the handler's JSON and 404 for an unknown token or after unregister", async () => {
     const { handlers, calls } = recordingHandlers();
     const host = await start(handlers);
     const ep = host.register('n1', 'worker');

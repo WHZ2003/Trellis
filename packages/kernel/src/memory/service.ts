@@ -13,7 +13,7 @@ import {
 import {
   INJECT_MAX_CHARS, INJECT_MAX_ENTRIES, renderBriefMemory, renderCore, renderEntry, renderInjection, trustLabel,
 } from './render.js';
-import { selectCore, selectForBrief, selectForTouch, seenKey, type MemoryScope, type Selected } from './select.js';
+import { conflictText, selectCore, selectForBrief, selectForTouch, seenKey, stillInjectable, type MemoryScope } from './select.js';
 import {
   createProposal, getEntry, insertEntry, insertVersion, listEntries, recordRead, MemoryTrustError, type NewEntry,
 } from './store.js';
@@ -134,7 +134,8 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
   const { db, taskId, repoPath } = deps;
   const scope: MemoryScope = { db, taskId, repoPath };
   const seen = new Map<string, Set<string>>();
-  const pending = new Map<string, MemoryEntry[]>();
+  /** Entries waiting to ride on a tool reply, by id (re-read and re-checked when taken). */
+  const pending = new Map<string, string[]>();
   const chains = new Map<string, Promise<void>>();
   let queued = 0;
 
@@ -175,28 +176,38 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     if (!node || node.vendor !== 'codex') return;
     const touch = touchFromEvent(e, roots(node));
     if (!touch) return;
-    const waiting = pending.get(nodeId) ?? [];
-    const skip = new Set([...seenOf(nodeId), ...waiting.map(seenKey)]);
-    const picked = await selectForTouch(scope, node.cwd, touch, skip);
-    if (picked.length === 0) return;
-    const shown = fitting(picked.map((p) => p.entry), STEER_INTRO);
+    const waitingKeys = new Set<string>();
+    for (const id of pending.get(nodeId) ?? []) { const w = getEntry(db, id); if (w) waitingKeys.add(seenKey(w)); }
+    const picked = await selectForTouch(scope, node.cwd, touch, new Set([...seenOf(nodeId), ...waitingKeys]));
+    // Everything below is synchronous: re-check against the live state, which may have changed during the await.
+    const live = seenOf(nodeId);
+    const waiting = new Set(pending.get(nodeId) ?? []);
+    const fresh = picked.filter((p) => !live.has(seenKey(p.entry)) && !waiting.has(p.entry.id));
+    if (fresh.length === 0) return;
+    const shown = fitting(fresh.map((p) => p.entry), STEER_INTRO);
     const text = renderInjection(shown, STEER_INTRO);
-    const sent = deps.steer?.(nodeId, text);
-    if (sent === 'sent') {
-      delivered(node, 'steer', picked.filter((p) => shown.includes(p.entry)));
+    if (deps.steer?.(nodeId, text) === 'sent') {
+      delivered(node, 'steer', fresh.filter((p) => shown.includes(p.entry)));
     } else {
-      pending.set(nodeId, [...waiting, ...picked.map((p) => p.entry)]);
+      pending.set(nodeId, [...(pending.get(nodeId) ?? []), ...fresh.map((p) => p.entry.id)]);
     }
   }
 
   function takePending(nodeId: string): string | null {
     try {
-      const entries = pending.get(nodeId);
-      if (!entries || entries.length === 0) return null;
+      const ids = pending.get(nodeId);
+      if (!ids || ids.length === 0) return null;
       pending.delete(nodeId);
       const node = getNode(db, nodeId);
       if (!node) return null;
+      const live = seenOf(nodeId);
+      const entries: MemoryEntry[] = [];
+      for (const id of [...new Set(ids)]) {
+        const e = stillInjectable(scope, node.cwd, id);
+        if (e && !live.has(seenKey(e))) entries.push(e);
+      }
       const shown = fitting(entries, STEER_INTRO);
+      if (shown.length === 0) return null;
       delivered(node, 'tool_reply', shown.map((entry) => ({ entry, match: null })));
       return renderInjection(shown, STEER_INTRO);
     } catch {
@@ -215,10 +226,13 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
         const touch = touchFromTool(b.tool_name, b.tool_input, roots(node));
         if (!touch) return {};
         const picked = await selectForTouch(scope, node.cwd, touch, seenOf(nodeId));
-        const shown = fitting(picked.map((p) => p.entry), HOOK_INTRO);
+        // Synchronous from here: another hook for this node may have delivered some of these during the await.
+        const live = seenOf(nodeId);
+        const fresh = picked.filter((p) => !live.has(seenKey(p.entry)));
+        const shown = fitting(fresh.map((p) => p.entry), HOOK_INTRO);
         if (shown.length === 0) return {};
         const text = renderInjection(shown, HOOK_INTRO);
-        delivered(node, 'hook', picked.filter((p) => shown.includes(p.entry)));
+        delivered(node, 'hook', fresh.filter((p) => shown.includes(p.entry)));
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: text } };
       }
       if (b.hook_event_name === 'SessionStart' && b.source === 'compact') {
@@ -226,8 +240,8 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
         seen.set(nodeId, new Set());
         const entries: MemoryEntry[] = [];
         for (const k of had) {
-          const e = getEntry(db, k.slice(0, k.lastIndexOf('@')));
-          if (e && visible(e, taskId) && e.status === 'active') entries.push(e);
+          const e = stillInjectable(scope, node.cwd, k.slice(0, k.lastIndexOf('@')));
+          if (e) entries.push(e);
         }
         entries.sort((a, c) => Number(a.trust !== 'user_verified') - Number(c.trust !== 'user_verified'));
         const shown = fitting(entries, HOOK_INTRO);
@@ -360,6 +374,7 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
       if (target.scope !== 'graph' || target.taskId !== taskId || target.source.nodeKey !== writer) {
         return fail(`you can only write a new version of your own entries; ${hint}`);
       }
+      if (target.status !== 'active' && target.status !== 'needs_recheck') return fail(`entry ${target.id} is ${target.status} and cannot get a new version`);
       if (target.trust === 'user_verified') return fail(`entry ${target.id} is verified by the user and cannot be changed by a node; ${hint}`);
       if (target.type !== a.type) return fail(`entry ${target.id} is a ${target.type}; a new version must have the same type`);
       if (target.type === 'decision' && target.decision?.owner !== writer) {
@@ -379,7 +394,7 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
 
     // D4: text that mentions what a user-verified correction calls wrong (without the right one) is held for the user.
     let conflict: MemoryEntry | undefined;
-    const fields = [title, body, topic, signature, rationale, ...keywords.value, ...symbols.value].join('\n');
+    const fields = conflictText({ title, body, topic, signature, rationale, keywords: triggers.keywords, symbols: triggers.symbols });
     for (const c of listAllVisible(db, taskId, { types: ['correction'], statuses: ['active'], trusts: ['user_verified'] })) {
       if (c.correction && correctionMatcher(c.correction)(fields)) { conflict = c; break; }
     }
@@ -404,7 +419,8 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
       createProposal(db, { kind: 'invalidate', taskId, entryIds: [invTarget.id], detail: { reason: inv.reason, byNodeKey: writer } });
     }
     if (conflict) {
-      return { ok: true, text: `This conflicts with user-verified correction ${conflict.id}: ${oneLine(conflict.title)}. It was stored for the user to review and is not shared with other nodes.` };
+      const held = `This conflicts with user-verified correction ${conflict.id}: ${oneLine(conflict.title)}. It was stored for the user to review and is not shared with other nodes.`;
+      return { ok: true, text: inv ? `${held} The invalidation was sent to the user to decide.` : held };
     }
     const saved = target ? `Saved ${entry.id} as version ${entry.version}.` : `Saved ${entry.id}.`;
     const parts = [`${saved} It is marked as not verified by the user and shared with the other nodes of this task.`];

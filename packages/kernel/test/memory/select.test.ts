@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { openDb, type Db } from '../../src/store/db.js';
-import { getEntry, insertEntry, setPinned, setStatus, type NewEntry } from '../../src/memory/store.js';
+import { createProposal, getEntry, insertEntry, setPinned, setStatus, type NewEntry } from '../../src/memory/store.js';
 import { selectCore, selectForBrief, selectForTouch, seenKey, type MemoryScope } from '../../src/memory/select.js';
 import { signatureHash } from '../../src/memory/match.js';
 
@@ -69,7 +69,7 @@ test('selectForTouch never returns an agent entry that conflicts with a user-ver
   expect(r).toContain(fine.id);
 });
 
-test('selectForTouch re-verifies code refs: a needs_recheck entry whose ref now holds becomes active and is returned; a broken one becomes needs_recheck and is skipped', async () => {
+test('R1: code refs are verified per node and selection never writes status; needs_recheck without refs is never selected', async () => {
   fs.mkdirSync(path.join(s.repoPath, 'src'), { recursive: true });
   const text = 'export function login(a: string) {}\n';
   fs.writeFileSync(path.join(s.repoPath, 'src', 'a.ts'), text);
@@ -78,11 +78,30 @@ test('selectForTouch re-verifies code refs: a needs_recheck entry whose ref now 
   const plain = insertEntry(db, mk({ status: 'needs_recheck' }), 'user');
   const r = ids(await selectForTouch(s, s.repoPath, touch, new Set()));
   expect(r).toContain(good.id);
-  expect(r).toContain(plain.id);
+  expect(r).not.toContain(plain.id);
   expect(r).not.toContain(broken.id);
-  expect(getEntry(db, good.id)!.status).toBe('active');
-  expect(getEntry(db, broken.id)!.status).toBe('needs_recheck');
+  expect(getEntry(db, good.id)!.status).toBe('needs_recheck');
+  expect(getEntry(db, broken.id)!.status).toBe('active');
   expect(getEntry(db, plain.id)!.status).toBe('needs_recheck');
+  // another node's worktree where the ref does not hold gets nothing, and the first node is unaffected
+  const other = path.join(tmp, 'other');
+  fs.mkdirSync(other, { recursive: true });
+  expect(ids(await selectForTouch(s, other, touch, new Set()))).not.toContain(good.id);
+  expect(ids(await selectForTouch(s, s.repoPath, touch, new Set()))).toContain(good.id);
+});
+
+test('an entry held by an open conflict proposal is never selected, whatever its status or text fields', async () => {
+  insertEntry(db, mk(), 'user');
+  const held = insertEntry(db, mk({ type: 'decision', correction: undefined, title: 'ok', status: 'needs_recheck',
+    decision: { topic: 'a', signature: 'sig', rationale: 'r', owner: 'n1' },
+    triggers: { paths: ['src/auth/**'], symbols: [], keywords: ['oldApi()'] }, codeRefs: [] }), 'agent');
+  createProposal(db, { kind: 'conflict', taskId: 't1', entryIds: ['c1', held.id], detail: { correctionId: 'c1', agentEntryId: held.id } });
+  expect(ids(await selectForTouch(s, s.repoPath, touch, new Set()))).not.toContain(held.id);
+  expect(ids(await selectForBrief(s, s.repoPath, touch, ['n1']))).not.toContain(held.id);
+  const kw = insertEntry(db, mk({ type: 'decision', correction: undefined, title: 'ok',
+    decision: { topic: 'a', signature: 'sig', rationale: 'r', owner: 'n1' },
+    triggers: { paths: ['src/auth/**'], symbols: [], keywords: ['oldApi()'] } }), 'agent');
+  expect(ids(await selectForTouch(s, s.repoPath, touch, new Set()))).not.toContain(kw.id);
 });
 
 test("quarantined, archived and superseded entries and other tasks' graph entries are never selected", async () => {

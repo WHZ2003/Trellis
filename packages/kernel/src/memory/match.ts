@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentEvent } from '../core/types.js';
@@ -247,6 +248,12 @@ export function signatureHash(fileText: string, symbol: string): string | null {
   return null;
 }
 
+function refHolds(text: string, ref: CodeRef): boolean {
+  if (!wholeWord(text, lastSegment(ref.symbol))) return false;
+  if (ref.sigHash) return signatureHash(text, ref.symbol) === ref.sigHash;
+  return true;
+}
+
 /** Whether the referenced file exists, still contains the symbol, and (if recorded) still has the same signature line. */
 export async function checkCodeRef(root: string, ref: CodeRef): Promise<boolean> {
   let text: string;
@@ -262,9 +269,25 @@ export async function checkCodeRef(root: string, ref: CodeRef): Promise<boolean>
   } catch {
     return false;
   }
-  if (!wholeWord(text, lastSegment(ref.symbol))) return false;
-  if (ref.sigHash) return signatureHash(text, ref.symbol) === ref.sigHash;
-  return true;
+  return refHolds(text, ref);
+}
+
+/** checkCodeRef for callers that cannot await (same result). */
+export function checkCodeRefSync(root: string, ref: CodeRef): boolean {
+  let text: string;
+  try {
+    const fd = fsSync.openSync(path.resolve(root, ref.file), 'r');
+    try {
+      const buf = Buffer.alloc(MAX_REF_BYTES);
+      const n = fsSync.readSync(fd, buf, 0, MAX_REF_BYTES, 0);
+      text = buf.subarray(0, n).toString('utf8');
+    } finally {
+      fsSync.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+  return refHolds(text, ref);
 }
 
 const SECRET_PATTERNS = [

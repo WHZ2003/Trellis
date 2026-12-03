@@ -1,6 +1,6 @@
 import type { Db } from '../store/db.js';
-import { checkCodeRef, correctionKey, correctionMatcher, matchTriggers, type Touch } from './match.js';
-import { getEntry, listEntries, setStatus, type EntryFilter } from './store.js';
+import { checkCodeRef, checkCodeRefSync, correctionKey, correctionMatcher, matchTriggers, type Touch } from './match.js';
+import { getEntry, listEntries, listProposals, type EntryFilter } from './store.js';
 import { INJECT_MAX_ENTRIES } from './render.js';
 import type { MatchKind, MemoryEntry } from './types.js';
 
@@ -22,8 +22,30 @@ function listAll(s: MemoryScope, f: EntryFilter): MemoryEntry[] {
   }
 }
 
+/** Ids of entries held for the user by an open conflict proposal (D4); they are never shared. */
+function heldIds(s: MemoryScope): Set<string> {
+  const out = new Set<string>();
+  for (const p of listProposals(s.db, { status: 'open', kind: 'conflict' })) {
+    const d = p.detail as { agentEntryId?: unknown } | null;
+    if (d && typeof d.agentEntryId === 'string') out.add(d.agentEntryId);
+  }
+  return out;
+}
+
+/** An entry in needs_recheck can be injected only when it has code refs that can be checked per node. */
+const eligible = (e: MemoryEntry, held: Set<string>): boolean =>
+  !held.has(e.id) && (e.status === 'active' || (e.status === 'needs_recheck' && e.codeRefs.length > 0));
+
 function candidates(s: MemoryScope): MemoryEntry[] {
-  return listAll(s, { visibleTo: s.taskId, types: ['correction', 'decision'], statuses: ['active', 'needs_recheck'] });
+  const held = heldIds(s);
+  return listAll(s, { visibleTo: s.taskId, types: ['correction', 'decision'], statuses: ['active', 'needs_recheck'] })
+    .filter((e) => eligible(e, held));
+}
+
+/** The text of an entry (or a pending write) that is checked against user-verified corrections; one definition for writes and selection. */
+export function conflictText(f: { title: string; body: string; topic?: string; signature?: string; rationale?: string; keywords?: string[]; symbols?: string[]; wrong?: string; right?: string }): string {
+  return [f.title, f.body, f.wrong, f.right, f.topic, f.signature, f.rationale, ...(f.keywords ?? []), ...(f.symbols ?? [])]
+    .filter((x): x is string => !!x).join('\n');
 }
 
 const MATCH_RANK: Record<MatchKind, number> = { related: 0, path: 0, symbol: 1, keyword: 2 };
@@ -41,8 +63,10 @@ function compare(a: Selected, b: Selected): number {
 }
 
 function entryText(e: MemoryEntry): string {
-  return [e.title, e.body, e.correction?.wrong, e.correction?.right, e.decision?.topic, e.decision?.signature, e.decision?.rationale]
-    .filter((x): x is string => !!x).join('\n');
+  return conflictText({
+    title: e.title, body: e.body, wrong: e.correction?.wrong, right: e.correction?.right, topic: e.decision?.topic,
+    signature: e.decision?.signature, rationale: e.decision?.rationale, keywords: e.triggers.keywords, symbols: e.triggers.symbols,
+  });
 }
 
 /** Drops non-user entries whose text conflicts with a visible active user-verified correction. */
@@ -64,21 +88,26 @@ function arbitrate(all: MemoryEntry[], picked: Selected[]): Selected[] {
 }
 
 /**
- * Checks code refs against cwd and updates status; true when the entry may be used. After the file checks the entry is
- * re-read, and nothing is written (or returned) unless its status is still the one the decision was based on.
+ * Whether the entry's code refs hold in this node's worktree (R1: per node; selection never changes an entry's status).
+ * The entry is re-read, and nothing passes unless it is still the version, and still in a status, the decision was based on.
  */
 async function verify(s: MemoryScope, cwd: string, e: MemoryEntry): Promise<boolean> {
-  if (e.codeRefs.length === 0) return true;
-  const ok = (await Promise.all(e.codeRefs.map((r) => checkCodeRef(cwd, r)))).every(Boolean);
+  const ok = e.codeRefs.length === 0 || (await Promise.all(e.codeRefs.map((r) => checkCodeRef(cwd, r)))).every(Boolean);
+  if (!ok) return false;
   const cur = getEntry(s.db, e.id);
-  if (!cur || cur.version !== e.version) return false;
-  if (cur.status !== e.status) return ok && cur.status === 'active';
-  if (ok) {
-    if (cur.status === 'needs_recheck') setStatus(s.db, [e.id], 'active');
-    return true;
-  }
-  if (cur.status === 'active') setStatus(s.db, [e.id], 'needs_recheck');
-  return false;
+  return !!cur && cur.version === e.version && eligible(cur, heldIds(s));
+}
+
+/**
+ * The latest version of an entry when it may still be injected into a node working in cwd (visible, active or
+ * rechecking with refs that hold there, not held for the user, no conflict with a user-verified correction); else null.
+ */
+export function stillInjectable(s: MemoryScope, cwd: string, id: string): MemoryEntry | null {
+  const cur = getEntry(s.db, id);
+  if (!cur || (cur.scope !== 'project' && cur.taskId !== s.taskId)) return null;
+  if (!eligible(cur, heldIds(s))) return null;
+  if (!cur.codeRefs.every((r) => checkCodeRefSync(cwd, r))) return null;
+  return arbitrate(candidates(s), [{ entry: cur, match: 'path' }]).length > 0 ? cur : null;
 }
 
 async function finish(s: MemoryScope, cwd: string, picked: Selected[], limit: number): Promise<Selected[]> {
