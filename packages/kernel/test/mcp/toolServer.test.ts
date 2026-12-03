@@ -9,7 +9,7 @@ import type { McpEndpoint } from '../../src/core/types.js';
 
 const base = { key: 'a', title: 'A', goal: 'g', deliverables: 'd', doneCommands: ['true'] };
 
-function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }) {
+function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }, hookThrows = false) {
   const calls: unknown[][] = [];
   const rec = (name: string) => async (nodeId: string, a: unknown): Promise<ToolReply> => { calls.push([name, nodeId, a]); return reply; };
   const signals: (AbortSignal | undefined)[] = [];
@@ -17,6 +17,8 @@ function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }) {
     planSubmit: rec('planSubmit'), nodeAdd: rec('nodeAdd'), nodeMessage: rec('nodeMessage'), nodeRerun: rec('nodeRerun'),
     taskFinish: rec('taskFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
     permission: async (nodeId, a, signal) => { calls.push(['permission', nodeId, a]); signals.push(signal); return reply; },
+    memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'),
+    hook: async (nodeId, body) => { calls.push(['hook', nodeId, body]); if (hookThrows) throw new Error('boom'); return { echoed: body as never }; },
   };
   return { handlers, calls, signals };
 }
@@ -41,8 +43,8 @@ describe('toolServer', () => {
     const host = await start(recordingHandlers().handlers);
     const p = await connect(host.register('n1', 'planner')); const w = await connect(host.register('n2', 'worker'));
     expect((await p.listTools()).tools.map((t) => t.name).sort()).toEqual(
-      ['ask_human', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'report_progress', 'task_finish']);
-    expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'permission', 'report_progress']);
+      ['ask_human', 'memory_get', 'memory_search', 'memory_write', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'report_progress', 'task_finish']);
+    expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'memory_get', 'memory_search', 'memory_write', 'permission', 'report_progress']);
   });
 
   test('endpoint has the trellis name and a loopback url with a token', async () => {
@@ -160,6 +162,50 @@ describe('toolServer', () => {
     expect((await post(ep.url)).status).not.toBe(404);
     host.unregister('n1');
     expect((await post(ep.url)).status).toBe(404);
+  });
+
+  test('register returns hookUrl with the same token', async () => {
+    const host = await start(recordingHandlers().handlers);
+    const ep = host.register('n1', 'worker');
+    const token = ep.url.split('/').pop();
+    expect(ep.hookUrl).toBe(`http://127.0.0.1:${new URL(ep.url).port}/hook/${token}`);
+  });
+
+  test('the hook route answers POST with the handler JSON and 404 for an unknown token or after unregister', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const ep = host.register('n1', 'worker');
+    const post = (url: string, body: string) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    const r = await post(ep.hookUrl!, JSON.stringify({ hook_event_name: 'PreToolUse' }));
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toBe('application/json');
+    expect(await r.json()).toEqual({ echoed: { hook_event_name: 'PreToolUse' } });
+    expect(calls).toContainEqual(['hook', 'n1', { hook_event_name: 'PreToolUse' }]);
+    expect((await post(ep.hookUrl!, '{nope')).status).toBe(400);
+    expect((await fetch(ep.hookUrl!, { method: 'GET' })).status).toBe(405);
+    expect((await post(ep.hookUrl!.replace(/\/hook\/.*/, '/hook/not-a-token'), '{}')).status).toBe(404);
+    host.unregister('n1');
+    expect((await post(ep.hookUrl!, '{}')).status).toBe(404);
+  });
+
+  test('a throwing hook handler answers 200 {}', async () => {
+    const host = await start(recordingHandlers(undefined, true).handlers);
+    const ep = host.register('n1', 'worker');
+    const r = await fetch(ep.hookUrl!, { method: 'POST', body: '{}' });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({});
+  });
+
+  test('memory tools reach the handlers', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const c = await connect(host.register('n1', 'worker'));
+    await c.callTool({ name: 'memory_search', arguments: { query: 'q', type: 'fact' } });
+    await c.callTool({ name: 'memory_get', arguments: { id: 'f1' } });
+    await c.callTool({ name: 'memory_write', arguments: { type: 'note', title: 't', body: 'b', invalidates: { id: 'f1', reason: 'r' } } });
+    expect(calls).toContainEqual(['memorySearch', 'n1', { query: 'q', type: 'fact' }]);
+    expect(calls).toContainEqual(['memoryGet', 'n1', { id: 'f1' }]);
+    expect(calls).toContainEqual(['memoryWrite', 'n1', { type: 'note', title: 't', body: 'b', invalidates: { id: 'f1', reason: 'r' } }]);
   });
 
   test('server listens on 127.0.0.1 only and close() frees the port', async () => {

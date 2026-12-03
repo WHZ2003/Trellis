@@ -16,6 +16,7 @@ async function reportProgressCase(adapter: AgentAdapter): Promise<void> {
   const calls: Array<{ nodeId: string; entry: LedgerEntry }> = [];
   const handlers: ToolHandlers = {
     planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok, permission: ok,
+    memorySearch: ok, memoryGet: ok, memoryWrite: ok, hook: async () => ({}),
     reportProgress: async (nodeId, entry) => { calls.push({ nodeId, entry }); return { ok: true, text: 'recorded' }; },
   };
   const host = await startToolServer(handlers);

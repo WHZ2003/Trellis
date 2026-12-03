@@ -6,6 +6,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import type { LedgerEntry, McpEndpoint, Vendor } from '../core/types.js';
 import type { PlanSpec } from '../graph/plan.js';
+import type { MemoryWriteArgs } from '../memory/service.js';
+import type { EntryType } from '../memory/types.js';
 
 export type Toolset = 'planner' | 'worker';
 /** ok:false is returned to the model as an MCP error result carrying the text. */
@@ -24,6 +26,11 @@ export interface ToolHandlers {
    * HTTP client goes away before the reply is sent.
    */
   permission(nodeId: string, a: { tool_name: string; input: unknown; tool_use_id?: string }, signal?: AbortSignal): Promise<ToolReply>;
+  memorySearch(nodeId: string, a: { query: string; type?: EntryType; limit?: number }): Promise<ToolReply>;
+  memoryGet(nodeId: string, a: { id: string }): Promise<ToolReply>;
+  memoryWrite(nodeId: string, a: MemoryWriteArgs): Promise<ToolReply>;
+  /** Claude hook (`/hook/<token>`): the body is untrusted JSON; the reply is the hook's JSON output ({} for nothing to say). */
+  hook(nodeId: string, body: unknown): Promise<Record<string, unknown>>;
 }
 export interface ToolHost {
   register(nodeId: string, toolset: Toolset): McpEndpoint;
@@ -103,6 +110,28 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
     description: 'Used by the CLI to ask the kernel whether a tool call may run. Not for you to call.',
     inputSchema: { tool_name: z.string(), input: z.record(z.string(), z.unknown()), tool_use_id: z.string().optional() },
   }, (a, extra) => run(() => h.permission(nodeId, a, AbortSignal.any([callGone, extra.signal]))));
+  server.registerTool('memory_search', {
+    description: 'Search the shared memory (entries recorded by the user and by other nodes) by words. Not finding an entry does not mean the fact is unknown; it may just not be recorded. Use memory_get to read an entry in full.',
+    inputSchema: { query: z.string(), type: z.enum(['correction', 'decision', 'fact', 'note']).optional(), limit: z.number().int().optional().describe('At most 50; default 10.') },
+  }, (a) => run(() => h.memorySearch(nodeId, a)));
+  server.registerTool('memory_get', {
+    description: 'Read one shared-memory entry in full by its id (for example c1, d2, f3).',
+    inputSchema: { id: z.string() },
+  }, (a) => run(() => h.memoryGet(nodeId, a)));
+  server.registerTool('memory_write', {
+    description: 'Record a fact, note or interface decision that other nodes of this task need. Entries you write are marked as not verified by the user and are shared only within this task. Never write that the user said or confirmed something: only the user can confirm. A decision needs a topic and a signature; to replace one of your own entries pass its id in supersedes, to propose that an entry of another node be dropped use invalidates (the user decides). Never include secrets such as API keys.',
+    inputSchema: {
+      type: z.enum(['fact', 'note', 'decision']), title: z.string(), body: z.string(),
+      paths: z.array(z.string()).optional().describe('Repo-relative globs where this applies.'),
+      symbols: z.array(z.string()).optional(), keywords: z.array(z.string()).optional(),
+      codeRefs: z.array(z.object({ file: z.string(), symbol: z.string() })).optional().describe('Code this entry is about; the entry is rechecked when it changes.'),
+      topic: z.string().optional().describe('Decisions only: what the decision is about.'),
+      signature: z.string().optional().describe('Decisions only: the interface, for example a function signature.'),
+      rationale: z.string().optional(),
+      supersedes: z.string().optional().describe('Id of one of your own entries to write a new version of.'),
+      invalidates: z.object({ id: z.string(), reason: z.string() }).optional().describe("Propose that another entry be invalidated; the user decides."),
+    },
+  }, (a) => run(() => h.memoryWrite(nodeId, a as MemoryWriteArgs)));
   server.registerTool('report_progress', {
     description: 'Report where you stand: whether the goal is met, whether you are making progress, and your next step. Call it after each meaningful chunk of work.',
     inputSchema: reportShape,
@@ -140,18 +169,30 @@ export const startToolServer: StartTools = async (handlers) => {
   const httpServer = http.createServer((req, res) => {
     void (async () => {
       if (!hostOk(req.headers.host)) { res.writeHead(403).end(); return; }
-      const m = /^\/mcp\/([A-Za-z0-9_-]+)\/?$/.exec((req.url ?? '').split('?')[0] ?? '');
-      const route = m?.[1] === undefined ? undefined : routes.get(m[1]);
+      const pathname = (req.url ?? '').split('?')[0] ?? '';
+      const m = /^\/(mcp|hook)\/([A-Za-z0-9_-]+)\/?$/.exec(pathname);
+      const route = m?.[2] === undefined ? undefined : routes.get(m[2]);
       if (!route) { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
+      const isHook = m?.[1] === 'hook';
       let body: unknown;
       try { body = JSON.parse(await readBody(req)); } catch (e) {
         if (e instanceof BodyTooLarge) {
           res.writeHead(413, { connection: 'close' }).end(() => req.destroy()); // the rest of the body is never read
           return;
         }
+        if (isHook) { res.writeHead(400, { 'content-type': 'application/json' }).end('{}'); return; }
         res.writeHead(400, { 'content-type': 'application/json' })
           .end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
+        return;
+      }
+      if (isHook) {
+        let out: Record<string, unknown> = {};
+        try {
+          const r = await handlers.hook(route.nodeId, body);
+          if (typeof r === 'object' && r !== null && !Array.isArray(r)) out = r;
+        } catch { /* a hook must never fail the CLI: answer with nothing to say */ }
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
         return;
       }
       // Aborts when the client hangs up before the reply is out: a call that waits for a person is then abandoned.
@@ -175,7 +216,7 @@ export const startToolServer: StartTools = async (handlers) => {
     register(nodeId, toolset) {
       const token = randomBytes(24).toString('base64url');
       routes.set(token, { nodeId, toolset });
-      return { name: 'trellis', url: `http://127.0.0.1:${port}/mcp/${token}` };
+      return { name: 'trellis', url: `http://127.0.0.1:${port}/mcp/${token}`, hookUrl: `http://127.0.0.1:${port}/hook/${token}` };
     },
     unregister(nodeId) {
       for (const [token, r] of routes) if (r.nodeId === nodeId) routes.delete(token);

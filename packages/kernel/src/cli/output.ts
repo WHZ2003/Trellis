@@ -16,6 +16,7 @@ export function summarize(e: AgentEvent): string {
     case 'turn_completed': return `turn completed (${e.ok ? 'ok' : 'failed'})`;
     case 'raw_unparsed': return 'unparsed output line';
     case 'prompt': return 'prompt sent';
+    case 'memory_injected': return `memory injected (${e.via}): ${e.entries.map((x) => x.id).join(', ')}`;
   }
 }
 

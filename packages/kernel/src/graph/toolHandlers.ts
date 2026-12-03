@@ -1,6 +1,7 @@
 import { canTransition } from '../core/stateMachine.js';
 import type { LedgerEntry, NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import type { ToolHandlers, ToolReply } from '../mcp/toolServer.js';
+import type { MemoryRun } from '../memory/service.js';
 import type { Db } from '../store/db.js';
 import { inTransaction } from '../store/changes.js';
 import {
@@ -48,6 +49,8 @@ export interface HandlerContext {
    */
   flow: HumanFlow | null;
   notice: (text: string) => void;
+  /** The run's shared memory; without it the memory tools say so and hooks answer nothing. */
+  memory?: MemoryRun;
 }
 
 const FINISHED: ToolReply = { ok: false, text: 'task_finish was already accepted; end your turn' };
@@ -84,7 +87,7 @@ function currentChildren(nodes: NodeRecord[], parentId: string): NodeRecord[] {
 const findChild = (ctx: HandlerContext, parentId: string, key: string): NodeRecord | undefined =>
   currentChildren(listNodes(ctx.db, ctx.taskId), parentId).find((n) => n.key === key);
 
-export function createToolHandlers(ctx: HandlerContext): ToolHandlers {
+function baseHandlers(ctx: HandlerContext): ToolHandlers {
   let reviewing = false;
   return {
     async planSubmit(nodeId, plan) {
@@ -104,6 +107,38 @@ export function createToolHandlers(ctx: HandlerContext): ToolHandlers {
     askHuman: async (nodeId, a) => askHuman(ctx, nodeId, a.question),
     reportProgress: async (nodeId, entry) => reportProgress(ctx, nodeId, entry),
     permission: async (nodeId, a, signal) => permission(ctx, nodeId, a, signal),
+    memorySearch: async (nodeId, a) => ctx.memory ? ctx.memory.tools.search(nodeId, a) : NO_MEMORY,
+    memoryGet: async (nodeId, a) => ctx.memory ? ctx.memory.tools.get(nodeId, a) : NO_MEMORY,
+    memoryWrite: async (nodeId, a) => ctx.memory ? ctx.memory.tools.write(nodeId, a) : NO_MEMORY,
+    hook: async (nodeId, body) => ctx.memory ? ctx.memory.hook(nodeId, body) : {},
+  };
+}
+
+const NO_MEMORY: ToolReply = { ok: false, text: 'Shared memory is not available in this run.' };
+
+/**
+ * The tool handlers of a run. Every successful reply of a tool other than `permission` carries the memory the kernel
+ * could not steer into the node's turn (`takePending`), after a blank line.
+ */
+export function createToolHandlers(ctx: HandlerContext): ToolHandlers {
+  const h = baseHandlers(ctx);
+  const memory = ctx.memory;
+  if (!memory) return h;
+  const wrap = <A extends unknown[]>(f: (nodeId: string, ...a: A) => Promise<ToolReply>) =>
+    async (nodeId: string, ...a: A): Promise<ToolReply> => {
+      const r = await f(nodeId, ...a);
+      if (!r.ok) return r;
+      const pending = memory.takePending(nodeId);
+      return pending === null ? r : { ok: true, text: `${r.text}
+
+${pending}` };
+    };
+  return {
+    planSubmit: wrap(h.planSubmit), nodeAdd: wrap(h.nodeAdd), nodeMessage: wrap(h.nodeMessage), nodeRerun: wrap(h.nodeRerun),
+    taskFinish: wrap(h.taskFinish), askHuman: wrap(h.askHuman), reportProgress: wrap(h.reportProgress),
+    permission: h.permission,
+    memorySearch: wrap(h.memorySearch), memoryGet: wrap(h.memoryGet), memoryWrite: wrap(h.memoryWrite),
+    hook: h.hook,
   };
 }
 

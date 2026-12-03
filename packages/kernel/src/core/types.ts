@@ -1,9 +1,9 @@
 export type Vendor = 'claude' | 'codex';
 export type Autonomy = 'read' | 'edits' | 'full';
 export type RunMode = 'single-claude' | 'single-codex' | 'graph';
-export interface McpEndpoint { name: string; url: string }
+export interface McpEndpoint { name: string; url: string; /** The Claude hook address for the same token. */ hookUrl?: string }
 export const METRIC_KINDS = ['auto_approval','ask_human','kernel_nudge','gate_fail','merge_conflict','stall','replan',
-  'rerun','reopen','node_added','user_intervention','human_nudge'] as const;
+  'rerun','reopen','node_added','user_intervention','human_nudge','memory_hit','memory_recurrence','memory_write','memory_draft'] as const;
 export type MetricKind = typeof METRIC_KINDS[number];
 
 export const NODE_STATUSES = ['pending','approved','queued','running','paused','waiting_input',
@@ -24,7 +24,10 @@ export type AgentEvent =
   | { kind: 'turn_completed'; ok: boolean; resultText?: string; error?: string }
   | { kind: 'raw_unparsed'; line: string }
   /** The full prompt sent to the CLI for a turn (already carries source tags); persisted so the UI can show the conversation. */
-  | { kind: 'prompt'; text: string; /** A user message sent into a turn already in flight (D3). */ interjected?: true };
+  | { kind: 'prompt'; text: string; /** A user message sent into a turn already in flight (D3). */ interjected?: true }
+  /** Shared memory the kernel gave this node (shown in the conversation as one system line). */
+  | { kind: 'memory_injected'; via: 'brief' | 'hook' | 'compact' | 'steer' | 'tool_reply';
+      entries: { id: string; version: number; title: string; trust: 'user_verified' | 'agent' | 'provisional' }[] };
 
 export interface TurnRequest {
   prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;
