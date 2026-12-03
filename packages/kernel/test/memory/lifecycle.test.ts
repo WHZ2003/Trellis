@@ -152,7 +152,7 @@ test('conflict resolutions keep_correction and use_agent; invalidate accept arch
 
   const two = mkConflict();
   applyProposal(db, two.id, { action: 'accept', resolution: 'use_agent' });
-  expect([status(two.c), status(two.a)]).toEqual(['needs_recheck', 'active']);
+  expect([status(two.c), status(two.a)]).toEqual(['archived', 'active']);
 
   const target = insertEntry(db, graphEntry(), 'agent');
   const inv = createProposal(db, { kind: 'invalidate', taskId: 't1', entryIds: [target.id], detail: { reason: 'wrong' } });
@@ -191,4 +191,15 @@ test('entry edits are validated; pin, unpin and archive work', () => {
   expect(getEntry(db, n.id)!.pinned).toBe(false);
   entryAction(db, n.id, { action: 'archive' });
   expect(status(n.id)).toBe('archived');
+});
+
+test('after use_agent, a markStale whose refs pass leaves the correction archived', () => {
+  fs.mkdirSync(path.join(s.repoPath, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(s.repoPath, 'src', 'a.ts'), 'export function foo() {}\n');
+  const c = insertEntry(db, graphCorrection({ scope: 'project', taskId: null, codeRefs: [{ file: 'src/a.ts', symbol: 'foo' }] }), 'user');
+  const a = insertEntry(db, graphEntry({ title: 'uses oldApi' }), 'agent');
+  const p = createProposal(db, { kind: 'conflict', taskId: 't1', entryIds: [c.id, a.id], detail: { correctionId: c.id, agentEntryId: a.id } });
+  applyProposal(db, p.id, { action: 'accept', resolution: 'use_agent' });
+  expect(markStale(db, 't1', ['src/a.ts'], s.repoPath)).toEqual({ stale: [], restored: [] });
+  expect(status(c.id)).toBe('archived');
 });

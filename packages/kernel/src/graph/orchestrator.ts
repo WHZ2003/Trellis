@@ -179,6 +179,7 @@ class GraphRun implements StepInHost {
       try {
         return await this.conclude({ kind: 'fail', error });
       } catch {
+        await this.memory?.end({ interactive: !this.input.human.headless }); // never throws
         return this.result('failed', { error, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
       }
     } finally {

@@ -109,7 +109,7 @@ function editPatch(e: MemoryEntry, f: EntryEdit): EntryPatch {
 /**
  * Applies the user's decision on a proposal, in one transaction; throws ProposalClosedError if it is not open.
  * promote: the chosen entries (default: those the proposal lists as checked) get a project-scope version, trust unchanged.
- * conflict: keep_correction archives the agent entry; use_agent activates it and sends the correction to recheck.
+ * conflict: keep_correction archives the agent entry; use_agent activates it and archives the correction (the user chose the node's statement; a recheck must not revive it).
  * invalidate: accepting archives the entry. merge: applied by the curator, not here yet.
  */
 export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProposal {
@@ -130,7 +130,7 @@ export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProp
       const correctionId = String(detail.correctionId ?? '');
       const agentId = String(detail.agentEntryId ?? '');
       if (a.resolution === 'keep_correction') setStatus(db, [agentId], 'archived');
-      else { setStatus(db, [agentId], 'active'); setStatus(db, [correctionId], 'needs_recheck'); }
+      else { setStatus(db, [agentId], 'active'); setStatus(db, [correctionId], 'archived'); }
     } else if (p.kind === 'invalidate') {
       setStatus(db, p.entryIds, 'archived');
     } else {

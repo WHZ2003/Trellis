@@ -18,6 +18,17 @@ import { getNode, listEvents, listNodes } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 
+const failStatus = vi.hoisted(() => ({ on: false }));
+vi.mock('../../src/store/repo.js', async (orig) => {
+  const actual = await orig<typeof import('../../src/store/repo.js')>();
+  return {
+    ...actual,
+    setTaskStatus: (...a: Parameters<typeof actual.setTaskStatus>): void => {
+      if (failStatus.on) throw new Error('status store down');
+      actual.setTaskStatus(...a);
+    },
+  };
+});
 vi.mock('../../src/memory/lifecycle.js', async (orig) => {
   const actual = await orig<typeof import('../../src/memory/lifecycle.js')>();
   return { ...actual, endTaskMemory: vi.fn(actual.endTaskMemory) };
@@ -340,4 +351,16 @@ test('a merged child whose changes break a code ref makes the entry needs_rechec
   const r = await runGraphTask(h.input);
   expect(r.status).toBe('done');
   expect(getEntry(db, e.id)!.status).toBe('needs_recheck');
+}, T);
+test('when conclude itself fails, the fallback result is still failed and the graph entries end archived', async () => {
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
+    await tools.memoryWrite(i.node.id, { type: 'note', title: 'Alpha note', body: 'from alpha' });
+    return writeOwnFile(i);
+  });
+  failStatus.on = true;
+  let r: Awaited<ReturnType<typeof runGraphTask>>;
+  try { r = await runGraphTask(h.input); } finally { failStatus.on = false; }
+  expect(r.status).toBe('failed');
+  const entries = listEntries(db, { taskId: r.taskId });
+  expect(entries.map((e) => e.status)).toEqual(['archived']);
 }, T);
