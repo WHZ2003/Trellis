@@ -164,14 +164,14 @@ export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProp
       const checked = Array.isArray(detail.checked) ? detail.checked as string[] : [];
       const chosen = a.entryIds ?? checked;
       const bad = chosen.filter((x) => !p.entryIds.includes(x));
-      if (bad.length > 0) throw new Error(`entries not in this proposal: ${bad.join(', ')}`);
+      if (bad.length > 0) throw new MemoryValidationError(`entries not in this proposal: ${bad.join(', ')}`);
       for (const eid of new Set(chosen)) {
         const st = getEntry(db, eid)?.status;
         if (st === 'superseded' || st === 'quarantined') continue; // replaced or hidden meanwhile: do not revive it
         insertVersion(db, eid, { scope: 'project', status: 'active' }, 'kernel');
       }
     } else if (p.kind === 'conflict') {
-      if (a.resolution !== 'keep_correction' && a.resolution !== 'use_agent') throw new Error('a conflict needs a resolution: keep_correction or use_agent');
+      if (a.resolution !== 'keep_correction' && a.resolution !== 'use_agent') throw new MemoryValidationError('a conflict needs a resolution: keep_correction or use_agent');
       const correctionId = String(detail.correctionId ?? '');
       const agentId = String(detail.agentEntryId ?? '');
       if (a.resolution === 'keep_correction') setStatus(db, [agentId], 'archived');
@@ -196,7 +196,7 @@ export function entryAction(db: Db, id: string, a: EntryAction): MemoryEntry {
     switch (a.action) {
       case 'archive': setStatus(db, [id], 'archived'); break;
       case 'restore':
-        if (e.status !== 'quarantined' && e.status !== 'archived' && e.status !== 'needs_recheck') throw new Error(`entry ${id} is ${e.status}; it cannot be restored`);
+        if (e.status !== 'quarantined' && e.status !== 'archived' && e.status !== 'needs_recheck') throw new MemoryValidationError(`entry ${id} is ${e.status}; it cannot be restored`);
         setStatus(db, [id], 'active');
         break;
       case 'pin': setPinned(db, id, true); break;

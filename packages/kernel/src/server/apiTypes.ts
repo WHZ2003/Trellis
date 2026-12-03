@@ -3,6 +3,7 @@ import type { NodeStatus, Vendor } from '../core/types.js';
 import type { ApprovalKind } from '../graph/human.js';
 import type { StoreChangeKind } from '../store/changes.js';
 import type { StoredEvent } from '../core/types.js';
+import type { MemoryCard, MemoryEntry, MemoryProposal, MemoryRead, Trust } from '../memory/types.js';
 
 export type { AgentEvent, NodeStatus, StoredEvent, Vendor } from '../core/types.js';
 export type { ControlReply, RerunEdits } from '../graph/control.js';
@@ -11,6 +12,16 @@ export type { GraphMetricsJson } from '../graph/metrics.js';
 export type { PlanNodeSpec, PlanSpec } from '../graph/plan.js';
 export type { HumanResponse } from '../human/uiChannel.js';
 export type { StoreChangeKind } from '../store/changes.js';
+
+export type {
+  MemoryEntry, MemoryCard, MemoryProposal, MemoryRead, CardDraft, Trust, EntryType, EntryStatus, Scope,
+} from '../memory/types.js';
+export type { EntryAction, ProposalAction, EntryEdit } from '../memory/lifecycle.js';
+
+/** What one node read, wrote and was asked to remember. */
+export interface NodeMemoryView { reads: (MemoryRead & { title: string; trust: Trust })[]; written: MemoryEntry[]; cards: MemoryCard[] }
+/** A proposal with the current content of the entries it concerns. */
+export interface ProposalView extends MemoryProposal { entries: MemoryEntry[] }
 
 /** What the page sends to start a task (the same rules as the command line's graph mode). */
 export interface NewTaskRequest {
@@ -42,7 +53,9 @@ export interface HumanRequestView {
 }
 
 export interface TaskSnapshot {
-  task: TaskSummary & { repoPath: string; targetBranch: string | null; error: string | null; mergedToTarget: boolean | null };
+  task: TaskSummary & { repoPath: string; targetBranch: string | null; error: string | null; mergedToTarget: boolean | null;
+    /** Active memory entries visible to this task (project entries and its own graph entries). */
+    memoryCount: number };
   nodes: NodeView[];
   edges: { from: string; to: string; kind: 'dispatch' | 'depends_on' }[];
   /** The open requests only. */

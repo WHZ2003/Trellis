@@ -182,3 +182,13 @@ test("every write emits a 'memory' store change", () => {
     expect(seen.every((c2) => c2.kind === 'memory')).toBe(true);
   } finally { off(); }
 });
+
+test('listReads filters by entryId and listEntries by sourceNodeId', () => {
+  const a = insertEntry(db, mk({ source: { ...src, nodeId: 'n1' } }), 'agent');
+  const b = insertEntry(db, mk({ source: { ...src, nodeId: 'n2' } }), 'agent');
+  recordRead(db, { taskId: 't', nodeId: 'n1', entryId: a.id, version: 1, via: 'brief', match: null });
+  recordRead(db, { taskId: 't', nodeId: 'n1', entryId: b.id, version: 1, via: 'brief', match: null });
+  expect(listReads(db, { entryId: a.id }).map((r) => r.entryId)).toEqual([a.id]);
+  expect(listEntries(db, { sourceNodeId: 'n2' }).map((e) => e.id)).toEqual([b.id]);
+  expect(countEntries(db, { sourceNodeId: 'n1' })).toBe(1);
+});

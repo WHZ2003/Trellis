@@ -15,7 +15,7 @@ const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
 const snapshot = (over: { status?: TaskSnapshot['task']['status']; nodes?: NodeView[]; costUsd?: number | null; estimateUsd?: number | null;
   error?: string | null; mergedToTarget?: boolean | null; live?: boolean } = {}): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status: over.status ?? 'running', createdAt: '', finishedAt: null, costUsd: over.costUsd === undefined ? 1.5 : over.costUsd,
-    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: 'main', error: over.error ?? null, mergedToTarget: over.mergedToTarget ?? null },
+    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: 'main', error: over.error ?? null, mergedToTarget: over.mergedToTarget ?? null, memoryCount: 0 },
   nodes: over.nodes ?? [], edges: [], requests: [], estimateUsd: over.estimateUsd === undefined ? 4 : over.estimateUsd,
   live: over.live ?? (over.status ?? 'running') === 'running',
 });

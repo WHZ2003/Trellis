@@ -2,6 +2,7 @@ import type { NodeRecord, TaskRecord, Vendor } from '../core/types.js';
 import { estimatePlanUsd } from '../graph/estimate.js';
 import type { ApprovalKind } from '../graph/human.js';
 import type { PlanSpec } from '../graph/plan.js';
+import { countEntries } from '../memory/store.js';
 import type { Db } from '../store/db.js';
 import { getTask, listEdges, listHumanRequests, listNodes, listTasks, type HumanRequestRecord } from '../store/repo.js';
 import type { HumanRequestView, NodeView, TaskSnapshot, TaskSummary } from './apiTypes.js';
@@ -108,7 +109,7 @@ export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapsho
   const cost = sum(views.map((v) => v.costUsd));
   return {
     task: { ...summarize(task, nodes, superseded, cost), repoPath: task.repoPath, targetBranch: task.targetBranch,
-      error: task.error, mergedToTarget: task.mergedToTarget },
+      error: task.error, mergedToTarget: task.mergedToTarget, memoryCount: countEntries(db, { visibleTo: taskId, statuses: ['active'] }) },
     nodes: views,
     edges: edges.map((e) => ({ from: e.from, to: e.to, kind: e.kind })),
     requests: open.map(toRequestView),

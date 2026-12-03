@@ -139,6 +139,18 @@ test('R4: a run refused before a task existed reports zero totals, no nodes and 
     totals: { turns: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, costUsd: null, toolCalls: 0, fileChanges: 0 },
     counters: { humanNudges: 0, userInterventions: 0, kernelNudges: 0, autoApprovals: 0, askHuman: 0, gateFailures: 0, mergeConflicts: 0,
       reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 },
+    memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null },
     nodes: [],
   });
+});
+
+test('metrics count memory hits, recurrences, writes and draft cost', () => {
+  const { taskId } = mkTask();
+  const base = { taskId, status: 'done' as const, mergedToTarget: false, keptWorktrees: false };
+  expect(computeGraphMetrics(db, base, 0, 1).memory).toEqual({ hits: 0, recurrences: 0, writes: 0, draftCostUsd: null });
+  for (const kind of ['memory_hit', 'memory_hit', 'memory_recurrence', 'memory_write'] as MetricKind[]) recordMetric(db, { taskId, kind });
+  recordMetric(db, { taskId, kind: 'memory_draft', detail: { costUsd: 0.25 } });
+  recordMetric(db, { taskId, kind: 'memory_draft', detail: { costUsd: null } });
+  recordMetric(db, { taskId, kind: 'memory_draft', detail: { costUsd: 0.5 } });
+  expect(computeGraphMetrics(db, base, 0, 1).memory).toEqual({ hits: 2, recurrences: 1, writes: 1, draftCostUsd: 0.75 });
 });

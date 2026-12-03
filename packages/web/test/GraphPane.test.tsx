@@ -20,7 +20,7 @@ const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
 });
 const snapshot = {
   task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 2,
-    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
+    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0 },
   nodes: [node('m'), node('a', { parentId: 'm', depth: 1 })],
   edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], requests: [], estimateUsd: null, live: true,
 } satisfies TaskSnapshot;

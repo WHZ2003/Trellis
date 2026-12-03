@@ -42,7 +42,7 @@ test('a node request is answered through a request card in the node panel (R2 sl
   });
   const snapshot = {
     task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 2,
-      repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null },
+      repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0 },
     nodes: [node('m', null), node('a', 'm')], edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], estimateUsd: null, live: true,
     requests: [{ id: 'q1', nodeId: 'a', kind: 'question', approvalKind: null, detail: { question: '用哪个库？' }, status: 'open', createdAt: '' }],
   };

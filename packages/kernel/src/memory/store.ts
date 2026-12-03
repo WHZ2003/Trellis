@@ -137,6 +137,8 @@ export interface EntryFilter {
   /** Project entries plus the graph entries of this task. */
   visibleTo?: string;
   taskId?: string; query?: string; limit?: number; offset?: number;
+  /** Entries written by this node. */
+  sourceNodeId?: string;
 }
 
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -156,6 +158,7 @@ function where(f: EntryFilter): { sql: string; args: unknown[] } {
   if (f.scope) { conds.push('scope = ?'); args.push(f.scope); }
   if (f.visibleTo !== undefined) { conds.push(`(scope = 'project' OR (scope = 'graph' AND task_id = ?))`); args.push(f.visibleTo); }
   if (f.taskId !== undefined) { conds.push('task_id = ?'); args.push(f.taskId); }
+  if (f.sourceNodeId !== undefined) { conds.push(`json_extract(source_json, '$.nodeId') = ?`); args.push(f.sourceNodeId); }
   const q = f.query?.trim();
   if (q) {
     if ([...q].length >= 3) {
@@ -217,11 +220,12 @@ export function recordRead(db: Db, r: Omit<MemoryRead, 'at'>): void {
   emitStoreChange(db, { taskId: r.taskId, nodeId: r.nodeId, kind: 'memory' });
 }
 
-export function listReads(db: Db, f: { nodeId?: string; taskId?: string }): MemoryRead[] {
+export function listReads(db: Db, f: { nodeId?: string; taskId?: string; entryId?: string }): MemoryRead[] {
   const conds: string[] = [];
   const args: string[] = [];
   if (f.nodeId !== undefined) { conds.push('node_id = ?'); args.push(f.nodeId); }
   if (f.taskId !== undefined) { conds.push('task_id = ?'); args.push(f.taskId); }
+  if (f.entryId !== undefined) { conds.push('entry_id = ?'); args.push(f.entryId); }
   const rows = db.prepare(`SELECT * FROM memory_reads ${conds.length ? `WHERE ${conds.join(' AND ')}` : ''} ORDER BY seq`).all(...args) as ReadRow[];
   return rows.map((r) => ({ taskId: r.task_id, nodeId: r.node_id, entryId: r.entry_id, version: r.version, via: r.via, match: r.match_kind, at: r.at }));
 }

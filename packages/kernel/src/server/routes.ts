@@ -6,6 +6,7 @@ import type { HumanResponse } from '../human/uiChannel.js';
 import type { EventsPage, NewTaskRequest, SessionInfo } from './apiTypes.js';
 import type { CardService } from '../memory/cards.js';
 import { nodeDiff } from './diff.js';
+import { handleMemoryRoute } from './memoryRoutes.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 import { listTaskSummaries, taskSnapshot } from './snapshot.js';
 import { BadRequestError, ConflictError } from './taskRunner.js';
@@ -98,6 +99,9 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
     const method = req.method;
     const readOnlyRoute = (): boolean => method === 'GET' || method === 'HEAD';
 
+    if (a === 'memory' || (a === 'nodes' && (b === 'memory' || b === 'memory-cards') && seg.length === 4)) {
+      return handleMemoryRoute({ db, runner: deps.runner, cards: deps.cards }, req, seg);
+    }
     if (a === 'session' && id === undefined) {
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
       const info: SessionInfo = { serverId: deps.serverId, repoPath: deps.repoPath, running: deps.runner.running() };

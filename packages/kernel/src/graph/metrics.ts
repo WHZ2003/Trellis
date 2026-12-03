@@ -15,6 +15,7 @@ export interface GraphMetricsJson {
     toolCalls: number; fileChanges: number };
   counters: { humanNudges: number; userInterventions: number; kernelNudges: number; autoApprovals: number; askHuman: number; gateFailures: number;
     mergeConflicts: number; reworks: number; stalls: number; replans: number; nodesAdded: number };
+  memory: { hits: number; recurrences: number; writes: number; draftCostUsd: number | null };
   nodes: { nodeId: string; key: string | null; title: string; parentId: string | null; depth: number; vendor: string;
     model: string | null; version: number; status: NodeStatus; gateAttempts: number; metrics: NodeMetrics }[];
 }
@@ -84,6 +85,18 @@ export function computeGraphMetrics(db: Db, result: MetricsSource, startedAtMs: 
       gateFailures: n('gate_fail'), mergeConflicts: n('merge_conflict'), reworks: n('reopen') + n('rerun'),
       stalls: n('stall'), replans: n('replan'), nodesAdded: n('node_added'),
     },
+    memory: {
+      hits: n('memory_hit'), recurrences: n('memory_recurrence'), writes: n('memory_write'),
+      draftCostUsd: result.taskId === '' ? null : memoryDraftCost(db, result.taskId),
+    },
     nodes,
   };
+}
+
+/** The summed cost of the task's memory drafts; null when none of them recorded a number. */
+function memoryDraftCost(db: Db, taskId: string): number | null {
+  const row = db.prepare(`SELECT SUM(json_extract(detail_json, '$.costUsd')) AS cost FROM metric_events
+    WHERE task_id = ? AND kind = 'memory_draft' AND json_type(detail_json, '$.costUsd') IN ('integer', 'real')`)
+    .get(taskId) as { cost: number | null };
+  return row.cost;
 }
