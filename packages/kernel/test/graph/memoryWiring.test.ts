@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { GraphControl } from '../../src/graph/control.js';
+import * as lifecycle from '../../src/memory/lifecycle.js';
 import type { InterjectResult } from '../../src/adapters/session.js';
 import type { AgentEvent } from '../../src/core/types.js';
 import { headlessHuman } from '../../src/graph/human.js';
@@ -10,11 +12,16 @@ import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { renderBrief, renderPlannerPrompt, tag } from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS } from '../../src/graph/scheduler.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
-import { insertEntry, type NewEntry } from '../../src/memory/store.js';
+import { getEntry, insertEntry, listEntries, listProposals, type NewEntry } from '../../src/memory/store.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { getNode, listEvents, listNodes } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
+
+vi.mock('../../src/memory/lifecycle.js', async (orig) => {
+  const actual = await orig<typeof import('../../src/memory/lifecycle.js')>();
+  return { ...actual, endTaskMemory: vi.fn(actual.endTaskMemory) };
+});
 
 const T = 30_000;
 let db: Db;
@@ -260,3 +267,77 @@ test('the planner prompt and the brief contain the new memory rules', () => {
   expect(brief).not.toContain('## Relevant memory');
   expect(brief).not.toContain('None yet.');
 });
+
+const untilAborted = (s: AbortSignal): Promise<ScriptResult> => new Promise((resolve) => {
+  const done = (): void => resolve({ ok: false, canceled: true, exitCode: null });
+  if (s.aborted) done(); else s.addEventListener('abort', done, { once: true });
+});
+const interactive = (): GraphRunInput['human'] => ({ ...headlessHuman(), headless: false });
+
+test('reverting a child quarantines its entries', async () => {
+  let control: GraphControl | undefined;
+  const written: ToolReply[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha'), spec('beta')] }), async (i, tools) => {
+    if (i.node.key !== 'beta') return writeOwnFile(i);
+    written.push(await tools.memoryWrite(i.node.id, { type: 'note', title: 'Beta note', body: 'from beta' }));
+    return untilAborted(i.signal);
+  }, { onControl: (c) => { control = c; } });
+  h.input.human = interactive();
+
+  const run = runGraphTask(h.input);
+  await until(() => written.length === 1 && getNode(db, h.calls('alpha')[0]?.node.id ?? '')?.status === 'done');
+  const beta = getNode(db, h.calls('beta')[0]!.node.id)!;
+  const reply = await control!.revert(beta.id);
+  await run;
+
+  expect(reply.ok).toBe(true);
+  expect(listEntries(db, { statuses: ['quarantined'] }).map((e) => e.title)).toEqual(['Beta note']);
+}, T);
+
+test('a finished interactive run leaves an open promote proposal and no active graph entries', async () => {
+  const other = insertEntry(db, correction({ scope: 'graph', taskId: 'x' }), 'user'); // another task's: untouched
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
+    await tools.memoryWrite(i.node.id, { type: 'note', title: 'Alpha note', body: 'from alpha' });
+    return writeOwnFile(i);
+  });
+  h.input.human = interactive();
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(listEntries(db, { taskId: r.taskId, statuses: ['active', 'needs_recheck'] })).toEqual([]);
+  const proposals = listProposals(db, { taskId: r.taskId });
+  expect(proposals).toHaveLength(1);
+  expect(proposals[0]).toMatchObject({ kind: 'promote', status: 'open', detail: { checked: [] } });
+  expect(getEntry(db, proposals[0]!.entryIds[0]!)).toMatchObject({ title: 'Alpha note', status: 'archived' });
+  expect(getEntry(db, other.id)!.status).toBe('active');
+}, T);
+
+test('a headless run archives its graph entries and proposes nothing', async () => {
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {
+    await tools.memoryWrite(i.node.id, { type: 'note', title: 'Alpha note', body: 'from alpha' });
+    return writeOwnFile(i);
+  });
+  const r = await runGraphTask(h.input);
+  expect(listProposals(db, { taskId: r.taskId })).toEqual([]);
+  expect(listEntries(db, { taskId: r.taskId }).map((e) => e.status)).toEqual(['archived']);
+}, T);
+
+test('a failing memory end becomes a notice and the task result is unchanged', async () => {
+  vi.mocked(lifecycle.endTaskMemory).mockImplementationOnce(() => { throw new Error('boom'); });
+  const notices: string[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile, { onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(notices).toContainEqual(expect.stringContaining('boom'));
+}, T);
+
+test('a merged child whose changes break a code ref makes the entry needs_recheck', async () => {
+  const e = insertEntry(db, correction({ codeRefs: [{ file: 'alpha.txt', symbol: 'foo' }] }), 'user');
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile);
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('done');
+  expect(getEntry(db, e.id)!.status).toBe('needs_recheck');
+}, T);

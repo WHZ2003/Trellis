@@ -42,6 +42,8 @@ export interface StepInHost {
   takeUndelivered(nodeId: string): string[];
   /** D2: closes the node's session, if it has one; resolves once it is closed (its worktree may go then). Never rejects. */
   release(nodeId: string): Promise<void>;
+  /** The shared-memory entries these nodes wrote are quarantined (a reverted node and its descendants). Never throws. */
+  quarantineMemory(nodeIds: string[]): void;
   notice(text: string): void;
 }
 
@@ -375,6 +377,13 @@ export class StepIn {
     await run.release(node.id); // D2: its session ends with it, and before its worktree goes
     const problems = await run.ws!.discard(node.id, node.branch);
     this.forgetReports(node.id);
+    const all = listNodes(run.db, run.taskId);
+    const doomed = new Set([node.id]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const n of all) if (n.parentId !== null && doomed.has(n.parentId) && !doomed.has(n.id)) { doomed.add(n.id); grew = true; }
+    }
+    run.quarantineMemory([...doomed]);
     run.reports.push(buildChildReport({ node: reverted, changedFiles: [], gate: null, error: REVERTED, status: 'canceled' }));
     this.chat.push(`The user reverted ${key}: its worktree and branch were removed and its work discarded.`);
     return ok(problems.length === 0 ? `Node ${key} is reverted: its worktree and branch are removed.`

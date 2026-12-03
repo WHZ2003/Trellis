@@ -155,6 +155,7 @@ class GraphRun implements StepInHost {
   dropMerge(nodeId: string): 'dropped' | 'merging' | 'none' { return this.merges?.withdraw(nodeId) ?? 'none'; }
   interject(nodeId: string, text: string): InterjectResult { return this.turns.executor.interject?.(nodeId, text) ?? 'no_turn'; }
   takeUndelivered(nodeId: string): string[] { return this.turns.executor.takeUndelivered?.(nodeId) ?? []; }
+  quarantineMemory(nodeIds: string[]): void { this.memory?.quarantine(nodeIds); }
   private get limits(): GraphLimits { return this.input.limits; }
   /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
   private get kernelAsks(): HumanContext { return { taskId: this.taskId, nodeId: null, signal: this.ac.signal }; }
@@ -591,6 +592,7 @@ class GraphRun implements StepInHost {
   private async childMerged(child: NodeRecord, report: ChildReport): Promise<void> {
     const closed = this.release(child.id);
     this.reports.push(report);
+    if (report.status === 'done') this.memory?.childMerged(child.id, report.changedFiles);
     if (report.status === 'done' && child.readOnly) {
       await closed;
       await this.ws!.drop(child.id);
@@ -612,6 +614,8 @@ class GraphRun implements StepInHost {
     const status = ending.kind === 'stop' && ending.reason === 'canceled' ? 'canceled' : 'failed';
     setTaskMerged(this.db, this.taskId, false);
     setTaskStatus(this.db, this.taskId, status, error);
+    await this.releaseAll();
+    await this.memory?.end({ interactive: !this.input.human.headless });
     return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
   }
 
@@ -645,6 +649,8 @@ class GraphRun implements StepInHost {
     setTaskMerged(db, this.taskId, problem === null);
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
+    await this.releaseAll();
+    await this.memory?.end({ interactive: !this.input.human.headless });
     return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });
   }
 

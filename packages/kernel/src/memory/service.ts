@@ -8,6 +8,7 @@ import { tag } from '../graph/prompts.js';
 import type { ToolReply } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import { appendEvent, getNode, recordMetric } from '../store/repo.js';
+import { endTaskMemory, markStale, quarantineNodes } from './lifecycle.js';
 import {
   correctionMatcher, looksSecret, signatureHash, toRepoPath, touchFromEvent, touchFromText, touchFromTool, type Touch,
 } from './match.js';
@@ -455,8 +456,31 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     async idle() {
       while (queued > 0) await Promise.all([...chains.values()]);
     },
-    childMerged() { /* Task 8 */ },
-    quarantine() { /* Task 8 */ },
-    async end() { /* Task 8/9 */ },
+    childMerged(nodeId, changedFiles) {
+      try {
+        const node = getNode(db, nodeId);
+        const parent = node?.parentId ? getNode(db, node.parentId) : undefined;
+        if (!parent) return;
+        const { stale, restored } = markStale(db, taskId, changedFiles, parent.cwd);
+        if (stale.length > 0) deps.notice(`shared memory ${stale.join(', ')} may be out of date after a merge and is marked for recheck`);
+        if (restored.length > 0) deps.notice(`shared memory ${restored.join(', ')} holds again after a merge`);
+      } catch (e) {
+        deps.notice(`Trellis could not recheck shared memory after a merge: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    quarantine(nodeIds) {
+      try {
+        quarantineNodes(db, taskId, nodeIds);
+      } catch (e) {
+        deps.notice(`Trellis could not quarantine shared memory of a reverted node: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    async end(o) {
+      try {
+        endTaskMemory(db, taskId, { interactive: o.interactive });
+      } catch (e) {
+        deps.notice(`Trellis could not close the shared memory of this task: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
   };
 }
