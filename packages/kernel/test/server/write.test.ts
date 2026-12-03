@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { CardService } from '../../src/memory/cards.js';
 import type { GraphControl } from '../../src/graph/control.js';
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { startHttpServer } from '../../src/server/http.js';
@@ -48,7 +49,7 @@ afterEach(async () => {
 });
 beforeEach(() => { envs = []; dbs = []; });
 
-async function setup(master: Script, child: Script, opts: { replyTimeoutMs?: number; runner?: (r: TaskRunnerApi) => TaskRunnerApi } = {}): Promise<Env> {
+async function setup(master: Script, child: Script, opts: { replyTimeoutMs?: number; runner?: (r: TaskRunnerApi) => TaskRunnerApi; cards?: CardService } = {}): Promise<Env> {
   const r = await makeTempRepo();
   const repo = { dir: r.dir, head: r.head! };
   const dataDir = path.join(path.dirname(r.dir), 'data 数据');
@@ -59,10 +60,12 @@ async function setup(master: Script, child: Script, opts: { replyTimeoutMs?: num
   const runner = createTaskRunner({
     db, repoPath: repo.dir, dataDir, exec, startTools: host.start,
     limits: { checkTimeoutMs: 20_000 }, turnTimeoutMs: 20_000, taskTimeoutMs: 60_000,
+    ...(opts.cards ? { cards: opts.cards } : {}),
   });
   const srv = await startHttpServer({
     db, repoPath: repo.dir, webRoot: null, runner: opts.runner ? opts.runner(runner) : runner,
     ...(opts.replyTimeoutMs !== undefined ? { replyTimeoutMs: opts.replyTimeoutMs } : {}),
+    ...(opts.cards ? { cards: opts.cards } : {}),
   });
   const env: Env = { db, repo, url: srv.url, token: srv.token, runner, host, stop: () => srv.close() };
   envs.push(env);
@@ -344,4 +347,30 @@ test('closeAll cancels the running task and leaves the target branch untouched',
   expect(e.host.closed()).toBe(true);
   expect(listHumanRequests(e.db, taskId, 'open')).toEqual([]);
   await expect(e.runner.start(NEW as never)).rejects.toThrow(/shutting down/);
+}, T);
+
+test('a message to a node and the answer to a question are offered to the card service', async () => {
+  const heard: { taskId: string; nodeId: string; text: string }[] = [];
+  const cards = { userMessage: (a: { taskId: string; nodeId: string; text: string }) => { heard.push(a); } } as unknown as CardService;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const plan: PlanSpec = { nodes: [spec('a')] };
+  const e = await setup(masterPlans(plan), async (i, tools) => {
+    if (i.prompt.includes('blue')) { await gate; return writeOwn(i); }
+    await tools.askHuman(i.node.id, { question: 'Which colour?' });
+    return {};
+  }, { cards });
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const review = await openOf(e, taskId, 'plan_review');
+  await call(e, 'POST', `/api/requests/${review.id}`, { decision: 'approve', plan });
+  const question = await openOf(e, taskId, 'question');
+  expect((await call(e, 'POST', `/api/requests/${question.id}`, { answer: 'blue' })).status).toBe(200);
+  const node = await until(() => listNodes(e.db, taskId).find((n) => n.key === 'a' && n.status === 'running'));
+  expect(heard).toEqual([{ taskId, nodeId: node.id, text: 'blue' }]);
+  expect((await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'pause' })).status).toBe(200);
+  expect((await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'message', text: 'use newApi' })).status).toBe(200);
+  expect((await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'message' })).status).toBe(400);
+  expect(heard.slice(1)).toEqual([{ taskId, nodeId: node.id, text: 'use newApi' }]);
+  release();
+  await call(e, 'POST', `/api/nodes/${node.id}/actions`, { action: 'resume' });
 }, T);

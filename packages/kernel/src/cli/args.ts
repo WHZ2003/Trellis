@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Autonomy, RunMode, Vendor } from '../core/types.js';
+import { parseMemoryModel, type DrafterModel } from '../memory/drafter.js';
 
 export class UsageError extends Error {
   constructor(message: string) { super(message); this.name = 'UsageError'; }
@@ -21,9 +22,17 @@ export function parseSessions(raw: string | undefined): SessionsMode {
   return raw as SessionsMode;
 }
 
+/** The `--memory-model` value (`<vendor>[:<model>]`); undefined when it is left out (the default drafter model applies). */
+export function parseMemoryModelFlag(raw: string | undefined): DrafterModel | undefined {
+  if (raw === undefined) return undefined;
+  try { return parseMemoryModel(raw); } catch (e) { throw new UsageError(`--memory-model: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
 /** Graph-mode settings; `RunArgs.timeoutMin` is then the timeout of each single turn. */
 export interface GraphArgs { master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
-  maxParallel: number; gateFixMax: number; taskTimeoutMin: number; sessions: SessionsMode }
+  maxParallel: number; gateFixMax: number; taskTimeoutMin: number; sessions: SessionsMode;
+  /** Which model drafts correction cards and curates memory; left out: the default (claude:haiku). */
+  memoryModel?: DrafterModel }
 
 export interface RunArgs { task: string; repo: string; mode: RunMode; model?: string; autonomy: Exclude<Autonomy, 'read'>;
   configDir?: string; timeoutMin: number; dataDir?: string; out?: string; graph?: GraphArgs;
@@ -38,8 +47,10 @@ export const USAGE = `Usage:
                   [--master claude|codex] [--vendors claude,codex] [--claude-model M] [--codex-model M]
                   [--max-parallel 1-8] [--gate-fix-max 0-5] [--task-timeout-min N] [--timeout-min N (per turn)]
                   [--autonomy edits|full] [--data-dir D] [--out <file>] [--sessions persistent|per-turn]
+                  [--memory-model claude|codex|<vendor>:<model>]
                   (without --no-human: starts the web service, prints its link and waits for you to approve there)
   trellis serve [--repo <dir>] [--port <n>] [--data-dir <dir>] [--sessions persistent|per-turn]
+                  [--memory-model claude|codex|<vendor>:<model>]
                   (the web UI; starts no task by itself)
   --sessions: persistent (default) keeps one CLI session per graph node; per-turn starts a CLI process per turn
   trellis doctor
@@ -55,7 +66,7 @@ Exit codes (trellis run):
 const MAX_TIMEOUT_MIN = 35791;
 const MODES: readonly RunMode[] = ['single-claude', 'single-codex', 'graph'];
 export const VENDORS: readonly Vendor[] = ['claude', 'codex'];
-const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min', 'sessions'] as const;
+const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min', 'sessions', 'memory-model'] as const;
 
 type Values = Record<string, string | boolean | undefined>;
 const str = (values: Values, name: string): string | undefined => {
@@ -153,7 +164,9 @@ function parseGraphArgs(values: Values): GraphArgs {
       throw new UsageError(`task-timeout-min must be a number from 1 to ${MAX_TIMEOUT_MIN}`);
     }
   }
-  return { master, vendors, models, maxParallel, gateFixMax, taskTimeoutMin, sessions: parseSessions(str(values, 'sessions')) };
+  const memoryModel = parseMemoryModelFlag(str(values, 'memory-model'));
+  return { master, vendors, models, maxParallel, gateFixMax, taskTimeoutMin, sessions: parseSessions(str(values, 'sessions')),
+    ...(memoryModel ? { memoryModel } : {}) };
 }
 
 /** Resolves every path argument against cwd so no relative path leaks into a child process or the DB. */

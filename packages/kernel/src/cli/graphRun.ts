@@ -1,7 +1,9 @@
+import path from 'node:path';
 import type { AgentEvent } from '../core/types.js';
 import { computeGraphMetrics } from '../graph/metrics.js';
 import { headlessHuman } from '../graph/human.js';
 import { createCliExecutor } from '../graph/nodeRunner.js';
+import { createCliDrafter, DEFAULT_DRAFTER_MODEL } from '../memory/drafter.js';
 import { runGraphTask } from '../graph/orchestrator.js';
 import { DEFAULT_LIMITS } from '../graph/scheduler.js';
 import { createSessionExecutor } from '../graph/sessionExecutor.js';
@@ -33,6 +35,7 @@ export async function runGraph(input: {
   const onEvent = (nodeId: string, e: AgentEvent): void => say(`[${keyOf(nodeId)}] ${summarize(e)}`);
   const startedAt = Date.now();
   // The run closes every node's session before it returns, however it ends (also on Ctrl+C, the signal).
+  const drafter = createCliDrafter({ model: graph.memoryModel ?? DEFAULT_DRAFTER_MODEL, scratchDir: path.join(dataDir, 'memory', 'scratch') });
   const result = await runGraphTask({
     db, repoPath: args.repo, dataDir, taskTitle: input.title, taskText: input.text,
     masterVendor: graph.master, vendors: graph.vendors, models: graph.models, autonomy: args.autonomy,
@@ -40,7 +43,7 @@ export async function runGraph(input: {
     startTools: startToolServer, human: headlessHuman(),
     limits: { ...DEFAULT_LIMITS, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax },
     turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000,
-    signal: input.signal, onNotice: (text) => say(`[trellis] ${text}`),
+    signal: input.signal, onNotice: (text) => say(`[trellis] ${text}`), drafter,
   });
   const metrics = computeGraphMetrics(db, result, startedAt, Date.now());
   say(`[trellis] task ${result.status}${result.error ? `: ${result.error}` : ''}`);

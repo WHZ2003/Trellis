@@ -2,17 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { assertRepoDir, parseSessions, UsageError, type SessionsMode } from './args.js';
+import { assertRepoDir, parseMemoryModelFlag, parseSessions, UsageError, type SessionsMode } from './args.js';
+import type { DrafterModel } from '../memory/drafter.js';
 import { projectDataDir } from './dataDir.js';
 
-export interface ServeArgs { repo: string; port?: number; dataDir?: string; sessions: SessionsMode }
+export interface ServeArgs { repo: string; port?: number; dataDir?: string; sessions: SessionsMode; memoryModel?: DrafterModel }
 
 export function parseServeArgs(argv: string[]): ServeArgs {
   let values: Record<string, string | boolean | undefined>;
   try {
     values = parseArgs({
       args: argv, strict: true, allowPositionals: false,
-      options: { repo: { type: 'string' }, port: { type: 'string' }, 'data-dir': { type: 'string' }, sessions: { type: 'string' } },
+      options: { repo: { type: 'string' }, port: { type: 'string' }, 'data-dir': { type: 'string' }, sessions: { type: 'string' }, 'memory-model': { type: 'string' } },
     }).values;
   } catch (e) {
     throw new UsageError(e instanceof Error ? e.message : String(e));
@@ -21,6 +22,8 @@ export function parseServeArgs(argv: string[]): ServeArgs {
     repo: typeof values.repo === 'string' ? values.repo : '.',
     sessions: parseSessions(typeof values.sessions === 'string' ? values.sessions : undefined),
   };
+  const memoryModel = parseMemoryModelFlag(typeof values['memory-model'] === 'string' ? values['memory-model'] : undefined);
+  if (memoryModel) args.memoryModel = memoryModel;
   if (typeof values.port === 'string') {
     const n = Number(values.port);
     if (values.port.trim() === '' || !Number.isInteger(n) || n < 0 || n > 65535) throw new UsageError('port must be an integer from 0 to 65535');
@@ -62,6 +65,8 @@ export interface ServiceOptions {
   turnTimeoutMs?: number; taskTimeoutMs?: number;
   /** How the task runner runs the nodes' CLIs (default persistent sessions, D1). */
   sessions?: SessionsMode;
+  /** The model that drafts correction cards (default claude:haiku). */
+  memoryModel?: DrafterModel;
   /** Also hears the kernel's notices (the runner stores them on the task's master node in any case). */
   onNotice?: (text: string) => void;
   createRunner?: ServeInput['createRunner']; onDb?: ServeInput['onDb']; printErr: (line: string) => void;
@@ -77,10 +82,14 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
   const { openDb } = await import('../store/db.js');
   const { createTaskRunner } = await import('../server/taskRunner.js');
   const { startHttpServer } = await import('../server/http.js');
+  const { createCardService } = await import('../memory/cards.js');
+  const { createCliDrafter, DEFAULT_DRAFTER_MODEL } = await import('../memory/drafter.js');
   const db = openDb(path.join(opts.dataDir, 'trellis.db'));
   opts.onDb?.(db);
+  const drafter = createCliDrafter({ model: opts.memoryModel ?? DEFAULT_DRAFTER_MODEL, scratchDir: path.join(opts.dataDir, 'memory', 'scratch') });
+  const cards = createCardService({ db, repoPath: opts.repo, drafter });
   const runner = (opts.createRunner ?? createTaskRunner)({
-    db, repoPath: opts.repo, dataDir: opts.dataDir,
+    db, repoPath: opts.repo, dataDir: opts.dataDir, drafter, cards,
     ...(opts.turnTimeoutMs !== undefined ? { turnTimeoutMs: opts.turnTimeoutMs } : {}),
     ...(opts.taskTimeoutMs !== undefined ? { taskTimeoutMs: opts.taskTimeoutMs } : {}),
     ...(opts.sessions !== undefined ? { sessions: opts.sessions } : {}),
@@ -91,7 +100,7 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
   let code = 1;
   try {
     server = await startHttpServer({
-      db, repoPath: opts.repo, webRoot: opts.webRoot, runner, ...(opts.port !== undefined ? { port: opts.port } : {}),
+      db, repoPath: opts.repo, webRoot: opts.webRoot, runner, cards, ...(opts.port !== undefined ? { port: opts.port } : {}),
     });
     code = await body({ runner, db, repo: opts.repo, dataDir: opts.dataDir, link: `${server.url}/?t=${server.token}` });
   } catch (e) { bodyError = e; }
@@ -127,6 +136,7 @@ export async function runServe(input: ServeInput): Promise<number> {
   const dataDir = args.dataDir !== undefined ? path.resolve(input.cwd, args.dataDir) : projectDataDir(repo);
   return withService({
     repo, dataDir, webRoot, port: args.port, printErr, sessions: args.sessions,
+    ...(args.memoryModel ? { memoryModel: args.memoryModel } : {}),
     ...(input.createRunner ? { createRunner: input.createRunner } : {}), ...(input.onDb ? { onDb: input.onDb } : {}),
   }, async (svc) => {
     print(`Trellis is running at ${svc.link}`);

@@ -159,3 +159,15 @@ test('assertRepoDir accepts a directory and rejects a missing path or a file wit
   expect(() => assertRepoDir(missing)).toThrow(`repo directory not found: ${missing}`);
   expect(() => assertRepoDir(file)).toThrow(`repo directory not found: ${file}`);
 });
+
+test('--memory-model parses for graph and serve and is a usage error when malformed', () => {
+  expect(graph().graph?.memoryModel).toBeUndefined();
+  expect(graph('--memory-model', 'codex:gpt-x').graph?.memoryModel).toEqual({ vendor: 'codex', model: 'gpt-x' });
+  expect(parseServeArgs(['--memory-model', 'claude'])).toEqual({ repo: '.', sessions: 'persistent', memoryModel: { vendor: 'claude' } });
+  for (const bad of ['gpt', 'claude:', '']) {
+    expect(() => graph('--memory-model', bad)).toThrow(UsageError);
+    expect(() => parseServeArgs(['--memory-model', bad])).toThrow(UsageError);
+  }
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', '--memory-model', 'claude']))
+    .toThrow('--memory-model is only for --mode graph');
+});

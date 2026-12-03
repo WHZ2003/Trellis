@@ -4,6 +4,7 @@ import type { Db } from '../store/db.js';
 import { getNode, getTask, listEventsBefore, listEventsPage, RequestClosedError } from '../store/repo.js';
 import type { HumanResponse } from '../human/uiChannel.js';
 import type { EventsPage, NewTaskRequest, SessionInfo } from './apiTypes.js';
+import type { CardService } from '../memory/cards.js';
 import { nodeDiff } from './diff.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 import { listTaskSummaries, taskSnapshot } from './snapshot.js';
@@ -14,6 +15,8 @@ export interface RouteResponse { status: number; body: unknown }
 
 export interface RouteDeps {
   db: Db; repoPath: string; runner: TaskRunnerApi; serverId: string;
+  /** Drafts memory cards from the messages the user sends to nodes. */
+  cards?: CardService;
   /** How long a request waits for the running task to answer before it is told the answer is queued. */
   replyTimeoutMs?: number;
 }
@@ -127,10 +130,20 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
       if (method !== 'POST') return fail(405, 'method not allowed');
       const node = getNode(db, id);
       if (!node) return fail(404, 'node not found');
-      const call = nodeAction(jsonBody(req.body));
+      const body = jsonBody(req.body);
+      const call = nodeAction(body);
+      const messageText = body.action === 'message' && typeof body.text === 'string' ? body.text : null;
       const control = deps.runner.control(node.taskId);
       if (!control) return fail(409, 'the task is not running');
-      const reply = await within(call(control, id), replyMs);
+      const work = call(control, id);
+      const reply = await within(work, replyMs);
+      if (deps.cards && messageText !== null) {
+        const cards = deps.cards;
+        const text = messageText;
+        const toCards = (r: ControlReply): void => { if (r.ok) cards.userMessage({ taskId: node.taskId, nodeId: id, text }); };
+        if (reply) toCards(reply.value);
+        else void work.then(toCards, () => undefined);
+      }
       return reply ? ok(reply.value) : { status: 202, body: { ok: true, queued: true, text: QUEUED_TEXT } };
     }
     if (a === 'tasks' && id !== undefined && b === undefined && seg.length === 3) {

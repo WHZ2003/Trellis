@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
+import type { CardService } from '../memory/cards.js';
 import type { Db } from '../store/db.js';
 import { hasValidToken, newToken, originProblem, sessionCookie, tokensEqual } from './auth.js';
 import { createApiRoutes, fail, type RouteResponse } from './routes.js';
@@ -22,6 +23,8 @@ export interface HttpServerOptions {
   db: Db; repoPath: string; webRoot: string | null; port?: number; runner: TaskRunnerApi;
   /** How long a reply to the page may wait for the running task (default 5 s); the page is told it is queued after that. */
   replyTimeoutMs?: number;
+  /** Drafts memory cards from the messages the user sends to nodes. */
+  cards?: CardService;
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
@@ -84,6 +87,7 @@ export async function startHttpServer(opts: HttpServerOptions):
   const serverId = crypto.randomUUID();
   let port = 0;
   const routes = createApiRoutes({ db: opts.db, repoPath: opts.repoPath, runner: opts.runner, serverId,
+    ...(opts.cards ? { cards: opts.cards } : {}),
     ...(opts.replyTimeoutMs !== undefined ? { replyTimeoutMs: opts.replyTimeoutMs } : {}) });
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {

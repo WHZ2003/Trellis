@@ -6,6 +6,8 @@ import { runGraphTask, type GraphRunResult } from '../graph/orchestrator.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../graph/scheduler.js';
 import { createSessionExecutor } from '../graph/sessionExecutor.js';
 import { createUiHumanChannel, type HumanResponse } from '../human/uiChannel.js';
+import type { CardService } from '../memory/cards.js';
+import type { Drafter } from '../memory/types.js';
 import { startToolServer, type StartTools } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import { appendEvent, getHumanRequest, RequestClosedError } from '../store/repo.js';
@@ -82,6 +84,8 @@ export interface TaskRunnerDeps {
   onNotice?: (text: string) => void;
   /** How the nodes' CLIs run when `exec` is left out: persistent sessions (the default, D1) or one process per turn. */
   sessions?: SessionsMode;
+  /** Drafts memory cards from the user's messages (a question's answer here) and is handed to the curator of each task. */
+  cards?: CardService; drafter?: Drafter;
 }
 
 interface Active {
@@ -131,7 +135,7 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
           startTools: deps.startTools ?? startToolServer, human,
           limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax },
           turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
-          signal: ac.signal, onNotice,
+          signal: ac.signal, onNotice, ...(deps.drafter ? { drafter: deps.drafter } : {}),
           onControl: (control, taskId) => { me.control = control; me.taskId = taskId; resolve({ taskId }); },
         });
         me.result = run;
@@ -160,6 +164,10 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
       if (rec.status !== 'open') throw new RequestClosedError(requestId, rec.status);
       if (!active || active.taskId !== rec.taskId) throw new ConflictError('the task of this request is not run by this service');
       human.respond(requestId, response);
+      // An answer to a question is the user talking to a node: it may hold a correction.
+      if (rec.kind === 'question' && rec.nodeId && 'answer' in response && typeof response.answer === 'string') {
+        deps.cards?.userMessage({ taskId: rec.taskId, nodeId: rec.nodeId, text: response.answer });
+      }
     },
     running: () => (active && active.taskId !== null ? [active.taskId] : []),
     async closeAll() {
