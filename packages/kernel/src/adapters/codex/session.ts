@@ -115,8 +115,8 @@ export async function openCodexSession(o: SessionOpen): Promise<AgentSession> {
   return s.session;
 }
 
-/** An interjected text the running turn has not taken in yet. */
-interface Pending { id: string; text: string; steered: boolean }
+/** An interjected text the running turn has not taken in yet; `kernel`: the kernel's own text (never undelivered, never a follow-up). */
+interface Pending { id: string; text: string; steered: boolean; kernel: boolean }
 
 interface Turn extends TurnBase {
   /** The Codex turn running now; undefined while its turn/start is unanswered. */
@@ -150,12 +150,16 @@ function createCodexSession(o: SessionOpen) {
     }, RPC_TIMEOUT_MS).catch(() => undefined); // refused (e.g. the turn just ended): it stays pending → follow-up turn
   };
 
-  /** A Codex turn of `t` ended: finish `t`, or start a follow-up turn with the interjections it did not take in. */
+  /**
+   * A Codex turn of `t` ended: finish `t`, or start a follow-up turn with the user's interjections it did not take in.
+   * The kernel's texts it did not take in are dropped: they never start or join a follow-up turn.
+   */
   const codexTurnEnded = (t: Turn, completed: TurnCompleted | undefined) => {
     t.lastCompleted = completed;
-    if (!t.stop && pending.length > 0) {
-      const text = pending.map((p) => p.text).join('\n\n');
-      t.followUp = pending;
+    const user = pending.filter((p) => !p.kernel);
+    if (!t.stop && user.length > 0) {
+      const text = user.map((p) => p.text).join('\n\n');
+      t.followUp = user;
       pending = [];
       startCodexTurn(t, text);
       return;
@@ -265,8 +269,8 @@ function createCodexSession(o: SessionOpen) {
       },
       // Interjections are left pending at the end only when the turn was stopped or failed (otherwise they start a
       // follow-up turn): they never reached the model and are reported back, in the order sent. So are those moved into
-      // a follow-up turn that never started (they were sent before the ones still pending).
-      undelivered: (t) => [...(t.followUp ?? []), ...pending].map((p) => p.text),
+      // a follow-up turn that never started (they were sent before the ones still pending). The kernel's texts are not.
+      undelivered: (t) => [...(t.followUp ?? []), ...pending].filter((p) => !p.kernel).map((p) => p.text),
       onFinish: (t) => {
         for (const ac of t.approvals) ac.abort();
         t.approvals.clear();
@@ -309,10 +313,10 @@ function createCodexSession(o: SessionOpen) {
     get sessionId() { return threadId; },
     get alive() { return life.alive; },
     turn: (prompt, opts) => life.turn(prompt, opts),
-    interject(text: string) {
+    interject(text: string, opts?: { kernel?: boolean }) {
       const t = life.interjectable();
       if (!t) return 'no_turn';
-      const p: Pending = { id: randomUUID(), text, steered: false };
+      const p: Pending = { id: randomUUID(), text, steered: false, kernel: opts?.kernel === true };
       pending.push(p);
       if (t.turnId !== undefined) steer(t, p); // otherwise once the turn id is known
       return 'sent';

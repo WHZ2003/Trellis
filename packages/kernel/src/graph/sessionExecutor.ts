@@ -20,7 +20,7 @@ export const SESSION_MAX_IDLE = 4;
  * session was started with (see `spawnKey`). `lastUsed` orders the sessions by when their last turn ended.
  */
 interface Entry {
-  session: AgentSession; busy: number; spawn: string; lastUsed: number; timer?: NodeJS.Timeout;
+  session: AgentSession; vendor: Vendor; busy: number; spawn: string; lastUsed: number; timer?: NodeJS.Timeout;
   /** The `onEvent` of the turn in flight; the session's events go there after they are persisted. */
   turnEvent?: (e: AgentEvent) => void;
 }
@@ -115,7 +115,8 @@ export function createSessionExecutor(deps: {
         },
       };
       if (input.approve) o.approve = input.approve;
-      const entry: Entry = { session: await open(node.vendor as Vendor, o), busy: 1, spawn, lastUsed: clock };
+      const vendor = node.vendor as Vendor;
+      const entry: Entry = { session: await open(vendor, o), vendor, busy: 1, spawn, lastUsed: clock };
       entryRef = entry;
       pool.set(node.id, entry);
       return entry;
@@ -199,6 +200,19 @@ export function createSessionExecutor(deps: {
       emit(nodeId, note);
       try { entry.turnEvent?.(note); } catch { /* a faulty consumer must not break the turn */ }
       return 'sent';
+    },
+
+    // Only a Codex session takes the kernel's text mid-turn (Claude nodes get shared memory through their hooks). Unlike
+    // interject, nothing is persisted here (the memory service records its own memory_injected event) and a text the
+    // turn never took in is dropped by the session, never kept as undelivered.
+    steer(nodeId: string, text: string): InterjectResult {
+      const entry = pool.get(nodeId);
+      if (!entry || entry.vendor !== 'codex' || entry.busy === 0 || perTurn.has(nodeId) || !entry.session.alive) return 'no_turn';
+      try {
+        return entry.session.interject(text, { kernel: true }) === 'sent' ? 'sent' : 'no_turn';
+      } catch {
+        return 'no_turn';
+      }
     },
 
     takeUndelivered(nodeId: string): string[] {

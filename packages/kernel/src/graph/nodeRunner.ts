@@ -30,6 +30,11 @@ export interface TurnExecutor {
   run(input: TurnInput): Promise<TurnOutcome>;
   /** Sends the user's words into the node's turn in flight (D3); 'no_turn' (and nothing done) when there is none. */
   interject?(nodeId: string, text: string): InterjectResult;
+  /**
+   * Sends the kernel's text (shared memory) into the node's turn in flight; it is neither persisted as a prompt event nor
+   * kept as undelivered. 'no_turn' when there is no turn or the node's session cannot take it.
+   */
+  steer?(nodeId: string, text: string): InterjectResult;
   /** Closes the node's persistent session, if any; idempotent, never rejects. */
   release?(nodeId: string): Promise<void>;
   /**
@@ -124,7 +129,10 @@ type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFi
   /** R9: true while the node's question to the user is unanswered (or its answer not yet delivered). */
   awaitingAnswer?: () => boolean;
   /** D4: where the node's vendor approvals go (a Codex node in an interactive run); passed into each turn. */
-  approve?: ApproveFn };
+  approve?: ApproveFn;
+  /** Passed into each turn: the shared-memory core block file and the consumer of the turn's events. */
+  systemPromptFile?: string;
+  onEvent?: (e: AgentEvent) => void };
 type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string) => NodeRunResult;
 
 /**
@@ -189,6 +197,8 @@ async function loop(
     };
     if (cfg.mcp) input.mcp = cfg.mcp;
     if (cfg.approve) input.approve = cfg.approve;
+    if (cfg.systemPromptFile) input.systemPromptFile = cfg.systemPromptFile;
+    if (cfg.onEvent) input.onEvent = cfg.onEvent;
     const outcome = await exec.run(input);
     if (outcome.sessionId && outcome.sessionId !== current.sessionId) setNodeSession(db, node.id, outcome.sessionId);
     if (outcome.canceled || cfg.signal.aborted) return stopped(state.gate);

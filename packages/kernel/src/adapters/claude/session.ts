@@ -168,7 +168,9 @@ function createClaudeSession(o: SessionOpen): AgentSession {
     get sessionId() { return sessionId; },
     get alive() { return life.alive; },
     turn: (prompt, opts) => life.turn(prompt, opts),
-    interject: (text) => (life.interjectable() && send(text, true) !== undefined ? 'sent' : 'no_turn'),
+    // The kernel steers only Codex nodes (Claude gets shared memory through its hooks), so a kernel text is treated
+    // like any other interjection here.
+    interject: (text, _opts) => (life.interjectable() && send(text, true) !== undefined ? 'sent' : 'no_turn'),
     close: () => life.close(),
   };
 }

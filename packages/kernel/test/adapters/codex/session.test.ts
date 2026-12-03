@@ -325,6 +325,45 @@ describe('openCodexSession', () => {
     expect(requests('turn/start')).toHaveLength(1); // a stopped turn starts no follow-up turn with them
   }, 20_000);
 
+  test('a kernel interjection is not reported undelivered and starts no follow-up turn when the turn ends first', async () => {
+    // The server refuses every steer, so each interjection is still pending when its turn ends.
+    const { session, events, requests } = await open({ FAKE_ITEM_MS: '1000', FAKE_STEER_FAIL: '1' });
+    const toolCalls = () => events.filter((e) => e.kind === 'tool_call').length;
+    const p = session.turn('first', opts());
+    await waitFor(() => toolCalls() === 1, 10_000);
+    expect(session.interject('memory 1', { kernel: true })).toBe('sent');
+    await waitFor(() => requests('turn/steer').length === 1, 10_000);
+    const first = await p;
+    expect(first).toMatchObject({ ok: true, finalText: 'got: first; approval=none' });
+    expect(first).not.toHaveProperty('undelivered');
+    expect(requests('turn/start')).toHaveLength(1);
+    expect(requests('turn/steer').map((m) => m.params!.input)).toEqual([text('memory 1')]);
+
+    // Next to the user's words, only the user's text starts the follow-up turn; the kernel's is dropped.
+    const q = session.turn('second', opts());
+    await waitFor(() => toolCalls() === 2, 10_000);
+    expect(session.interject('memory 2', { kernel: true })).toBe('sent');
+    expect(session.interject('user words')).toBe('sent');
+    const second = await q;
+    expect(second).toMatchObject({ ok: true, finalText: 'got: user words; approval=none' });
+    expect(second).not.toHaveProperty('undelivered');
+    expect(requests('turn/start').map((m) => m.params)).toEqual([
+      { threadId: 'thr-1', input: text('first') }, { threadId: 'thr-1', input: text('second') },
+      { threadId: 'thr-1', input: text('user words') },
+    ]);
+
+    // A stopped turn reports the user's interjection as undelivered, never the kernel's.
+    const ac = new AbortController();
+    const r = session.turn('third', opts(60_000, ac.signal));
+    await waitFor(() => toolCalls() === 4, 10_000);
+    expect(session.interject('memory 3', { kernel: true })).toBe('sent');
+    expect(session.interject('user 3')).toBe('sent');
+    await waitFor(() => requests('turn/steer').length === 5, 10_000);
+    ac.abort();
+    expect(await r).toMatchObject({ ok: false, canceled: true, undelivered: ['user 3'] });
+    expect(requests('turn/start')).toHaveLength(4);
+  }, 20_000);
+
   test('an interjection the turn took in is not reported as undelivered when the turn is then aborted', async () => {
     const { session, events, requests } = await open({ FAKE_ITEM_MS: '30000' });
     const ac = new AbortController();

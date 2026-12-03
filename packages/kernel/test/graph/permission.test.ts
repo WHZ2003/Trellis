@@ -151,7 +151,8 @@ async function codexGraph(human: HumanChannel, child: (i: TurnInput) => Promise<
   const host = memoryToolHost();
   const exec = scriptedExecutor(async (i) => {
     if (i.node.key !== 'master') return child(i);
-    if (i.prompt.startsWith('[from: kernel]\nYou are the master agent')) await host.handlers().planSubmit(i.node.id, PLAN);
+    // A Codex master's planning prompt starts with the shared-memory core block.
+    if (i.prompt.includes('[from: kernel]\nYou are the master agent')) await host.handlers().planSubmit(i.node.id, PLAN);
     else if (i.prompt.startsWith('[from: kernel]\nChild nodes have finished')) {
       await host.handlers().taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
     }

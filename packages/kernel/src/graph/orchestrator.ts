@@ -2,6 +2,8 @@ import type { InterjectResult } from '../adapters/session.js';
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
 import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
+import { startMemoryRun, type MemoryRun } from '../memory/service.js';
+import type { Drafter } from '../memory/types.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import {
@@ -35,6 +37,8 @@ export interface GraphRunInput {
   onNotice?: (text: string, at: { taskId: string; masterNodeId: string }) => void;
   /** Receives the user's step-in controls once the task exists; they work until the run ends. */
   onControl?: (c: GraphControl, taskId: string) => void;
+  /** The drafting model (for the curator); without it no curator runs at the end of the task. */
+  drafter?: Drafter;
 }
 
 export interface GraphRunResult {
@@ -129,6 +133,8 @@ class GraphRun implements StepInHost {
   /** R9: the nodes' requests that do not hold up their turns; only in an interactive run. */
   flow: HumanFlow | null = null;
   handlers: HandlerContext | null = null;
+  /** The run's shared memory: the core block, each child's start section, and what Codex nodes touch mid-turn. */
+  private memory: MemoryRun | null = null;
   /** What the user says to nodes, and how it reaches them. */
   private readonly steps = new StepIn(this);
   /** Takes the user's controls while the loop runs. */
@@ -241,10 +247,16 @@ class GraphRun implements StepInHost {
     this.stall = new StallWatch(db, task.id, master.id, this.limits);
     this.merges = new ChildMerges({ db, taskId: task.id }, (child, report) => this.childMerged(child, report));
     this.flow = input.human.headless ? null : new HumanFlow(db, task.id, this.ac.signal, (e) => this.queue.push(e));
+    this.memory = startMemoryRun({
+      db, taskId: task.id, repoPath: input.repoPath, dataDir: input.dataDir,
+      steer: (id, text) => this.turns.executor.steer?.(id, text) ?? 'no_turn',
+      notice: (t) => this.notice(t), drafter: input.drafter,
+    });
     this.handlers = {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
       masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, state: this.state,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
+      memory: this.memory,
     };
     this.host = await input.startTools(createToolHandlers(this.handlers));
     this.plannerEndpoint = this.host.register(master.id, 'planner');
@@ -259,11 +271,14 @@ class GraphRun implements StepInHost {
 
   private async loop(): Promise<Ending> {
     const { limits, input } = this;
-    let ending = this.startMaster(tag('kernel', renderPlannerPrompt({
+    const planner = tag('kernel', renderPlannerPrompt({
       taskText: input.taskText,
       limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: input.vendors },
       platform: process.platform,
-    })), 'plan');
+    }));
+    // Claude reads the memory core block from its system prompt file; Codex has none, so it leads the first prompt.
+    let ending = this.startMaster(input.masterVendor === 'codex'
+      ? `${tag('kernel', this.memory!.coreText)}\n\n${planner}` : planner, 'plan');
     for (;;) {
       if (this.stopReason) return { kind: 'stop', reason: this.stopReason };
       if (ending) return ending;
@@ -451,9 +466,11 @@ class GraphRun implements StepInHost {
     this.state.round = this.rounds;
     this.turnKind = kind;
     const node = getNode(this.db, this.masterId)!;
+    const memory = this.memory!;
     const turn: TurnInput = {
       node, prompt, resume: node.sessionId !== null, autonomy: 'edits', mcp: this.plannerEndpoint!, allowCommands: [],
       noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: this.ac.signal,
+      systemPromptFile: memory.coreFile, onEvent: (e) => memory.observe(node.id, e),
     };
     const approve = this.approveFor(node);
     if (approve) turn.approve = approve;
@@ -472,7 +489,10 @@ class GraphRun implements StepInHost {
     return null;
   }
 
-  /** Worktree off the parent's current commit (a new branch, or detached for read-only nodes), then run to the gate. */
+  /**
+   * Worktree off the parent's current commit (a new branch, or detached for read-only nodes), then run to the gate. The
+   * first prompt is the brief, after the memory core block for a Codex node, followed by the shared memory relevant to it.
+   */
   private async startNode(id: string): Promise<void> {
     const { db } = this;
     const node = getNode(db, id)!;
@@ -493,7 +513,34 @@ class GraphRun implements StepInHost {
       this.reports.push(buildChildReport({ node: failed, changedFiles: [], gate: null, error, status: 'failed' }));
       return;
     }
-    this.launch(started, { prompt: started.brief, resume: false });
+    this.launch(started, { prompt: await this.firstPrompt(started), resume: false });
+  }
+
+  /** A child's first prompt: (Codex only) the memory core block, the brief, then the memory start section when there is one. */
+  private async firstPrompt(node: NodeRecord): Promise<string> {
+    const memory = this.memory!;
+    const parts = node.vendor === 'codex' ? [tag('kernel', memory.coreText)] : [];
+    parts.push(node.brief);
+    try {
+      const section = await memory.startSection(node, {
+        text: `${node.brief}\n${node.doneCommands.join('\n')}`, relatedKeys: this.relatedKeys(node),
+      });
+      if (section) parts.push(section);
+    } catch (e) {
+      this.notice(`Trellis could not select shared memory for node ${node.key ?? node.id.slice(0, 8)}: ${errText(e)}`);
+    }
+    return parts.join('\n\n');
+  }
+
+  /** The keys of the nodes `node` depends on and of its current-version siblings: whose decisions it should know. */
+  private relatedKeys(node: NodeRecord): string[] {
+    const nodes = listNodes(this.db, this.taskId);
+    const superseded = supersededIds(nodes);
+    const deps = new Set(listEdges(this.db, this.taskId)
+      .filter((e) => e.kind === 'depends_on' && e.from === node.id).map((e) => e.to));
+    const related = nodes.filter((n) => n.id !== node.id
+      && (deps.has(n.id) || (n.parentId === node.parentId && !superseded.has(n.id))));
+    return [...new Set(related.map((n) => n.key ?? n.id.slice(0, 8)))];
   }
 
   /** A failed child the master reopened: it resumes its session in its own worktree with the parent's message. */
@@ -513,11 +560,13 @@ class GraphRun implements StepInHost {
     const ac = new AbortController();
     this.runAcs.set(node.id, ac);
     const approve = this.approveFor(node);
+    const memory = this.memory!;
     this.runs.set(node.id, runNodeUntilGate({ db: this.db, exec: this.turns.executor }, node, first, {
       autonomy: input.autonomy, mcp, noSubagents: true, gateFixMax: this.limits.gateFixMax,
       checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: input.turnTimeoutMs,
       signal: AbortSignal.any([this.ac.signal, ac.signal]),
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
+      systemPromptFile: memory.coreFile, onEvent: (e) => memory.observe(node.id, e),
       ...(approve ? { approve } : {}),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
     return true;

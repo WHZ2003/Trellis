@@ -39,7 +39,7 @@ const executorKind = (): 'session' | 'per-turn' => {
   expect(exec).toBeDefined();
   const methods = Object.keys(exec!).sort();
   if (methods.join() === 'run') return 'per-turn';
-  expect(methods).toEqual(['interject', 'release', 'run', 'takeUndelivered']);
+  expect(methods).toEqual(['interject', 'release', 'run', 'steer', 'takeUndelivered']);
   return 'session';
 };
 

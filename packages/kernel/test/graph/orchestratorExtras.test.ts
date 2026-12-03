@@ -383,7 +383,10 @@ test('node_rerun creates version 2 on a new branch and moves pending dependents'
   expect(a2!.brief).toContain('gate failed after 0 fix attempts');
   const aCalls = h.childCalls('a');
   expect(aCalls).toHaveLength(2);
-  expect(aCalls[1]).toMatchObject({ resume: false, prompt: a2!.brief, node: { id: a2!.id, vendor: 'codex' } });
+  expect(aCalls[1]).toMatchObject({ resume: false, node: { id: a2!.id, vendor: 'codex' } });
+  // A Codex node's first prompt is its brief after the shared-memory core block.
+  const core = fs.readFileSync(path.join(dataDir, 'memory', r.taskId, 'core.md'), 'utf8');
+  expect(aCalls[1]!.prompt).toBe(`${tag('kernel', core)}\n\n${a2!.brief}`);
   const b = childByKey(r.taskId, 'b')[0]!;
   expect(listEdges(db, r.taskId).filter((e) => e.from === b.id && e.kind === 'depends_on').map((e) => e.to)).toEqual([a2!.id]);
   expect(listEdges(db, r.taskId)).toContainEqual({ from: r.masterNodeId, to: a2!.id, kind: 'dispatch' });

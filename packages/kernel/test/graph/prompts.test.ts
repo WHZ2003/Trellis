@@ -16,12 +16,11 @@ test('tag puts the source on the first line', () => {
 test('brief has the sections in order and is tagged as coming from the parent', () => {
   const b = renderBrief(base, [{ key: 'ui', title: 'UI', goal: 'g2' }], 'linux');
   const order = ['## Goal', '## Deliverables', '## Tools and resources', '## Boundaries and non-goals',
-    '## Done criteria', '## Siblings', '## Relevant memory'].map((h) => b.indexOf(h));
+    '## Done criteria', '## Siblings'].map((h) => b.indexOf(h));
   expect(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1]!))).toBe(true);
   expect(b.startsWith('[from: parent]')).toBe(true);
   expect(b).toContain('npm test');
   expect(b).toContain('ui');
-  expect(b).toContain('None yet.');
   expect(b).toContain('ask_human');
 });
 

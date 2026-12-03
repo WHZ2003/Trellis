@@ -28,8 +28,13 @@ export interface AgentSession {
    *  An aborted signal interrupts through the protocol (D5) → outcome.canceled; the timeout → outcome.timedOut. A turn
    *  stopped or failed before it took in every interjection reports those texts as outcome.undelivered. */
   turn(prompt: string, opts: { timeoutMs: number; signal: AbortSignal }): Promise<TurnOutcome>;
-  /** While a turn() is in flight, sends the text into it and returns 'sent'; otherwise sends nothing and returns 'no_turn'. */
-  interject(text: string): InterjectResult;
+  /**
+   * While a turn() is in flight, sends the text into it and returns 'sent'; otherwise sends nothing and returns 'no_turn'.
+   * `kernel`: the kernel's own text (shared memory). It is never reported undelivered and never starts or joins a follow-up
+   * turn: if the turn ends before taking it in, it is dropped. Sessions that do not take kernel texts treat it as a normal
+   * interjection.
+   */
+  interject(text: string, opts?: { kernel?: boolean }): InterjectResult;
   /** Ends the session: interrupts a turn in flight (it resolves canceled) and ends the process. Idempotent, never rejects. */
   close(): Promise<void>;
 }

@@ -42,8 +42,10 @@ class FakeSession implements AgentSession {
     this.next = undefined;
     return { ...OK, ...(this.sessionId ? { sessionId: this.sessionId } : {}), ...over };
   }
-  interject(text: string): InterjectResult {
-    if (this.interjectResult === 'sent') this.interjected.push(text);
+  /** Kernel interjections (steers), kept apart from the user's. */
+  kernelInterjected: string[] = [];
+  interject(text: string, opts?: { kernel?: boolean }): InterjectResult {
+    if (this.interjectResult === 'sent') (opts?.kernel ? this.kernelInterjected : this.interjected).push(text);
     return this.interjectResult;
   }
   async close(): Promise<void> { this.closes++; this.alive = false; }
@@ -228,6 +230,33 @@ test("interject sends to the session and persists an interjected prompt; 'no_tur
   const before = kinds().length;
   expect(exec.interject(node.id, 'late')).toBe('no_turn');
   expect(kinds()).toHaveLength(before);
+  await exec.release(node.id);
+});
+
+test("steer sends a kernel interjection only into a Codex node's turn in flight and persists nothing", async () => {
+  const cx = createNode(db, { taskId: node.taskId, parentId: null, role: 'worker', vendor: 'codex', model: null, brief: 'b', cwd: repoDir, key: 'cx', title: 'C' });
+  const p = pool((o) => {
+    const s = new FakeSession(o);
+    s.emitDuring = [{ kind: 'assistant_text', text: 'working' }];
+    return s;
+  });
+  const exec = createSessionExecutor({ db, openSession: p.openSession });
+  const during: InterjectResult[] = [];
+  const steerOn = (id: string) => (e: AgentEvent): void => { if (e.kind === 'assistant_text') during.push(exec.steer(id, `memory for ${id}`)); };
+  expect(exec.steer(cx.id, 'early')).toBe('no_turn');
+  await exec.run(input({ node: cx, onEvent: steerOn(cx.id) }));
+  expect(during).toEqual(['sent']);
+  expect(p.opened[0]!.kernelInterjected).toEqual([`memory for ${cx.id}`]);
+  expect(p.opened[0]!.interjected).toEqual([]);
+  expect(listEvents(db, cx.id).map((e) => e.event)).toEqual([{ kind: 'prompt', text: 'hello' }, { kind: 'assistant_text', text: 'working' }]);
+  expect(exec.steer(cx.id, 'idle')).toBe('no_turn'); // the session is live, but no turn is in flight
+  expect(p.opened[0]!.kernelInterjected).toHaveLength(1);
+  expect(exec.takeUndelivered(cx.id)).toEqual([]);
+  // A Claude node's session is never steered.
+  await exec.run(input({ onEvent: steerOn(node.id) }));
+  expect(during).toEqual(['sent', 'no_turn']);
+  expect(p.opened[1]!.kernelInterjected).toEqual([]);
+  await exec.release(cx.id);
   await exec.release(node.id);
 });
 
