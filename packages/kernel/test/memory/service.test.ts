@@ -178,6 +178,24 @@ test('an entry already given in the start section is not injected again by the h
   expect(Object.keys(await run.hook(n.id, readHook()))).toEqual(['hookSpecificOutput']);
 });
 
+test('entries dropped by the brief budget are not seen and are injected later by the hook', async () => {
+  const n = mkNode('api');
+  const ids = Array.from({ length: 20 }, () => insertEntry(db, correction({ title: 'x'.repeat(500) }), 'user').id);
+  const section = await run.startSection(n, { text: 'Fix src/auth/login.ts', relatedKeys: [] });
+  const shown = ids.filter((id) => section.includes(`\n[${id}] correction`));
+  const dropped = ids.filter((id) => !shown.includes(id));
+  expect(shown.length).toBeGreaterThan(0);
+  expect(dropped.length).toBeGreaterThan(0);
+  expect(listReads(db, { nodeId: n.id }).map((r) => r.entryId).sort()).toEqual([...shown].sort());
+  expect(metrics('memory_hit').length).toBe(shown.length);
+  const ev = events(getNode(db, n.id)!)[0] as { entries: { id: string }[] };
+  expect(ev.entries.map((x) => x.id).sort()).toEqual([...shown].sort());
+  const out = await run.hook(n.id, readHook()) as { hookSpecificOutput: { additionalContext: string } };
+  const ctx = out.hookSpecificOutput.additionalContext;
+  expect(dropped.some((id) => ctx.includes(`[${id}] correction`))).toBe(true);
+  expect(shown.some((id) => ctx.includes(`\n[${id}] correction`))).toBe(false);
+});
+
 test('hook SessionStart compact re-injects what the node had seen', async () => {
   const n = mkNode('api');
   insertEntry(db, correction(), 'user');

@@ -248,10 +248,12 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     const touch = touchFromText(spec.text, roots(node));
     const picked = await selectForBrief(scope, node.cwd, touch, spec.relatedKeys);
     if (picked.length === 0) return '';
-    delivered(node, 'brief', picked);
     const corrections = picked.filter((p) => p.entry.type === 'correction').map((p) => p.entry);
     const decisions = picked.filter((p) => p.entry.type !== 'correction').map((p) => p.entry);
-    return tag('kernel', `## Relevant memory\n${renderBriefMemory(corrections, decisions)}`);
+    const rendered = renderBriefMemory(corrections, decisions);
+    // Only entries whose kernel header line made it into the text count as delivered (the budget may drop the rest).
+    delivered(node, 'brief', picked.filter((p) => rendered.includes(`\n[${p.entry.id}] `) || rendered.startsWith(`[${p.entry.id}] `)));
+    return tag('kernel', `## Relevant memory\n${rendered}`);
   }
 
   const tools: MemoryToolHandlers = {
