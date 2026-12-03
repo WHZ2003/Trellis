@@ -411,7 +411,9 @@ test('tool replies carry pending memory except permission, and memory tools say 
 
 test('a Claude node that read files with no hook call gets one notice per run', async () => {
   const notices: string[] = [];
-  const r = startMemoryRun({ db, taskId, repoPath: repo, dataDir: path.join(tmp, 'data'), notice: (t) => notices.push(t) });
+  // Its own data dir: rewriting the core.md the beforeEach run just wrote can fail on Windows (a scanner holds it), and
+  // that notice would be counted here (F15).
+  const r = startMemoryRun({ db, taskId, repoPath: repo, dataDir: path.join(tmp, 'data-hooks'), notice: (t) => notices.push(t) });
   const n = mkNode('api');
   const other = mkNode('web');
   const codex = mkNode('cx', 'codex');

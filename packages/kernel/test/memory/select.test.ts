@@ -143,7 +143,8 @@ test('selectCore returns pinned and active user-verified corrections ordered by 
   expect(core.corrections.map((e) => e.id)).not.toContain(other.id);
 });
 
-test('selection over 3000 entries stays under 1 s', async () => {
+// The bound only guards against quadratic behaviour; it is loose so a loaded machine running the full suite passes (F15).
+test('selection over 3000 entries stays under 3 s', async () => {
   db.exec('BEGIN');
   for (let i = 0; i < 3000; i++) {
     insertEntry(db, mk({ title: `e${i}`, triggers: { paths: [`pkg${i}/**`], symbols: [`sym${i}`], keywords: [`kw${i}`] } }), i % 2 ? 'user' : 'agent');
@@ -152,7 +153,7 @@ test('selection over 3000 entries stays under 1 s', async () => {
   const t0 = Date.now();
   await selectForTouch(s, s.repoPath, { paths: ['pkg7/x.ts'], text: 'hello sym9' }, new Set());
   await selectForBrief(s, s.repoPath, touch, ['n1']);
-  expect(Date.now() - t0).toBeLessThan(1000);
+  expect(Date.now() - t0).toBeLessThan(3000);
 });
 
 test('arbitration scans every text field of an agent entry', async () => {

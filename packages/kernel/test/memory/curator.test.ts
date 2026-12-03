@@ -211,8 +211,10 @@ test('end() runs the curator once, only for interactive runs with a drafter, and
   insertEntry(db, withPath('a/**'), 'agent');
   let calls = 0;
   const notices: string[] = [];
+  let runs = 0;
+  // each run writes its core.md in a data dir of its own: rewriting one just written can fail on Windows (F15)
   const mk = (drafter?: Drafter) => startMemoryRun({
-    db, taskId, repoPath: path.join(tmp, 'repo'), dataDir: path.join(tmp, 'data'), notice: (t) => notices.push(t), ...(drafter ? { drafter } : {}),
+    db, taskId, repoPath: path.join(tmp, 'repo'), dataDir: path.join(tmp, `data${++runs}`), notice: (t) => notices.push(t), ...(drafter ? { drafter } : {}),
   });
   const counting: Drafter = async () => { calls++; return { text: JSON.stringify({ duplicate: true, merged }), costUsd: null }; };
   await mk(counting).end({ interactive: false, canceled: false });
