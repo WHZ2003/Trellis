@@ -183,3 +183,12 @@ test("the message box of a running node shows the interject hint; a paused node'
   mount(node({ status: 'paused' }));
   expect(screen.queryByText(S.actions.interjectHint)).toBeNull();
 });
+
+test('the running master gets no interject hint: it hears the message at its next turn (R10)', () => {
+  for (const status of ['running', 'needs_attention'] as const) {
+    mount(node({ id: 'm', key: 'master', parentId: null, depth: 0, role: 'orchestrator', status }));
+    expect(screen.getByLabelText(S.actions.message)).toBeTruthy(); // it can still be messaged
+    expect(screen.queryByText(S.actions.interjectHint)).toBeNull();
+    cleanup();
+  }
+});

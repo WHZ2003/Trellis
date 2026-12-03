@@ -167,7 +167,8 @@ export function Actions(props: { api: Pick<Api, 'nodeAction'>; node: NodeView; t
         <label className="field"><span>{S.actions.message}</span>
           <textarea rows={2} value={message} placeholder={S.actions.messagePlaceholder} disabled={!can.message}
             onChange={(e) => setMessage(e.target.value)} /></label>
-        {(node.status === 'running' || node.status === 'needs_attention') && <p className="muted">{S.actions.interjectHint}</p>}
+        {/* D3: only a child takes the message into its turn in flight; the master hears it at its next turn (R10). */}
+        {!master && (node.status === 'running' || node.status === 'needs_attention') && <p className="muted">{S.actions.interjectHint}</p>}
         <div className="form-actions">
           <button type="submit" className="btn btn-primary" disabled={busy || !can.message || message.trim() === ''}>{S.actions.send}</button>
         </div>
