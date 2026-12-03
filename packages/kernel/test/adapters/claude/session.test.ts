@@ -111,6 +111,37 @@ describe('openClaudeSession', () => {
     expect(completed(events)).toHaveLength(2);
   }, 20_000);
 
+  const NO_ECHO = 'Claude CLI did not echo stdin messages; interjections are tracked less precisely';
+
+  test('F2: a CLI that does not echo stdin messages still ends each turn at its result, with one notice', async () => {
+    const { session, events } = await open({ FAKE_NO_ECHO: '1' });
+    const a = await session.turn('first', opts(3_000));
+    expect(a).toMatchObject({ ok: true, finalText: 'got: first', timedOut: false, sessionId: 's-1' });
+    const b = await session.turn('second', opts(3_000));
+    expect(b).toMatchObject({ ok: true, finalText: 'got: second', timedOut: false });
+    expect(events.filter((e) => e.kind === 'notice')).toEqual([{ kind: 'notice', level: 'warning', message: NO_ECHO }]);
+    expect(session.alive).toBe(true);
+  }, 20_000);
+
+  test('F2: without echoes a queued interjection still keeps the turn open, and a stopped turn reports nothing undelivered', async () => {
+    const { session, events } = await open({ FAKE_NO_ECHO: '1', FAKE_TEXT_MS: '1000', FAKE_SLOW_FROM: '2' });
+    const working = () => events.filter((e) => e.kind === 'assistant_text' && e.text === 'working').length;
+    expect(await session.turn('first', opts(3_000))).toMatchObject({ ok: true, finalText: 'got: first' });
+    const p = session.turn('second', opts());
+    await waitFor(() => working() === 1, 10_000);
+    expect(session.interject('third')).toBe('sent'); // queued behind the streaming text: queued_turn_count 1
+    expect(await p).toMatchObject({ ok: true, finalText: 'got: third' });
+    const ac = new AbortController();
+    const stopped = session.turn('fourth', opts(10_000, ac.signal));
+    await waitFor(() => working() === 3, 10_000);
+    expect(session.interject('fifth')).toBe('sent');
+    ac.abort();
+    const out = await stopped;
+    expect(out).toMatchObject({ ok: false, canceled: true });
+    expect(out).not.toHaveProperty('undelivered');
+    expect(events.filter((e) => e.kind === 'notice')).toHaveLength(1);
+  }, 20_000);
+
   test("interject returns 'no_turn' and writes nothing when no turn is in flight", async () => {
     const { session, logged } = await open();
     expect(session.interject('early')).toBe('no_turn');

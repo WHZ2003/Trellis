@@ -7,12 +7,13 @@
 //   FAKE_SLOW_FROM    FAKE_TOOL_MS / FAKE_TEXT_MS apply from turn n on (default 1); earlier turns answer at once
 //   FAKE_EXIT_AFTER   in turn n, write "boom" to stderr and exit 1
 //   FAKE_OMIT_QUEUED  leave queued_turn_count out of results (as if a message arrived just after the result)
+//   FAKE_NO_ECHO      never echo user messages, even with --replay-user-messages (a CLI that stopped echoing)
 //   FAKE_LOG          append {"pid","line"} to this file for every stdin line
 import fs from 'node:fs';
 import readline from 'node:readline';
 
 const env = process.env;
-const replay = process.argv.includes('--replay-user-messages');
+const replay = process.argv.includes('--replay-user-messages') && !env.FAKE_NO_ECHO;
 const caps = (env.FAKE_CAPS ?? 'interrupt_receipt_v1,interrupt_cancel_queued_v1')
   .split(',').map((s) => s.trim()).filter((s) => s.length > 0);
 const sessionId = env.FAKE_SESSION ?? 's-1';
