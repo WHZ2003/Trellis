@@ -37,8 +37,8 @@ export interface MemoryWriteArgs {
 }
 export interface MemoryRun {
   readonly coreText: string;
-  /** `<dataDir>/memory/<taskId>/core.md`, holding coreText. */
-  readonly coreFile: string;
+  /** `<dataDir>/memory/<taskId>/core.md`, holding coreText; null when it could not be written (a notice says so). */
+  readonly coreFile: string | null;
   /**
    * The [from: kernel] memory section that follows a node's first prompt; records the reads and one memory_injected
    * event and makes the selected entries the node's seen set. '' when nothing was selected.
@@ -152,11 +152,12 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
   };
 
   const coreText = renderCore(...(() => { const c = selectCore(scope); return [c.pinned, c.corrections] as const; })());
-  const coreFile = path.join(deps.dataDir, 'memory', taskId, 'core.md');
+  let coreFile: string | null = path.join(deps.dataDir, 'memory', taskId, 'core.md');
   try {
     fs.mkdirSync(path.dirname(coreFile), { recursive: true });
     fs.writeFileSync(coreFile, coreText, 'utf8');
   } catch (e) {
+    coreFile = null; // no turn may point at a file that is not there
     deps.notice(`could not write the shared-memory core file: ${e instanceof Error ? e.message : String(e)}`);
   }
 

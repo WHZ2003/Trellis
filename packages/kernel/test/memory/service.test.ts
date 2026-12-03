@@ -252,8 +252,19 @@ test('coreFile holds coreText and is written under the data dir, not the repo', 
   const r = start();
   expect(r.coreFile).toBe(path.join(tmp, 'data', 'memory', taskId, 'core.md'));
   expect(r.coreText).toContain('Correction index:');
-  expect(fs.readFileSync(r.coreFile, 'utf8')).toBe(r.coreText);
+  expect(fs.readFileSync(r.coreFile!, 'utf8')).toBe(r.coreText);
   expect(fs.readdirSync(repo)).toEqual(['src']);
+});
+
+test('coreFile is null, with a notice, when core.md cannot be written', () => {
+  const dataDir = path.join(tmp, 'blocked');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'memory'), 'a file where the memory directory should be');
+  const notices: string[] = [];
+  const r = startMemoryRun({ db, taskId, repoPath: repo, dataDir, notice: (t) => notices.push(t) });
+  expect(r.coreFile).toBeNull();
+  expect(r.coreText).toContain('Shared memory rules');
+  expect(notices).toEqual([expect.stringMatching(/^could not write the shared-memory core file: /)]);
 });
 
 test('a D4-held entry is never injected by hook, brief, steer or tool reply, and is never auto-activated', async () => {

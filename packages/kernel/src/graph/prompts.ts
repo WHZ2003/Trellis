@@ -35,7 +35,6 @@ export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimit
     'Rules for the plan:',
     '- By default split into one level only. Do not create nested sub-plans unless the work truly needs them.',
     '- Put the user interface and the logic of the same feature in the same node.',
-    '- If sibling nodes share an interface, let one node write the interface first and make the other nodes depend on it with dependsOn.',
     '- If sibling nodes share an interface, tell the node that owns it to record the interface with memory_write (type "decision") before it finishes, and make the others depend on it.',
     `- Every node that writes code must give check commands in doneCommands. They must be non-interactive and finish within 10 minutes. ${checkShellNote(input.platform)}`,
     '- Use a read-only node (readOnly: true, no doneCommands) for research.',

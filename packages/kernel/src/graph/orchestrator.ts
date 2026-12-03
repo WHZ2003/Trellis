@@ -470,8 +470,9 @@ class GraphRun implements StepInHost {
     const turn: TurnInput = {
       node, prompt, resume: node.sessionId !== null, autonomy: 'edits', mcp: this.plannerEndpoint!, allowCommands: [],
       noSubagents: false, timeoutMs: this.input.turnTimeoutMs, signal: this.ac.signal,
-      systemPromptFile: memory.coreFile, onEvent: (e) => memory.observe(node.id, e),
+      onEvent: (e) => memory.observe(node.id, e),
     };
+    if (memory.coreFile) turn.systemPromptFile = memory.coreFile;
     const approve = this.approveFor(node);
     if (approve) turn.approve = approve;
     this.masterTurn = this.turns.executor.run(turn)
@@ -566,7 +567,8 @@ class GraphRun implements StepInHost {
       checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: input.turnTimeoutMs,
       signal: AbortSignal.any([this.ac.signal, ac.signal]),
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
-      systemPromptFile: memory.coreFile, onEvent: (e) => memory.observe(node.id, e),
+      onEvent: (e) => memory.observe(node.id, e),
+      ...(memory.coreFile ? { systemPromptFile: memory.coreFile } : {}),
       ...(approve ? { approve } : {}),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
     return true;

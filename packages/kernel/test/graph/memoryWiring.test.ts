@@ -177,6 +177,31 @@ test("a Codex child's first prompt starts with the core block; a Claude child's 
   }
 }, T);
 
+test('when core.md cannot be written the run still works and no turn input carries systemPromptFile', async () => {
+  fs.writeFileSync(path.join(dataDir, 'memory'), 'a file where the memory directory should be');
+  insertEntry(db, correction(), 'user');
+  const plan: PlanSpec = { nodes: [
+    spec('cx', { vendor: 'codex', deliverables: 'cx.txt and the login fix in src/auth/login.ts' }),
+    spec('cl', { vendor: 'claude' }),
+  ] };
+  const notices: string[] = [];
+  const h = harness(planThenFinish(plan), writeOwnFile, { masterVendor: 'codex', onNotice: (t) => notices.push(t) });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(notices).toContainEqual(expect.stringMatching(/^could not write the shared-memory core file: /));
+  const calls = [...h.calls('master'), ...h.calls('cx'), ...h.calls('cl')];
+  expect(calls.length).toBeGreaterThanOrEqual(4);
+  for (const call of calls) {
+    expect(call).not.toHaveProperty('systemPromptFile');
+    expect(typeof call.onEvent).toBe('function');
+  }
+  // Codex prompts carry the core text itself, which does not depend on the file.
+  expect(h.calls('master')[0]!.prompt.startsWith('[from: kernel]\nShared memory rules')).toBe(true);
+  expect(h.calls('cx')[0]!.prompt.startsWith('[from: kernel]\nShared memory rules')).toBe(true);
+}, T);
+
 test("a Codex node's shell command on a trigger path steers the correction into its turn; with no turn it is appended to its next Trellis tool reply", async () => {
   const c = insertEntry(db, correction(), 'user');
   const plan: PlanSpec = { nodes: [spec('cx', { vendor: 'codex' }), spec('cy', { vendor: 'codex' })] };
@@ -223,6 +248,9 @@ test('the planner prompt and the brief contain the new memory rules', () => {
   const plannerRule = planner.indexOf('\n- If sibling nodes share an interface, tell the node that owns it to record the interface with memory_write (type "decision") before it finishes, and make the others depend on it.\n');
   expect(rules).toBeGreaterThanOrEqual(0);
   expect(plannerRule).toBeGreaterThan(rules);
+  // It replaces the older interface rule: the plan rules name a shared interface once.
+  expect(planner.match(/If sibling nodes share an interface/g)).toHaveLength(1);
+  expect(planner).not.toContain('let one node write the interface first');
   const brief = renderBrief(spec('api'), [], 'linux');
   const working = brief.indexOf('Working rules:');
   const briefRule = brief.indexOf('\n- Shared memory: entries marked "verified by the user" override what you read. Use memory_search when unsure, and record facts or interface decisions other nodes need with memory_write.\n');
