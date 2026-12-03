@@ -30,20 +30,45 @@ function appliesTo(e: MemoryEntry): string {
   return parts.join('; ');
 }
 
-/** Plain-text rendering of one entry: id, trust label, then the content for its type. */
+const QUOTE = '    | ';
+
+/**
+ * One labelled free-text field. In entries not verified by the user every line is prefixed, so agent text can never
+ * start a line at column 0 and imitate a kernel-written header; runs of blank lines collapse into one.
+ */
+function field(label: string, text: string, verified: boolean): string {
+  if (verified) return `${label}: ${text}`;
+  const out: string[] = [];
+  let blank = false;
+  text.split(/\r?\n/).forEach((l, i) => {
+    const prefix = i === 0 ? `${QUOTE}${label}: ` : QUOTE;
+    if (l.trim() === '' && i > 0) {
+      if (!blank) out.push(QUOTE.trimEnd());
+      blank = true;
+      return;
+    }
+    blank = false;
+    out.push(`${prefix}${l}`);
+  });
+  return out.join('\n');
+}
+
+/**
+ * Plain-text rendering of one entry. The first line (id, type, trust label) is written by the kernel only; the fields
+ * below it are data, and for entries not verified by the user every line of them is quoted with a prefix.
+ */
 export function renderEntry(e: MemoryEntry): string {
-  const head = `[${e.id}] ${trustLabel(e)}`;
-  const lines: string[] = [];
+  const verified = e.trust === 'user_verified';
+  const lines: string[] = [`[${e.id}] ${e.type} ${trustLabel(e)}`, field('Title', e.title, verified)];
   if (e.type === 'correction' && e.correction) {
-    lines.push(`${head} ${e.title}`, `Not: ${e.correction.wrong}`, `Instead: ${e.correction.right}`);
+    lines.push(field('Not', e.correction.wrong, verified), field('Instead', e.correction.right, verified));
     const ap = appliesTo(e);
-    if (ap) lines.push(`Applies to: ${ap}`);
+    if (ap) lines.push(field('Applies to', ap, verified));
   } else if (e.type === 'decision' && e.decision) {
-    lines.push(`${head} ${e.title}`, `Topic: ${e.decision.topic}`, `Owner: ${e.decision.owner}`,
-      `Interface: ${e.decision.signature}`, `Why: ${e.decision.rationale}`);
-  } else {
-    lines.push(`${head} ${e.title}`);
-    if (e.body) lines.push(e.body);
+    lines.push(field('Topic', e.decision.topic, verified), field('Owner', e.decision.owner, verified),
+      field('Interface', e.decision.signature, verified), field('Why', e.decision.rationale, verified));
+  } else if (e.body) {
+    lines.push(field('Body', e.body, verified));
   }
   return lines.join('\n');
 }
@@ -64,30 +89,56 @@ function indexLine(e: MemoryEntry): string {
 }
 
 /**
- * The always-present memory block: fixed rules, pinned entries, then a one-line index of corrections ordered by id.
- * Deterministic. Over CORE_MAX_TOKENS the oldest index lines are dropped and the last line says how many.
+ * The always-present memory block: fixed rules, pinned entries (in id order, while they fit), then a one-line index of
+ * corrections ordered by id. Deterministic and always within CORE_MAX_TOKENS: pinned entries that do not fit become one
+ * "more pinned" line, and the oldest index lines are dropped with a closing "more" line.
  */
 export function renderCore(pinned: MemoryEntry[], corrections: MemoryEntry[]): string {
-  const pins = [...pinned].sort((a, b) => idNum(a.id) - idNum(b.id) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const sorted = [...corrections].sort((a, b) => idNum(a.id) - idNum(b.id));
-  const blocks = [CORE_RULES];
-  if (pins.length > 0) blocks.push(['Pinned memory:', pins.map(renderEntry).join('\n\n')].join('\n'));
-  if (sorted.length === 0) return blocks.join('\n\n');
-  const head = blocks.join('\n\n') + '\n\nCorrection index:\n';
-  const lines = sorted.map(indexLine);
-  const full = head + lines.join('\n');
-  if (estimateTokens(full) <= CORE_MAX_TOKENS) return full;
-  const moreLine = (n: number): string => `- … and ${n} more (use memory_search)`;
-  let used = estimateTokens(head) + estimateTokens(moreLine(lines.length)) + 1;
-  let keep = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const cost = estimateTokens(lines[i]!) + 1;
-    if (used + cost > CORE_MAX_TOKENS) break;
-    used += cost;
-    keep++;
+  const byId = (a: MemoryEntry, b: MemoryEntry): number => idNum(a.id) - idNum(b.id) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const pins = [...pinned].sort(byId).map(renderEntry);
+  const lines = [...corrections].sort(byId).map(indexLine);
+  const cost = (t: string): number => estimateTokens(t) + 1;
+  const pinMore = (n: number): string => `- … and ${n} more pinned entries (use memory_get)`;
+  const idxMore = (n: number): string => `- … and ${n} more (use memory_search)`;
+  let used = cost(CORE_RULES);
+  const sections = [CORE_RULES];
+
+  if (pins.length > 0) {
+    const total = pins.reduce((n, p) => n + cost(p), cost('Pinned memory:'));
+    let kept = pins.length;
+    if (used + total > CORE_MAX_TOKENS) {
+      kept = 0;
+      let u = used + cost('Pinned memory:') + cost(pinMore(pins.length));
+      for (const p of pins) {
+        if (u + cost(p) > CORE_MAX_TOKENS) break;
+        u += cost(p);
+        kept++;
+      }
+    }
+    const shown = pins.slice(0, kept);
+    if (kept < pins.length) shown.push(pinMore(pins.length - kept));
+    if (shown.length > 0 && (kept > 0 || used + cost('Pinned memory:') + cost(shown[0]!) <= CORE_MAX_TOKENS)) {
+      const block = ['Pinned memory:', shown.join('\n\n')].join('\n');
+      sections.push(block);
+      used += cost(block) + 1;
+    }
   }
-  const kept = lines.slice(lines.length - keep);
-  return head + [...kept, moreLine(lines.length - keep)].join('\n');
+
+  if (lines.length > 0) {
+    const heading = 'Correction index:';
+    const room = CORE_MAX_TOKENS - used - cost(heading);
+    let keep = 0;
+    let u = cost(idxMore(lines.length));
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (u + cost(lines[i]!) > room) break;
+      u += cost(lines[i]!);
+      keep++;
+    }
+    const kept = lines.slice(lines.length - keep);
+    if (keep < lines.length) kept.push(idxMore(lines.length - keep));
+    if (keep > 0 || u <= room) sections.push([heading, ...kept].join('\n'));
+  }
+  return sections.join('\n\n');
 }
 
 /** An intro line followed by entries, never longer than INJECT_MAX_CHARS. '' when there are no entries. */

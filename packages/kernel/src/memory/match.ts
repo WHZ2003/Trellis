@@ -198,18 +198,31 @@ export function correctionKey(wrong: string): string {
   return toks.length > 0 ? [...toks].sort().join('|') : normalizeText(wrong);
 }
 
-/** True when text mentions the wrong statement of a correction but not the right one. */
-export function conflictsWithCorrection(text: string, c: { wrong: string; right: string }): boolean {
+/**
+ * Precomputes a correction's token lists once; the returned function tests text the way conflictsWithCorrection does
+ * (mentions the wrong statement but not the right one).
+ */
+export function correctionMatcher(c: { wrong: string; right: string }): (text: string) => boolean {
   const wt = codeTokens(c.wrong);
   const rt = codeTokens(c.right);
-  const mentions = (own: string[], other: string[], full: string): boolean => {
+  const compile = (own: string[], other: string[], full: string): ((text: string) => boolean) => {
     const only = own.filter((x) => !other.includes(x));
-    if (only.length > 0) return only.some((tok) => wholeWord(text, tok));
-    if (own.length > 0) return false;
+    if (only.length > 0) {
+      const res = only.map((tok) => new RegExp(`(?<!${IDENT_CHAR})${escapeRe(tok)}(?!${IDENT_CHAR})`));
+      return (text) => res.some((re) => re.test(text));
+    }
+    if (own.length > 0) return () => false;
     const f = normalizeText(full);
-    return f !== '' && normalizeText(text).includes(f);
+    return (text) => f !== '' && normalizeText(text).includes(f);
   };
-  return mentions(wt, rt, c.wrong) && !mentions(rt, wt, c.right);
+  const mentionsWrong = compile(wt, rt, c.wrong);
+  const mentionsRight = compile(rt, wt, c.right);
+  return (text) => mentionsWrong(text) && !mentionsRight(text);
+}
+
+/** True when text mentions the wrong statement of a correction but not the right one. */
+export function conflictsWithCorrection(text: string, c: { wrong: string; right: string }): boolean {
+  return correctionMatcher(c)(text);
 }
 
 function lastSegment(symbol: string): string {

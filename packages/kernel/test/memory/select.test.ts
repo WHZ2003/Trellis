@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import * as match from '../../src/memory/match.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,11 @@ import { openDb, type Db } from '../../src/store/db.js';
 import { getEntry, insertEntry, setPinned, setStatus, type NewEntry } from '../../src/memory/store.js';
 import { selectCore, selectForBrief, selectForTouch, seenKey, type MemoryScope } from '../../src/memory/select.js';
 import { signatureHash } from '../../src/memory/match.js';
+
+vi.mock('../../src/memory/match.js', async (orig) => {
+  const actual = await orig<typeof import('../../src/memory/match.js')>();
+  return { ...actual, checkCodeRef: vi.fn(actual.checkCodeRef) };
+});
 
 let tmp: string;
 let db: Db;
@@ -127,5 +133,47 @@ test('selection over 3000 entries stays under 1 s', async () => {
   const t0 = Date.now();
   await selectForTouch(s, s.repoPath, { paths: ['pkg7/x.ts'], text: 'hello sym9' }, new Set());
   await selectForBrief(s, s.repoPath, touch, ['n1']);
+  expect(Date.now() - t0).toBeLessThan(1000);
+});
+
+test('arbitration scans every text field of an agent entry', async () => {
+  insertEntry(db, mk(), 'user');
+  const bad = insertEntry(db, mk({ type: 'decision', correction: undefined, title: 'ok', body: 'fine',
+    decision: { topic: 'a', signature: 'sig', rationale: 'we call `oldApi()` here', owner: 'n1' } }), 'agent');
+  expect(ids(await selectForTouch(s, s.repoPath, touch, new Set()))).not.toContain(bad.id);
+});
+
+test('verification never resurrects an entry quarantined while the code ref is being checked', async () => {
+  fs.mkdirSync(path.join(s.repoPath, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(s.repoPath, 'src', 'a.ts'), 'export function login() {}\n');
+  const e = insertEntry(db, mk({ status: 'needs_recheck', codeRefs: [{ file: 'src/a.ts', symbol: 'login' }] }), 'user');
+  const actual = await vi.importActual<typeof import('../../src/memory/match.js')>('../../src/memory/match.js');
+  vi.mocked(match.checkCodeRef).mockImplementationOnce(async (root, ref) => {
+    setStatus(db, [e.id], 'quarantined');
+    return actual.checkCodeRef(root, ref);
+  });
+  expect(ids(await selectForTouch(s, s.repoPath, touch, new Set()))).toEqual([]);
+  expect(getEntry(db, e.id)!.status).toBe('quarantined');
+  const f = insertEntry(db, mk({ codeRefs: [{ file: 'src/gone.ts', symbol: 'login' }] }), 'user');
+  vi.mocked(match.checkCodeRef).mockImplementationOnce(async (root, ref) => {
+    setStatus(db, [f.id], 'archived');
+    return actual.checkCodeRef(root, ref);
+  });
+  await selectForTouch(s, s.repoPath, touch, new Set());
+  expect(getEntry(db, f.id)!.status).toBe('archived');
+});
+
+test('selection with 1000 matching agent entries and 1000 corrections stays under 1 s', async () => {
+  db.exec('BEGIN');
+  for (let i = 0; i < 1000; i++) {
+    insertEntry(db, mk({ correction: { wrong: `use \`old${i}()\``, right: `use \`new${i}()\`` },
+      triggers: { paths: [`zzz${i}/**`], symbols: [], keywords: [] } }), 'user');
+    insertEntry(db, mk({ type: 'decision', correction: undefined, title: `a${i}`, body: `uses new${i}()`, decision: { topic: 't', signature: 's', rationale: 'r', owner: 'n1' } }), 'agent');
+  }
+  db.exec('COMMIT');
+  const t0 = Date.now();
+  const r = await selectForTouch(s, s.repoPath, touch, new Set());
+  await selectForBrief(s, s.repoPath, touch, []);
+  expect(r.length).toBe(5);
   expect(Date.now() - t0).toBeLessThan(1000);
 });

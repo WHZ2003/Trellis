@@ -1,6 +1,6 @@
 import type { Db } from '../store/db.js';
-import { checkCodeRef, conflictsWithCorrection, matchTriggers, type Touch } from './match.js';
-import { listEntries, setStatus, type EntryFilter } from './store.js';
+import { checkCodeRef, correctionKey, correctionMatcher, matchTriggers, type Touch } from './match.js';
+import { getEntry, listEntries, setStatus, type EntryFilter } from './store.js';
 import { INJECT_MAX_ENTRIES } from './render.js';
 import type { MatchKind, MemoryEntry } from './types.js';
 
@@ -41,31 +41,44 @@ function compare(a: Selected, b: Selected): number {
 }
 
 function entryText(e: MemoryEntry): string {
-  return [e.title, e.body, e.decision?.signature ?? ''].join('\n');
+  return [e.title, e.body, e.correction?.wrong, e.correction?.right, e.decision?.topic, e.decision?.signature, e.decision?.rationale]
+    .filter((x): x is string => !!x).join('\n');
 }
 
 /** Drops non-user entries whose text conflicts with a visible active user-verified correction. */
 function arbitrate(all: MemoryEntry[], picked: Selected[]): Selected[] {
-  const rules = all.filter((e) => e.type === 'correction' && e.trust === 'user_verified' && e.status === 'active' && e.correction)
-    .map((e) => e.correction!);
-  if (rules.length === 0) return picked;
+  const byKey = new Map<string, MemoryEntry['correction']>();
+  for (const e of all) {
+    if (e.type === 'correction' && e.trust === 'user_verified' && e.status === 'active' && e.correction) {
+      const k = correctionKey(e.correction.wrong);
+      if (!byKey.has(k)) byKey.set(k, e.correction);
+    }
+  }
+  if (byKey.size === 0) return picked;
+  const matchers = [...byKey.values()].map((c) => correctionMatcher(c!));
   return picked.filter(({ entry }) => {
     if (entry.trust === 'user_verified') return true;
     const text = entryText(entry);
-    return !rules.some((c) => conflictsWithCorrection(text, c));
+    return !matchers.some((m) => m(text));
   });
 }
 
-/** Checks code refs against cwd and updates status; true when the entry may be used. */
+/**
+ * Checks code refs against cwd and updates status; true when the entry may be used. After the file checks the entry is
+ * re-read, and nothing is written (or returned) unless its status is still the one the decision was based on.
+ */
 async function verify(s: MemoryScope, cwd: string, e: MemoryEntry): Promise<boolean> {
   if (e.codeRefs.length === 0) return true;
   const ok = (await Promise.all(e.codeRefs.map((r) => checkCodeRef(cwd, r)))).every(Boolean);
+  const cur = getEntry(s.db, e.id);
+  if (!cur || cur.version !== e.version) return false;
+  if (cur.status !== e.status) return ok && cur.status === 'active';
   if (ok) {
-    if (e.status === 'needs_recheck') setStatus(s.db, [e.id], 'active');
-  } else if (e.status !== 'needs_recheck') {
-    setStatus(s.db, [e.id], 'needs_recheck');
+    if (cur.status === 'needs_recheck') setStatus(s.db, [e.id], 'active');
+    return true;
   }
-  return ok;
+  if (cur.status === 'active') setStatus(s.db, [e.id], 'needs_recheck');
+  return false;
 }
 
 async function finish(s: MemoryScope, cwd: string, picked: Selected[], limit: number): Promise<Selected[]> {
