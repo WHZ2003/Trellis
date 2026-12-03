@@ -195,3 +195,19 @@ test('TaskView hands the panel the followed selection when the selected node is 
   rerender(<TaskView api={{ getTask: async () => snap } as never} taskId="t1" onBack={() => {}} panel={panel} />);
   await screen.findByText('sel a2');
 });
+
+test('R1: node memory reloads for a memory change of project level, its task or its node, not another task', async () => {
+  const a = api();
+  const bus = createChangeBus();
+  render(<ChangeBusProvider bus={bus}><NodePanel api={a} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} /></ChangeBusProvider>);
+  await waitFor(() => expect(a.getNodeMemory).toHaveBeenCalledTimes(1));
+  act(() => bus.emit({ type: 'change', taskId: 'other', kind: 'memory' }));
+  await new Promise((r) => setTimeout(r, 30));
+  expect(a.getNodeMemory).toHaveBeenCalledTimes(1);
+  act(() => bus.emit({ type: 'change', taskId: '', kind: 'memory' }));
+  await waitFor(() => expect(a.getNodeMemory).toHaveBeenCalledTimes(2));
+  act(() => bus.emit({ type: 'change', taskId: 't1', kind: 'memory' }));
+  await waitFor(() => expect(a.getNodeMemory).toHaveBeenCalledTimes(3));
+  act(() => bus.emit({ type: 'change', taskId: 'other', nodeId: 'n1', kind: 'memory' }));
+  await waitFor(() => expect(a.getNodeMemory).toHaveBeenCalledTimes(4));
+});

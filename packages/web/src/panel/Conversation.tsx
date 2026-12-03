@@ -129,22 +129,30 @@ function placeCards(items: ConversationItem[], cards: MemoryCard[]): Map<number,
   return by;
 }
 
+type EventsApi = Pick<Api, 'getEvents'>;
+/**
+ * Cards and "remember this" need the card actions: passing `cards` requires an api that can save and ignore them
+ * (and without `cards` none show).
+ */
+export type ConversationProps = { nodeId: string; onCardsChanged?: () => void } & (
+  | { api: EventsApi; cards?: undefined; onRemember?: RememberFn }
+  | { api: EventsApi & Pick<Api, 'saveCard' | 'ignoreCard'>; cards: MemoryCard[]; onRemember: RememberFn });
+
 /**
  * One node's conversation: the latest events (see `useNodeEvents` for the paging), older ones on demand through the
  * "show earlier" button or by scrolling to the top. Stays at the bottom while new events arrive.
  */
-export function Conversation(props: {
-  api: Pick<Api, 'getEvents'> & Partial<Pick<Api, 'saveCard' | 'ignoreCard'>>; nodeId: string;
-  /** The node's correction cards, shown in the conversation; `onRemember` adds the "remember this" button to user messages. */
-  cards?: MemoryCard[]; onRemember?: RememberFn; onCardsChanged?: () => void;
-}) {
-  const { api, nodeId, cards = [], onRemember, onCardsChanged } = props;
+export function Conversation(props: ConversationProps) {
+  const { nodeId, onRemember, onCardsChanged } = props;
+  const api = props.api;
+  const cardActions = props.cards !== undefined && 'saveCard' in api && 'ignoreCard' in api
+    ? { saveCard: api.saveCard, ignoreCard: api.ignoreCard } : null;
+  const cards = cardActions === null ? [] : props.cards ?? [];
   const { events, loading, error, hasOlder, loadingOlder, loadOlder } = useNodeEvents(api, nodeId);
   const items = useMemo(() => groupConversation(events), [events]);
   const placed = useMemo(() => placeCards(items, cards), [items, cards]);
-  const cardApi = { saveCard: (id: string, d: Parameters<Api['saveCard']>[1]) => api.saveCard!(id, d), ignoreCard: (id: string) => api.ignoreCard!(id) };
   const renderCards = (at: number): ReactNode =>
-    (placed.get(at) ?? []).map((c) => <CorrectionCard key={c.id} card={c} api={cardApi} onChanged={() => onCardsChanged?.()} />);
+    (placed.get(at) ?? []).map((c) => <CorrectionCard key={c.id} card={c} api={cardActions!} onChanged={() => onCardsChanged?.()} />);
   const list = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const before = useRef<{ height: number; firstSeq: number | null }>({ height: 0, firstSeq: null });

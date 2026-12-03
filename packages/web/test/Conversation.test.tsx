@@ -296,3 +296,13 @@ test('memory_injected renders as a system row with ids and trust', async () => {
   render(<Conversation api={pageApi(events)} nodeId="n1" />);
   expect(await screen.findByText('已注入记忆（读文件时）：c12 用户确认 · d3 节点写入')).toBeTruthy();
 });
+
+test('I1: without card actions no card (and so no card button) is rendered', async () => {
+  const events = [userPrompt(1, '别用 var')];
+  const noActions = { getEvents: vi.fn(async (): Promise<EventsPage> => ({ events, nextAfter: null })) };
+  const props = { api: noActions, nodeId: 'n1', cards: [mcard('x', { userText: '别用 var' })] } as unknown as Parameters<typeof Conversation>[0];
+  render(<Conversation {...props} />);
+  await screen.findByText('别用 var');
+  expect(screen.queryByRole('button', { name: S.memory.card.save })).toBeNull();
+  expect(screen.queryByRole('button', { name: S.memory.card.ignore })).toBeNull();
+});

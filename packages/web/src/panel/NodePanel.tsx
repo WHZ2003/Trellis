@@ -18,7 +18,7 @@ const TABS: Tab[] = ['conversation', 'changes', 'memory'];
 const vendorLabel = (v: NodeView['vendor']): string => (v === 'fake' ? 'fake' : S.vendor[v]);
 
 function NodeColumn(props: {
-  api: PanelApi; node: NodeView; taskRunning: boolean; requests: HumanRequestView[]; pin: PinControl;
+  api: PanelApi; taskId: string; node: NodeView; taskRunning: boolean; requests: HumanRequestView[]; pin: PinControl;
   renderRequest?: (request: HumanRequestView) => ReactNode;
 }) {
   const { api, node, taskRunning, requests, pin, renderRequest } = props;
@@ -26,7 +26,7 @@ function NodeColumn(props: {
   const [draft, setDraft] = useState<Draft>({ role: node.role, model: node.model ?? '' });
   const choices = node.vendor === 'claude' ? MODEL_CHOICES.claude : [];
   const pinned = pin.pinnedId === node.id;
-  const memory = useNodeMemory(api, node.id);
+  const memory = useNodeMemory(api, node.id, props.taskId);
   const onRemember = async (text: string, seq: number): Promise<void> => {
     try { await api.rememberMessage(node.id, text, seq); } finally { memory.reload(); }
   };
@@ -100,7 +100,7 @@ export function NodePanel(props: {
   return (
     <div className="node-panel">
       {node
-        ? <NodeColumn key={node.id} api={api} node={node} taskRunning={snapshot.task.status === 'running' && snapshot.live}
+        ? <NodeColumn key={node.id} api={api} taskId={snapshot.task.id} node={node} taskRunning={snapshot.task.status === 'running' && snapshot.live}
             requests={snapshot.requests.filter((r) => r.nodeId === node.id)} pin={pin} {...(renderRequest ? { renderRequest } : {})} />
         : <p className="muted placeholder node-column">{S.taskView.panelPlaceholder}</p>}
       {pinnedNode && (
