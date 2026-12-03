@@ -126,6 +126,7 @@ function Merge({ p, api, onChanged }: { p: ProposalView; api: Resolve; onChanged
       <h5>{P.members}</h5>
       <ul className="plain-list">{p.entries.map((e) => <li key={e.id}>{e.id} {e.title}</li>)}</ul>
       <h5>{P.merged}</h5>
+      <p className="notice notice-warn">{P.mergeNote}</p>
       <FieldsEditor form={form} withPair={withPair} disabled={r.busy} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />
       <Buttons run={r}>
         <button type="button" className="btn btn-primary" disabled={r.busy}

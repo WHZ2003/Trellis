@@ -215,6 +215,7 @@ test('conflict, invalidation and merge proposals send their resolution', async (
 
   const mergeCard = screen.getByText(/成员甲/).closest('[data-proposal]') as HTMLElement;
   expect(within(mergeCard).getByText(/成员乙/)).toBeTruthy();
+  expect(within(mergeCard).getByText(P.proposal.mergeNote)).toBeTruthy(); // F14: the merged entry is confirmed by the user
   fireEvent.change(within(mergeCard).getByLabelText(P.edit.title), { target: { value: '改过的标题' } });
   fireEvent.click(within(mergeCard).getByRole('button', { name: P.proposal.merge }));
   await waitFor(() => expect(api.resolveProposal).toHaveBeenCalledWith('pm', {

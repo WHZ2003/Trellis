@@ -61,17 +61,26 @@ function ToolItem({ item }: { item: Extract<ConversationItem, { type: 'tool' }> 
   );
 }
 
-/** "Remember this" on a user message: asks for a correction card; a refusal shows under the message. */
+/**
+ * "Remember this" on a user message: asks for a correction card; a refusal shows under the message. The button is
+ * disabled while its request is in flight, so one click makes one card.
+ */
 function RememberButton({ text, seq, onRemember }: { text: string; seq: number; onRemember: (text: string, seq: number) => void | Promise<void> }) {
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false); // set at once: a second click before the re-render must not send again
   const click = (): void => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
     setError(null);
     const fail = (e: unknown): void => setError(e instanceof Error ? e.message : String(e));
-    try { void Promise.resolve(onRemember(text, seq)).catch(fail); } catch (e) { fail(e); }
+    const done = (): void => { inFlight.current = false; setBusy(false); };
+    try { void Promise.resolve(onRemember(text, seq)).catch(fail).finally(done); } catch (e) { fail(e); done(); }
   };
   return (
     <>
-      <button type="button" className="btn btn-quiet remember-btn" onClick={click}>{S.conversation.remember}</button>
+      <button type="button" className="btn btn-quiet remember-btn" disabled={busy} onClick={click}>{S.conversation.remember}</button>
       {error !== null && <span className="notice notice-error" role="alert">{S.conversation.rememberFailed(error)}</span>}
     </>
   );

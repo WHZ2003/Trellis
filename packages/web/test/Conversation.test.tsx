@@ -290,6 +290,23 @@ test('every user message has 记下来, which calls rememberMessage with its seq
   expect(onRemember).toHaveBeenCalledWith('再说一遍', 7);
 });
 
+test('F13: 记下来 is disabled while its request is in flight, so one click makes one card', async () => {
+  const events = [userPrompt(1, '别用 var')];
+  let release: (() => void) | undefined;
+  const onRemember = vi.fn(() => new Promise<void>((r) => { release = r; }));
+  render(<Conversation api={pageApi(events)} nodeId="n1" cards={[]} onRemember={onRemember} />);
+  await screen.findByText('别用 var');
+  const button = screen.getByRole('button', { name: S.conversation.remember }) as HTMLButtonElement;
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(onRemember).toHaveBeenCalledTimes(1);
+  expect(button.disabled).toBe(true);
+  await act(async () => { release!(); });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  expect(onRemember).toHaveBeenCalledTimes(2);
+});
+
 test('memory_injected renders as a system row with ids and trust', async () => {
   const events = [ev(1, { kind: 'memory_injected', via: 'hook', entries: [
     { id: 'c12', version: 1, title: 'a', trust: 'user_verified' }, { id: 'd3', version: 2, title: 'b', trust: 'agent' }] })];

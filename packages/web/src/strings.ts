@@ -64,6 +64,7 @@ export const S = {
       invalidateReason: (reason: string, node: string): string => `理由：${reason}（来自 ${node}）`,
       confirmInvalid: '确认失效',
       mergeTitle: '合并提议',
+      mergeNote: '合并后会成为一条由你确认的新条目，取代这些成员。',
       members: '成员', merged: '合并后的文字',
       merge: '合并',
       reject: '驳回',
