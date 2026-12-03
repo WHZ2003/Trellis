@@ -1,9 +1,9 @@
 import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
-import { checkCodeRefSync, looksSecret, pathKey } from './match.js';
+import { checkCodeRefSync, looksSecret, pathKey, repinCodeRefs } from './match.js';
 import {
   createProposal, getEntry, getProposal, insertEntry, insertVersion, listEntries, resolveProposal, setPinned, setStatus,
-  type EntryPatch,
+  type EntryFilter, type EntryPatch,
 } from './store.js';
 import type { CodeRef, MemoryEntry, MemoryProposal } from './types.js';
 
@@ -32,35 +32,66 @@ export function endTaskMemory(db: Db, taskId: string, o: { interactive: boolean 
   });
 }
 
-/** The live entries of this task written by these nodes become quarantined (hidden from selection); returns how many. */
+/**
+ * The live entries of this task written by these nodes become quarantined (hidden from selection); returns how many.
+ * User-verified entries (the user's own corrections saved on such a node, and entries the user edited) are never
+ * quarantined: reverting a node's work does not take back what the user said.
+ */
 export function quarantineNodes(db: Db, taskId: string, nodeIds: string[]): number {
   const from = new Set(nodeIds);
   return inTransaction(db, () => {
-    const ids = listEntries(db, { taskId, statuses: [...LIVE], limit: PAGE })
-      .filter((e) => e.source.nodeId !== null && from.has(e.source.nodeId)).map((e) => e.id);
+    const ids = listAll(db, { taskId, statuses: [...LIVE] })
+      .filter((e) => e.trust !== 'user_verified' && e.source.nodeId !== null && from.has(e.source.nodeId)).map((e) => e.id);
     if (ids.length > 0) setStatus(db, ids, 'quarantined');
     return ids.length;
   });
 }
 
-/**
- * Re-checks, in `root`, the code refs of the entries visible to the task whose refs name a changed file. An active entry
- * with a failing ref becomes needs_recheck (`stale`); a needs_recheck entry whose refs all pass is active again
- * (`restored`). Other statuses are untouched.
- */
-export function markStale(db: Db, taskId: string, changedFiles: string[], root: string): { stale: string[]; restored: string[] } {
-  const changed = new Set(changedFiles.map(pathKey));
+/** Every latest entry matching the filter, paged through listEntries (newest first). */
+function listAll(db: Db, f: EntryFilter): MemoryEntry[] {
+  const out: MemoryEntry[] = [];
+  for (let offset = 0; ; offset += PAGE) {
+    const page = listEntries(db, { ...f, limit: PAGE, offset });
+    out.push(...page);
+    if (page.length < PAGE) return out;
+  }
+}
+
+/** Moves each entry between active and needs_recheck by whether its code refs hold in root; other entries are untouched. */
+function recheck(db: Db, entries: MemoryEntry[], root: string): { stale: string[]; restored: string[] } {
   const stale: string[] = [];
   const restored: string[] = [];
   inTransaction(db, () => {
-    for (const e of listEntries(db, { visibleTo: taskId, statuses: [...LIVE], limit: PAGE })) {
-      if (!e.codeRefs.some((r) => changed.has(pathKey(r.file)))) continue;
+    for (const e of entries) {
+      if (e.codeRefs.length === 0) continue;
       const ok = e.codeRefs.every((r) => checkCodeRefSync(root, r));
       if (e.status === 'active' && !ok) { setStatus(db, [e.id], 'needs_recheck'); stale.push(e.id); }
       else if (e.status === 'needs_recheck' && ok) { setStatus(db, [e.id], 'active'); restored.push(e.id); }
     }
   });
   return { stale, restored };
+}
+
+/**
+ * After a merge inside the task: re-checks, in `root` (the parent's worktree), the code refs of this task's live
+ * graph-scope entries whose refs name a changed file. An active entry with a failing ref becomes needs_recheck (`stale`);
+ * a needs_recheck entry whose refs all pass is active again (`restored`). Project entries are not touched: a merge
+ * inside one task says nothing about the repository (they are re-checked at the start of a run).
+ */
+export function markStale(db: Db, taskId: string, changedFiles: string[], root: string): { stale: string[]; restored: string[] } {
+  const changed = new Set(changedFiles.map(pathKey));
+  const hit = listAll(db, { scope: 'graph', taskId, statuses: [...LIVE] })
+    .filter((e) => e.codeRefs.some((r) => changed.has(pathKey(r.file))));
+  return recheck(db, hit, root);
+}
+
+/**
+ * At the start of a run: re-checks the code refs of every live project-scope entry in the repository's working tree.
+ * Active entries whose refs fail there become needs_recheck (`stale`); needs_recheck entries whose refs all pass there
+ * are active again (`restored`). Entries without code refs are untouched.
+ */
+export function recheckProjectEntries(db: Db, repoPath: string): { stale: string[]; restored: string[] } {
+  return recheck(db, listAll(db, { scope: 'project', statuses: [...LIVE] }), repoPath);
 }
 
 export interface EntryEdit { title?: string; body?: string; wrong?: string; right?: string; paths?: string[]; symbols?: string[]; keywords?: string[] }
@@ -186,10 +217,14 @@ export function applyProposal(db: Db, id: string, a: ProposalAction): MemoryProp
 }
 
 /**
- * The user's action on an entry. restore: quarantined, archived or needs_recheck becomes active (else it throws).
- * edit: writes a new user_verified version.
+ * The user's action on an entry. Restore and edit pin the entry's code refs again to the repository's working tree
+ * (`o.repoPath`, see repinCodeRefs), so that a stale entry the user vouches for is injectable again.
+ * restore: a quarantined, archived or needs_recheck entry gets a new version (by the kernel, trust unchanged) with the
+ * re-pinned refs, status active (else it throws).
+ * edit: writes a new user_verified version with the re-pinned refs; a needs_recheck entry becomes active, any other
+ * status is kept (an edit does not revive an archived or quarantined entry).
  */
-export function entryAction(db: Db, id: string, a: EntryAction): MemoryEntry {
+export function entryAction(db: Db, id: string, a: EntryAction, o: { repoPath: string }): MemoryEntry {
   return inTransaction(db, () => {
     const e = getEntry(db, id);
     if (!e) throw new Error(`memory entry not found: ${id}`);
@@ -197,11 +232,14 @@ export function entryAction(db: Db, id: string, a: EntryAction): MemoryEntry {
       case 'archive': setStatus(db, [id], 'archived'); break;
       case 'restore':
         if (e.status !== 'quarantined' && e.status !== 'archived' && e.status !== 'needs_recheck') throw new MemoryValidationError(`entry ${id} is ${e.status}; it cannot be restored`);
-        setStatus(db, [id], 'active');
-        break;
+        return insertVersion(db, id, { codeRefs: repinCodeRefs(o.repoPath, e.codeRefs), status: 'active' }, 'kernel');
       case 'pin': setPinned(db, id, true); break;
       case 'unpin': setPinned(db, id, false); break;
-      case 'edit': return insertVersion(db, id, editPatch(e, a.fields), 'user');
+      case 'edit': {
+        const patch: EntryPatch = { ...editPatch(e, a.fields), codeRefs: repinCodeRefs(o.repoPath, e.codeRefs) };
+        if (e.status === 'needs_recheck') patch.status = 'active';
+        return insertVersion(db, id, patch, 'user');
+      }
     }
     return getEntry(db, id)!;
   });

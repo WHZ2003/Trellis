@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  checkCodeRef, codeTokens, conflictsWithCorrection, correctionKey, globToRegExp, looksSecret, matchTriggers,
+  checkCodeRef, checkCodeRefSync, codeTokens, conflictsWithCorrection, correctionKey, globToRegExp, looksSecret, matchTriggers,
   pathKey, signatureHash, toRepoPath, touchFromEvent, touchFromText, touchFromTool,
 } from '../../src/memory/match.js';
 
@@ -154,6 +154,30 @@ describe('code refs', () => {
     expect(await checkCodeRef(dir, ref)).toBe(false);
     fs.rmSync(path.join(dir, 'src', 'a.ts'));
     expect(await checkCodeRef(dir, ref)).toBe(false);
+  });
+
+  test('F12: a code ref holds only in a regular file, read up to 2 MiB without a fixed 2 MiB buffer', async () => {
+    fs.mkdirSync(path.join(dir, 'login'));
+    fs.writeFileSync(path.join(dir, 'login', 'x.ts'), 'export function login() {}\n');
+    const onDir = { file: 'login', symbol: 'login' };
+    expect(await checkCodeRef(dir, onDir)).toBe(false);
+    expect(checkCodeRefSync(dir, onDir)).toBe(false);
+    const big = 'x'.repeat(2 * 1024 * 1024);
+    fs.writeFileSync(path.join(dir, 'early.ts'), `export function login() {}\n${big}`);
+    fs.writeFileSync(path.join(dir, 'late.ts'), `${big}\nexport function login() {}\n`);
+    for (const check of [checkCodeRef, checkCodeRefSync]) {
+      expect(await check(dir, { file: 'early.ts', symbol: 'login' })).toBe(true);
+      expect(await check(dir, { file: 'late.ts', symbol: 'login' })).toBe(false);
+    }
+    fs.writeFileSync(path.join(dir, 'small.ts'), 'export function login() {}\n');
+    const alloc = vi.spyOn(Buffer, 'alloc');
+    try {
+      expect(await checkCodeRef(dir, { file: 'small.ts', symbol: 'login' })).toBe(true);
+      expect(checkCodeRefSync(dir, { file: 'small.ts', symbol: 'login' })).toBe(true);
+      expect(alloc.mock.calls.filter(([size]) => size >= 1024 * 1024)).toEqual([]);
+    } finally {
+      alloc.mockRestore();
+    }
   });
 });
 

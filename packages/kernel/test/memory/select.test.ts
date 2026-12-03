@@ -182,6 +182,25 @@ test('verification never resurrects an entry quarantined while the code ref is b
   expect(getEntry(db, f.id)!.status).toBe('archived');
 });
 
+test('I1: a user correction demoted to needs_recheck still arbitrates; a node never receives both it and a contradicting agent entry', async () => {
+  // The reviewer's scenario 3: after a merge changes the right side's signature, a node whose worktree still has the old
+  // code sees the stale correction (its refs hold there) and must not also get the agent entry that contradicts it.
+  fs.mkdirSync(path.join(s.repoPath, 'src', 'auth'), { recursive: true });
+  const before = 'export function newApi(email, pw) { return 1; }\n';
+  fs.writeFileSync(path.join(s.repoPath, 'src', 'auth', 'login.ts'), 'export async function newApi(email, pw) { return 1; }\n');
+  const c = insertEntry(db, mk({ status: 'needs_recheck', codeRefs: [{ file: 'src/auth/login.ts', symbol: 'newApi', sigHash: signatureHash(before, 'newApi')! }] }), 'user');
+  const agent = insertEntry(db, mk({ type: 'decision', correction: undefined, scope: 'graph', taskId: 't1', title: 'login API', body: 'call `oldApi()` to log in',
+    decision: { topic: 'login', signature: 'oldApi()', rationale: '', owner: 'other' } }), 'agent');
+  const old = path.join(tmp, 'oldwt');
+  fs.mkdirSync(path.join(old, 'src', 'auth'), { recursive: true });
+  fs.writeFileSync(path.join(old, 'src', 'auth', 'login.ts'), before);
+
+  expect(ids(await selectForTouch(s, old, touch, new Set()))).toEqual([c.id]);
+  // in the merged worktree the correction does not hold, and the agent entry is still left out
+  expect(ids(await selectForTouch(s, s.repoPath, touch, new Set()))).not.toContain(agent.id);
+  expect(ids(await selectForBrief(s, old, touch, ['other']))).toEqual([c.id]);
+});
+
 test('selection with 1000 matching agent entries and 1000 corrections stays under 1 s', async () => {
   db.exec('BEGIN');
   for (let i = 0; i < 1000; i++) {

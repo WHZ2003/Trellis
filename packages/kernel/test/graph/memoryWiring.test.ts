@@ -12,7 +12,9 @@ import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { renderBrief, renderPlannerPrompt, tag } from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS } from '../../src/graph/scheduler.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
+import { selectForTouch } from '../../src/memory/select.js';
 import { getEntry, insertEntry, listEntries, listProposals, type NewEntry } from '../../src/memory/store.js';
+import type { MemoryEntry } from '../../src/memory/types.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { getNode, listEvents, listNodes } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
@@ -285,12 +287,15 @@ const untilAborted = (s: AbortSignal): Promise<ScriptResult> => new Promise((res
 });
 const interactive = (): GraphRunInput['human'] => ({ ...headlessHuman(), headless: false });
 
-test('reverting a child quarantines its entries', async () => {
+test("reverting a child quarantines its entries but keeps the user's correction saved on it injectable", async () => {
   let control: GraphControl | undefined;
   const written: ToolReply[] = [];
+  let saved: MemoryEntry | undefined;
   const h = harness(planThenFinish({ nodes: [spec('alpha'), spec('beta')] }), async (i, tools) => {
     if (i.node.key !== 'beta') return writeOwnFile(i);
     written.push(await tools.memoryWrite(i.node.id, { type: 'note', title: 'Beta note', body: 'from beta' }));
+    // what a card the user saved on beta's conversation stores: the user's correction, with beta as its source
+    saved = insertEntry(db, correction({ taskId: i.node.taskId, source: { ...src, nodeId: i.node.id, nodeKey: 'beta' } }), 'user');
     return untilAborted(i.signal);
   }, { onControl: (c) => { control = c; } });
   h.input.human = interactive();
@@ -303,6 +308,10 @@ test('reverting a child quarantines its entries', async () => {
 
   expect(reply.ok).toBe(true);
   expect(listEntries(db, { statuses: ['quarantined'] }).map((e) => e.title)).toEqual(['Beta note']);
+  expect(getEntry(db, saved!.id)!.status).toBe('active');
+  const scope = { db, taskId: beta.taskId, repoPath: repo.dir };
+  const touch = { paths: ['src/auth/login.ts'], text: '' };
+  expect((await selectForTouch(scope, repo.dir, touch, new Set())).map((x) => x.entry.id)).toEqual([saved!.id]);
 }, T);
 
 test('a finished interactive run leaves an open promote proposal and no active graph entries', async () => {
@@ -345,12 +354,33 @@ test('a failing memory end becomes a notice and the task result is unchanged', a
   expect(notices).toContainEqual(expect.stringContaining('boom'));
 }, T);
 
-test('a merged child whose changes break a code ref makes the entry needs_recheck', async () => {
-  const e = insertEntry(db, correction({ codeRefs: [{ file: 'alpha.txt', symbol: 'foo' }] }), 'user');
-  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile);
+test("a merged child whose changes break a code ref makes this task's graph entry needs_recheck", async () => {
+  const seenAtWake: string[] = [];
+  const plan: PlanSpec = { nodes: [spec('alpha')] };
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, plan);
+    else if (isWake(i.prompt)) {
+      seenAtWake.push(getEntry(db, 'n1')?.status ?? 'missing');
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'done' });
+    }
+    return {};
+  }, async (i, tools) => {
+    await tools.memoryWrite(i.node.id, { type: 'note', title: 'Alpha note', body: 'b', codeRefs: [{ file: 'alpha.txt', symbol: 'foo' }] });
+    return writeOwnFile(i);
+  });
   const r = await runGraphTask(h.input);
   expect(r.status).toBe('done');
-  expect(getEntry(db, e.id)!.status).toBe('needs_recheck');
+  expect(seenAtWake).toEqual(['needs_recheck']);
+}, T);
+
+test('I2: an internal merge leaves project entries untouched, even when it changes the files they refer to', async () => {
+  const e = insertEntry(db, correction({ codeRefs: [{ file: 'README.md', symbol: 'test' }] }), 'user');
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i) =>
+    ({ writes: { 'alpha.txt': 'alpha\n', 'README.md': '# changed\n' }, finalText: 'done' }));
+  const r = await runGraphTask(h.input);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(fs.readFileSync(path.join(repo.dir, 'README.md'), 'utf8')).toBe('# changed\n');
+  expect(getEntry(db, e.id)!.status).toBe('active');
 }, T);
 test('when conclude itself fails, the fallback result is still failed and the graph entries end archived', async () => {
   const h = harness(planThenFinish({ nodes: [spec('alpha')] }), async (i, tools) => {

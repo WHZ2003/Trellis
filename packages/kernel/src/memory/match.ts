@@ -255,40 +255,71 @@ function refHolds(text: string, ref: CodeRef): boolean {
   return true;
 }
 
-/** Whether the referenced file exists, still contains the symbol, and (if recorded) still has the same signature line. */
-export async function checkCodeRef(root: string, ref: CodeRef): Promise<boolean> {
-  let text: string;
+/** The first 2 MiB of a regular file under root as UTF-8; null when it is missing, unreadable or not a regular file. */
+async function readRefText(root: string, file: string): Promise<string | null> {
   try {
-    const fh = await fs.open(path.resolve(root, ref.file), 'r');
+    const fh = await fs.open(path.resolve(root, file), 'r');
     try {
-      const buf = Buffer.alloc(MAX_REF_BYTES);
-      const { bytesRead } = await fh.read(buf, 0, MAX_REF_BYTES, 0);
-      text = buf.subarray(0, bytesRead).toString('utf8');
+      const st = await fh.stat();
+      if (!st.isFile()) return null;
+      const buf = Buffer.allocUnsafe(Math.min(st.size, MAX_REF_BYTES));
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+      return buf.subarray(0, bytesRead).toString('utf8');
     } finally {
       await fh.close();
     }
   } catch {
-    return false;
+    return null;
   }
-  return refHolds(text, ref);
 }
 
-/** checkCodeRef for callers that cannot await (same result). */
-export function checkCodeRefSync(root: string, ref: CodeRef): boolean {
-  let text: string;
+/** readRefText for callers that cannot await (same result). */
+function readRefTextSync(root: string, file: string): string | null {
   try {
-    const fd = fsSync.openSync(path.resolve(root, ref.file), 'r');
+    const fd = fsSync.openSync(path.resolve(root, file), 'r');
     try {
-      const buf = Buffer.alloc(MAX_REF_BYTES);
-      const n = fsSync.readSync(fd, buf, 0, MAX_REF_BYTES, 0);
-      text = buf.subarray(0, n).toString('utf8');
+      const st = fsSync.fstatSync(fd);
+      if (!st.isFile()) return null;
+      const buf = Buffer.allocUnsafe(Math.min(st.size, MAX_REF_BYTES));
+      const n = fsSync.readSync(fd, buf, 0, buf.length, 0);
+      return buf.subarray(0, n).toString('utf8');
     } finally {
       fsSync.closeSync(fd);
     }
   } catch {
-    return false;
+    return null;
   }
-  return refHolds(text, ref);
+}
+
+/** Whether the referenced regular file exists, still contains the symbol, and (if recorded) still has the same signature line. */
+export async function checkCodeRef(root: string, ref: CodeRef): Promise<boolean> {
+  const text = await readRefText(root, ref.file);
+  return text !== null && refHolds(text, ref);
+}
+
+/** checkCodeRef for callers that cannot await (same result). */
+export function checkCodeRefSync(root: string, ref: CodeRef): boolean {
+  const text = readRefTextSync(root, ref.file);
+  return text !== null && refHolds(text, ref);
+}
+
+/**
+ * The code refs pinned again to the files under root (the user restored or edited the entry): a ref whose file holds the
+ * symbol's signature line gets that line's hash; a ref that never had a hash stays as it is while the symbol still occurs;
+ * every other ref (file gone, symbol or signature line gone) is dropped.
+ */
+export function repinCodeRefs(root: string, refs: CodeRef[]): CodeRef[] {
+  const texts = new Map<string, string | null>();
+  const out: CodeRef[] = [];
+  for (const r of refs) {
+    if (!texts.has(r.file)) texts.set(r.file, readRefTextSync(root, r.file));
+    const text = texts.get(r.file);
+    if (text === null || text === undefined) continue;
+    const sigHash = signatureHash(text, r.symbol);
+    if (sigHash !== null) out.push({ file: r.file, symbol: r.symbol, sigHash });
+    else if (!r.sigHash && wholeWord(text, lastSegment(r.symbol))) out.push({ file: r.file, symbol: r.symbol });
+  }
+  return out;
 }
 
 const SECRET_PATTERNS = [

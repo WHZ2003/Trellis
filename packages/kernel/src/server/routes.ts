@@ -100,7 +100,7 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
     const readOnlyRoute = (): boolean => method === 'GET' || method === 'HEAD';
 
     if (a === 'memory' || (a === 'nodes' && (b === 'memory' || b === 'memory-cards') && seg.length === 4)) {
-      return handleMemoryRoute({ db, runner: deps.runner, cards: deps.cards }, req, seg);
+      return handleMemoryRoute({ db, runner: deps.runner, cards: deps.cards, repoPath: deps.repoPath }, req, seg);
     }
     if (a === 'session' && id === undefined) {
       if (!readOnlyRoute()) return fail(405, 'method not allowed');

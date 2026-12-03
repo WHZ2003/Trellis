@@ -9,7 +9,7 @@ import type { ToolReply } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
 import { appendEvent, getNode, recordMetric } from '../store/repo.js';
 import { proposeMerges } from './curator.js';
-import { endTaskMemory, markStale, quarantineNodes } from './lifecycle.js';
+import { endTaskMemory, markStale, quarantineNodes, recheckProjectEntries } from './lifecycle.js';
 import {
   correctionMatcher, looksSecret, signatureHash, toRepoPath, touchFromEvent, touchFromText, touchFromTool, type Touch,
 } from './match.js';
@@ -154,6 +154,20 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     return s;
   };
 
+  // Project entries are checked against the repository before the core block is rendered, so it lists only those that hold.
+  try {
+    const { stale, restored } = recheckProjectEntries(db, repoPath);
+    const parts: string[] = [];
+    if (stale.length > 0) {
+      parts.push(`${stale.join(', ')} ${stale.length === 1 ? 'no longer matches the code and is' : 'no longer match the code and are'} marked for recheck`);
+    }
+    if (restored.length > 0) {
+      parts.push(`${restored.join(', ')} ${restored.length === 1 ? 'matches the code again and is' : 'match the code again and are'} active`);
+    }
+    if (parts.length > 0) deps.notice(`Trellis rechecked long-term shared memory against the repository: ${parts.join('; ')}.`);
+  } catch (e) {
+    deps.notice(`Trellis could not recheck long-term shared memory against the repository: ${e instanceof Error ? e.message : String(e)}`);
+  }
   const coreText = renderCore(...(() => { const c = selectCore(scope); return [c.pinned, c.corrections] as const; })());
   let coreFile: string | null = path.join(deps.dataDir, 'memory', taskId, 'core.md');
   try {
@@ -318,7 +332,10 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
         const entry = id ? getEntry(db, id) : undefined;
         if (!entry || !visible(entry, taskId)) return fail(`no memory entry ${id}`);
         recordRead(db, { taskId, nodeId, entryId: entry.id, version: entry.version, via: 'get', match: null });
-        const note = entry.status === 'needs_recheck' ? ' (needs a recheck: it may be outdated or contradict a user-verified correction; do not rely on it)'
+        const note = entry.status === 'needs_recheck'
+          ? entry.trust === 'user_verified'
+            ? ' (needs a recheck: its code references may no longer match the code; check them before relying on it)'
+            : ' (needs a recheck: it may be outdated or contradict a user-verified correction; do not rely on it)'
           : entry.status === 'quarantined' ? ' (quarantined: do not rely on it)'
           : entry.status === 'superseded' ? ' (superseded by a newer entry)' : entry.status === 'archived' ? ' (archived)' : '';
         return { ok: true, text: `${renderEntry(entry)}\nVersion: ${entry.version}\nStatus: ${entry.status}${note}` };
@@ -411,10 +428,11 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     };
     const decision = a.type === 'decision' ? { topic, signature, rationale, owner: writer } : undefined;
 
-    // D4: text that mentions what a user-verified correction calls wrong (without the right one) is held for the user.
+    // D4: text that mentions what a user-verified correction calls wrong (without the right one) is held for the user;
+    // a correction whose code refs need a recheck still holds (it speaks for the user until the user decides).
     let conflict: MemoryEntry | undefined;
     const fields = conflictText({ title, body, topic, signature, rationale, keywords: triggers.keywords, symbols: triggers.symbols });
-    for (const c of listAllVisible(db, taskId, { types: ['correction'], statuses: ['active'], trusts: ['user_verified'] })) {
+    for (const c of listAllVisible(db, taskId, { types: ['correction'], statuses: ['active', 'needs_recheck'], trusts: ['user_verified'] })) {
       if (c.correction && correctionMatcher(c.correction)(fields)) { conflict = c; break; }
     }
     const status = conflict ? 'needs_recheck' as const : 'active' as const;

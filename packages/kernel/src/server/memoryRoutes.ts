@@ -15,7 +15,11 @@ import { BadRequestError } from './taskRunner.js';
 
 interface Req { method: string; query: URLSearchParams; body: Buffer }
 interface Res { status: number; body: unknown }
-export interface MemoryRouteDeps { db: Db; runner: TaskRunnerApi; cards?: CardService | undefined }
+export interface MemoryRouteDeps {
+  db: Db; runner: TaskRunnerApi; cards?: CardService | undefined;
+  /** The repository whose working tree restored and edited entries are pinned to again. */
+  repoPath: string;
+}
 
 const TYPES: readonly EntryType[] = ['correction', 'decision', 'fact', 'note'];
 const STATUSES: readonly EntryStatus[] = ['active', 'needs_recheck', 'superseded', 'quarantined', 'archived'];
@@ -210,7 +214,7 @@ async function route(deps: MemoryRouteDeps, req: Req, seg: string[]): Promise<Re
   if (b === 'entries' && c !== undefined && d === 'actions' && seg.length === 5) {
     if (method !== 'POST') return fail(405, 'method not allowed');
     if (!getEntry(db, c)) return fail(404, 'memory entry not found');
-    return ok(entryAction(db, c, entryActionBody(jsonBody(req.body))));
+    return ok(entryAction(db, c, entryActionBody(jsonBody(req.body)), { repoPath: deps.repoPath }));
   }
   if (b === 'proposals' && seg.length === 3) {
     if (!readOnly) return fail(405, 'method not allowed');

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { createCardService } from '../../src/memory/cards.js';
+import { signatureHash } from '../../src/memory/match.js';
 import { createCard, createProposal, getCard, insertEntry, listCards, recordRead, updateCard, type NewEntry } from '../../src/memory/store.js';
 import type { CardDraft } from '../../src/memory/types.js';
 import type { TaskSnapshot } from '../../src/server/apiTypes.js';
@@ -76,6 +77,15 @@ test('entry detail returns versions and reads', async () => {
   expect(b.reads.map((x) => x.entryId)).toEqual([e.id]);
   const pinned = await call('POST', `/api/memory/entries/${e.id}/actions`, { action: 'pin' });
   expect((pinned.body as { pinned: boolean }).pinned).toBe(true);
+});
+
+test('C2: restore through the API re-pins the code refs in the repository', async () => {
+  fs.writeFileSync(path.join(repo, 'src', 'api.ts'), 'export function newApi(x: number) { return x; }\n');
+  const e = insertEntry(db, mk({ status: 'needs_recheck', codeRefs: [{ file: 'src/api.ts', symbol: 'newApi', sigHash: 'stale' }] }), 'user');
+  const r = await call('POST', `/api/memory/entries/${e.id}/actions`, { action: 'restore' });
+  expect(r.status).toBe(200);
+  expect(r.body).toMatchObject({ status: 'active', version: 2,
+    codeRefs: [{ file: 'src/api.ts', symbol: 'newApi', sigHash: signatureHash('export function newApi(x: number) { return x; }\n', 'newApi') }] });
 });
 
 const proposed = (o: Partial<CardDraft> = {}): string => {

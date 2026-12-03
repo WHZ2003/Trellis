@@ -69,11 +69,15 @@ function entryText(e: MemoryEntry): string {
   });
 }
 
-/** Drops non-user entries whose text conflicts with a visible active user-verified correction. */
-function arbitrate(all: MemoryEntry[], picked: Selected[]): Selected[] {
+/**
+ * Drops non-user entries whose text conflicts with a visible user-verified correction, active or needs_recheck: a
+ * correction whose code changed still speaks for the user until the user decides, so a node never gets both.
+ */
+function arbitrate(s: MemoryScope, picked: Selected[]): Selected[] {
+  if (picked.every(({ entry }) => entry.trust === 'user_verified')) return picked;
   const byKey = new Map<string, MemoryEntry['correction']>();
-  for (const e of all) {
-    if (e.type === 'correction' && e.trust === 'user_verified' && e.status === 'active' && e.correction) {
+  for (const e of listAll(s, { visibleTo: s.taskId, types: ['correction'], trusts: ['user_verified'], statuses: ['active', 'needs_recheck'] })) {
+    if (e.correction) {
       const k = correctionKey(e.correction.wrong);
       if (!byKey.has(k)) byKey.set(k, e.correction);
     }
@@ -107,7 +111,7 @@ export function stillInjectable(s: MemoryScope, cwd: string, id: string): Memory
   if (!cur || (cur.scope !== 'project' && cur.taskId !== s.taskId)) return null;
   if (!eligible(cur, heldIds(s))) return null;
   if (!cur.codeRefs.every((r) => checkCodeRefSync(cwd, r))) return null;
-  return arbitrate(candidates(s), [{ entry: cur, match: 'path' }]).length > 0 ? cur : null;
+  return arbitrate(s, [{ entry: cur, match: 'path' }]).length > 0 ? cur : null;
 }
 
 async function finish(s: MemoryScope, cwd: string, picked: Selected[], limit: number): Promise<Selected[]> {
@@ -131,7 +135,7 @@ export async function selectForTouch(s: MemoryScope, cwd: string, touch: Touch, 
     const match = matchTriggers(entry.triggers, touch);
     if (match) hits.push({ entry, match });
   }
-  return finish(s, cwd, arbitrate(all, hits), INJECT_MAX_ENTRIES);
+  return finish(s, cwd, arbitrate(s, hits), INJECT_MAX_ENTRIES);
 }
 
 /**
@@ -151,7 +155,7 @@ export async function selectForBrief(s: MemoryScope, cwd: string, touch: Touch, 
     const match = matchTriggers(entry.triggers, touch);
     if (match) hits.push({ entry, match });
   }
-  return finish(s, cwd, arbitrate(all, hits), Infinity);
+  return finish(s, cwd, arbitrate(s, hits), Infinity);
 }
 
 /** Pinned active entries and all active user-verified corrections (project plus this task), ordered by id number. */
