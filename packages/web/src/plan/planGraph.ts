@@ -20,23 +20,25 @@ export function parsePlanDetail(detail: unknown): PlanDetail | null {
 }
 
 /**
- * The plan as graph material: one 'pending' node per plan node under the master (dispatch edges), and a depends_on edge
+ * The plan as graph material: one 'pending' node per plan node under the node that submitted the plan (`parentId`; the
+ * master when there is none or it is not a live node) with dispatch edges, and a depends_on edge
  * from each node to what it depends on (a key of the plan, or of an existing live node). Null without a master.
  */
-export function pendingGraph(plan: PlanSpec, nodes: NodeView[]): { nodes: NodeView[]; edges: GraphEdge[] } | null {
+export function pendingGraph(plan: PlanSpec, nodes: NodeView[], parentId: string | null = null): { nodes: NodeView[]; edges: GraphEdge[] } | null {
   const master = nodes.find((n) => n.parentId === null && !n.superseded);
   if (!master) return null;
+  const owner = (parentId === null ? undefined : nodes.find((n) => n.id === parentId && !n.superseded)) ?? master;
   // A plan sent back for a duplicate key still has both rows; only the first is drawn.
   const specs = plan.nodes.filter((s, i) => plan.nodes.findIndex((o) => o.key === s.key) === i);
   const pending: NodeView[] = specs.map((spec) => ({
-    id: PENDING_PREFIX + spec.key, key: spec.key, title: spec.title, parentId: master.id, depth: master.depth + 1,
-    role: spec.role ?? 'worker', vendor: spec.vendor ?? master.vendor, model: spec.model ?? null, status: 'pending', version: 1,
+    id: PENDING_PREFIX + spec.key, key: spec.key, title: spec.title, parentId: owner.id, depth: owner.depth + 1,
+    role: spec.role ?? 'worker', vendor: spec.vendor ?? owner.vendor, model: spec.model ?? null, status: 'pending', version: 1,
     kind: 'work', superseded: false, stale: false, readOnly: spec.readOnly === true, mayDelegate: spec.mayDelegate === true, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
     durationMs: null, hasOpenRequest: false,
   }));
   const planIds = new Set(pending.map((n) => n.id));
   const live = new Map(nodes.filter((n) => !n.superseded && n.key !== null).map((n) => [n.key as string, n.id]));
-  const edges: GraphEdge[] = pending.map((n) => ({ from: master.id, to: n.id, kind: 'dispatch' as const }));
+  const edges: GraphEdge[] = pending.map((n) => ({ from: owner.id, to: n.id, kind: 'dispatch' as const }));
   for (const spec of specs) {
     for (const dep of spec.dependsOn ?? []) {
       const to = planIds.has(PENDING_PREFIX + dep) ? PENDING_PREFIX + dep : live.get(dep);

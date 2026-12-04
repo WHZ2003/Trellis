@@ -19,13 +19,14 @@ const isInt = (raw: string, min: number, max: number): boolean => {
 /** The same rules as the command line's graph mode; returns the request, or the first problem found. */
 function build(f: {
   title: string; text: string; master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
-  autonomy: 'edits' | 'full'; maxParallel: string; gateFixMax: string; review: boolean;
+  autonomy: 'edits' | 'full'; maxParallel: string; gateFixMax: string; maxDepth: string; review: boolean;
 }): { request: NewTaskRequest } | { error: string } {
   if (f.text.trim() === '') return { error: S.newTask.errTextRequired };
   if (f.vendors.length === 0) return { error: S.newTask.errVendorsRequired };
   if (!f.vendors.includes(f.master)) return { error: S.newTask.errMasterNotInVendors };
   if (!isInt(f.maxParallel, 1, 8)) return { error: S.newTask.errMaxParallel };
   if (!isInt(f.gateFixMax, 0, 5)) return { error: S.newTask.errGateFixMax };
+  if (!isInt(f.maxDepth, 1, 3)) return { error: S.newTask.errMaxDepth };
   const models: Partial<Record<Vendor, string>> = {};
   for (const v of f.vendors) {
     const m = (f.models[v] ?? '').trim();
@@ -37,6 +38,7 @@ function build(f: {
   };
   if (f.title.trim() !== '') request.title = f.title.trim();
   if (!f.review) request.review = false;
+  if (Number(f.maxDepth) !== 1) request.maxDepth = Number(f.maxDepth); // 1 is the kernel's default
   if (Object.keys(models).length > 0) request.models = models;
   return { request };
 }
@@ -50,6 +52,7 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
   const [autonomy, setAutonomy] = useState<'edits' | 'full'>('edits');
   const [maxParallel, setMaxParallel] = useState('2');
   const [gateFixMax, setGateFixMax] = useState('2');
+  const [maxDepth, setMaxDepth] = useState('1');
   const [review, setReview] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,7 +63,7 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    const built = build({ title, text, master, vendors, models, autonomy, maxParallel, gateFixMax, review });
+    const built = build({ title, text, master, vendors, models, autonomy, maxParallel, gateFixMax, maxDepth, review });
     if ('error' in built) { setError(built.error); return; }
     setError(null);
     setBusy(true);
@@ -121,6 +124,10 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
         <label className="field">
           <span>{S.newTask.gateFixMax}</span>
           <input type="number" min={0} max={5} value={gateFixMax} onChange={(e) => setGateFixMax(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>{S.newTask.maxDepth}</span>
+          <input type="number" min={1} max={3} value={maxDepth} onChange={(e) => setMaxDepth(e.target.value)} />
         </label>
       </div>
       <label className="check">

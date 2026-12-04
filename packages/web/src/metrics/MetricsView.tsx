@@ -41,7 +41,10 @@ export function MetricsView(props: { api: Pick<Api, 'getMetrics'>; taskId: strin
 
       <h3>{S.metrics.totals}</h3>
       <table className="metrics-table">
-        <tbody>{totalRows(d.totals).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}</tbody>
+        <tbody>
+          {totalRows(d.totals).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
+          <tr><th scope="row">{S.metrics.depth}</th><td>{S.metrics.depthRow(d.depth.max, d.depth.byDepth)}</td></tr>
+        </tbody>
       </table>
 
       <h3>{S.metrics.counters}</h3>

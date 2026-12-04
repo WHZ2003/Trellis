@@ -200,3 +200,25 @@ test('review nodes offer only sending a message', () => {
   expect(btn(S.actions.send)).toBeTruthy();
   expect(nodeAction).not.toHaveBeenCalled();
 });
+
+test('a delegating node shows its badge and offers no pause or resume', async () => {
+  for (const status of ['running', 'paused'] as const) {
+    const a = actionAvailability(node({ status, mayDelegate: true }), true);
+    expect(a).toMatchObject({ pause: false, resume: false, message: true });
+  }
+  expect(actionAvailability(node({ status: 'running', mayDelegate: true }), true).revert).toBe(true);
+  expect(actionAvailability(node({ status: 'failed', mayDelegate: true }), true).rerun).toBe(true);
+  const nodeAction = mount(node({ status: 'running', mayDelegate: true }));
+  expect(btn(S.actions.pause)).toBeNull();
+  expect(btn(S.actions.resume)).toBeNull();
+  expect(screen.getByText(S.actions.subtreeNote)).toBeTruthy();
+  expect(btn(S.actions.revert)).toBeTruthy();
+  expect(btn(S.actions.rerunInstructions)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(S.actions.message), { target: { value: '你好' } });
+  fireEvent.click(btn(S.actions.send)!);
+  await waitFor(() => expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'message', text: '你好' }));
+  cleanup();
+  mount(node({ status: 'running' }));
+  expect(screen.queryByText(S.actions.subtreeNote)).toBeNull();
+  expect(btn(S.actions.pause)).toBeTruthy();
+});

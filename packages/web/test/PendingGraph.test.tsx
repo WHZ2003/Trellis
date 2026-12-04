@@ -70,3 +70,16 @@ test('GraphPane draws pending nodes as dashed cards beside the real ones, and cl
   fireEvent.click(screen.getByRole('button', { name: /节点a/ }));
   expect(onSelect).toHaveBeenCalledWith('a');
 });
+
+test("a sub-plan's pending cards hang under the node that submitted it", () => {
+  const real = [node('m'), node('lead', { parentId: 'm', depth: 1, mayDelegate: true, vendor: 'codex' })];
+  const g = pendingGraph(plan, real, 'lead')!;
+  expect(g.nodes.every((n) => n.parentId === 'lead' && n.depth === 2)).toBe(true);
+  expect(g.nodes[1]).toMatchObject({ key: 'ui', vendor: 'codex' }); // no vendor in the plan: the submitter's
+  expect(g.edges.filter((e) => e.kind === 'dispatch')).toEqual([
+    { from: 'lead', to: 'plan:api', kind: 'dispatch' }, { from: 'lead', to: 'plan:ui', kind: 'dispatch' },
+  ]);
+  // no node id, or one that is not a live node: the master's
+  expect(pendingGraph(plan, real, null)!.nodes.every((n) => n.parentId === 'm' && n.depth === 1)).toBe(true);
+  expect(pendingGraph(plan, real, 'gone')!.nodes.every((n) => n.parentId === 'm')).toBe(true);
+});

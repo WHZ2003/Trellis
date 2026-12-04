@@ -145,7 +145,7 @@ test('R4: a run refused before a task existed reports zero totals, no nodes and 
     memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null },
     ownership: { overlaps: 0 },
     channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] },
-    waitCycles: 0,
+    waitCycles: 0, depth: { max: 0, byDepth: [] },
     review: { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] },
     nodes: [],
   });
@@ -232,4 +232,24 @@ test('the review section counts rounds, flags, errors and pairs', () => {
   });
   setTaskReview(db, taskId, false);
   expect(computeGraphMetrics(db, base, 0, 1).review.enabled).toBe(false);
+});
+
+test('metrics count work nodes per depth and the maximum depth', () => {
+  const { taskId, node } = mkTask();
+  const mk = (key: string, parent: NodeRecord, depth: number, extra: { kind?: 'review'; supersedes?: string } = {}): NodeRecord =>
+    createNode(db, { taskId, parentId: parent.id, role: 'worker', vendor: 'claude', model: null, brief: 'b', cwd: `D:/wt/${key}`, key,
+      title: key, depth, ...extra });
+  const master = node('master', 'claude', null, []);
+  const lead = mk('lead', master, 1);
+  const old = mk('old', master, 1);
+  mk('old', master, 1, { supersedes: old.id }); // current version of old; the first one is superseded
+  mk('rev', master, 1, { kind: 'review' });
+  mk('g1', lead, 2);
+  mk('g2', lead, 2);
+  const m = computeGraphMetrics(db, result(taskId, master.id), 0, 1);
+  expect(m.depth).toEqual({ max: 2, byDepth: [{ depth: 1, nodes: 2 }, { depth: 2, nodes: 2 }] });
+  const empty = mkTask();
+  const only = empty.node('master', 'claude', null, []);
+  expect(computeGraphMetrics(db, result(empty.taskId, only.id), 0, 1).depth).toEqual({ max: 0, byDepth: [] });
+  expect(computeGraphMetrics(db, { ...result('', ''), status: 'failed' }, 0, 1).depth).toEqual({ max: 0, byDepth: [] });
 });

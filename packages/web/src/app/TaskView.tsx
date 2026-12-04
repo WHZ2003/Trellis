@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import type { TaskSnapshot } from '@trellis/api';
+import type { HumanRequestView, TaskSnapshot } from '@trellis/api';
 import type { Api } from '../api/client';
 import { concerns } from '../api/changeBus';
 import { useLoad } from '../api/useLoad';
@@ -100,9 +100,16 @@ export function TaskView(props: {
 
   const task = snap.data;
   // An open plan review: its plan is drawn on the graph as pending cards while the table below the bar is edited.
-  const planRequest = task?.requests.find((r) => r.kind === 'plan_review');
+  // Several can be open (sub-plans of delegating nodes): the earliest is shown, the next one when it is answered.
+  const planRequest = useMemo(() => task?.requests.filter((r) => r.kind === 'plan_review')
+    .reduce<HumanRequestView | undefined>((first, r) => (first === undefined || r.createdAt < first.createdAt ? r : first), undefined), [task]);
+  // The node whose sub-plan it is; the master's own plan carries the master's id or none.
+  const planOwner = useMemo(() => {
+    const o = planRequest?.nodeId == null ? undefined : task?.nodes.find((n) => n.id === planRequest.nodeId && !n.superseded);
+    return o !== undefined && o.parentId !== null ? o : null;
+  }, [task, planRequest]);
   const planDetail = useMemo(() => (planRequest ? parsePlanDetail(planRequest.detail) : null), [planRequest]);
-  const pending = useMemo(() => (task && planDetail ? pendingGraph(planDetail.plan, task.nodes) : null), [task, planDetail]);
+  const pending = useMemo(() => (task && planDetail ? pendingGraph(planDetail.plan, task.nodes, planOwner?.id ?? null) : null), [task, planDetail, planOwner]);
   if (task === null) {
     return (
       <>
@@ -129,7 +136,7 @@ export function TaskView(props: {
       </TaskTopBar>
       {(planRequest || taskRequests.length > 0) && (
         <div className="task-requests">
-          {planRequest && <PlanReview key={planRequest.id} api={api} request={planRequest} disabled={locked} />}
+          {planRequest && <PlanReview key={planRequest.id} api={api} request={planRequest} ownerKey={planOwner === null ? null : planOwner.key ?? planOwner.title} disabled={locked} />}
           {taskRequests.length > 0 && (
             <section role="region" aria-label={S.requests.taskLevel} className="request-list">
               <h2 className="plan-title">{S.requests.taskLevel}</h2>

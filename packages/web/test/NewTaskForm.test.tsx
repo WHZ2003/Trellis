@@ -78,3 +78,17 @@ test('new task sends review: false when the box is unticked', async () => {
   await waitFor(() => expect(off.createTask).toHaveBeenCalledTimes(1));
   expect(off.createTask.mock.calls[0]![0]).toMatchObject({ review: false });
 });
+
+test('new task sends maxDepth', async () => {
+  const { createTask } = setup();
+  type(S.newTask.text, '做一个功能');
+  expect((screen.getByLabelText(S.newTask.maxDepth) as HTMLInputElement).value).toBe('1');
+  type(S.newTask.maxDepth, '4');
+  submit();
+  expect(screen.getByText(S.newTask.errMaxDepth)).toBeTruthy();
+  expect(createTask).not.toHaveBeenCalled();
+  type(S.newTask.maxDepth, '2');
+  submit();
+  await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+  expect(createTask.mock.calls[0]![0]).toMatchObject({ text: '做一个功能', maxDepth: 2 });
+});

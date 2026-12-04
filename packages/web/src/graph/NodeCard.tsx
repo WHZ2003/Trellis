@@ -36,6 +36,7 @@ export function NodeCard({ node, hasChildren, collapsed, selected, onSelect, onT
           {node.version > 1 && <Badge text={S.node.version(node.version)} />}
           {node.stale && <Badge text={S.node.stale} warn />}
           {node.kind === 'review' && <Badge text={S.node.review} />}
+          {node.mayDelegate && <Badge text={S.node.mayDelegate} />}
           {node.lost && <Badge text={S.node.lost} warn />}
           {node.overlaps.length > 0 && <Badge text={S.node.overlap(node.overlaps)} warn />}
           {node.hasOpenRequest && <Badge text={S.node.openRequest} warn />}

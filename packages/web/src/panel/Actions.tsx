@@ -32,8 +32,9 @@ export function actionAvailability(node: NodeView, taskRunning: boolean): Availa
   // A review node only takes a message: its session is the reviewer's, and the kernel runs and ends it.
   if (node.kind === 'review') return { ...none, message: node.status !== 'canceled' };
   return {
-    pause: !master && PAUSABLE.has(node.status),
-    resume: !master && node.status === 'paused',
+    // A delegating node is paused through its sub-nodes; the kernel refuses to pause or resume it.
+    pause: !master && !node.mayDelegate && PAUSABLE.has(node.status),
+    resume: !master && !node.mayDelegate && node.status === 'paused',
     message: master || node.status !== 'canceled',
     rerun: !master && RERUNNABLE.has(node.status),
     revert: !master && REVERTABLE.has(node.status),
@@ -108,7 +109,7 @@ export function Actions(props: { api: Pick<Api, 'nodeAction'>; node: NodeView; t
       {!taskRunning && <p className="muted">{S.actions.notRunning}</p>}
       {!master && (
         <div className="action-row">
-          {node.status === 'paused'
+          {node.mayDelegate ? null : node.status === 'paused'
             ? <button type="button" className="btn" disabled={busy || !can.resume} onClick={() => void run({ action: 'resume' })}>{S.actions.resume}</button>
             : <button type="button" className="btn" disabled={busy || !can.pause} onClick={() => void run({ action: 'pause' })}>{S.actions.pause}</button>}
           <button type="button" className="btn" aria-expanded={form === 'instructions'} disabled={busy || !can.rerun} onClick={() => toggle('instructions')}>
@@ -123,6 +124,7 @@ export function Actions(props: { api: Pick<Api, 'nodeAction'>; node: NodeView; t
             </button>
           )}
           {node.status === 'done' && <span className="muted">{S.actions.revertDoneHint}</span>}
+          {node.mayDelegate && <span className="muted">{S.actions.subtreeNote}</span>}
         </div>
       )}
       {!master && askRevert && (

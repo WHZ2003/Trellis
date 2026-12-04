@@ -70,7 +70,7 @@ test('the bar offers cancel while running, and the metrics toggle swaps the work
   const metrics = { taskId: 't1', mode: 'graph', status: 'running', durationMs: 1000, error: null, mergedToTarget: false, keptWorktrees: false,
     summary: null, totals: { turns: 1, inputTokens: 2, outputTokens: 3, cachedInputTokens: 0, costUsd: null, toolCalls: 0, fileChanges: 0 },
     counters: { humanNudges: 0, userInterventions: 0, kernelNudges: 0, autoApprovals: 0, askHuman: 0, gateFailures: 0, mergeConflicts: 0,
-      reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 }, memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null }, ownership: { overlaps: 0 }, channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] }, waitCycles: 0, review: { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] }, nodes: [] } satisfies GraphMetricsJson;
+      reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 }, memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null }, ownership: { overlaps: 0 }, channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] }, waitCycles: 0, depth: { max: 0, byDepth: [] }, review: { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] }, nodes: [] } satisfies GraphMetricsJson;
   const api = mount(snap([]), { getMetrics: vi.fn(async () => metrics) });
   expect(await screen.findByRole('button', { name: S.taskBar.cancel })).toBeTruthy();
   const toggle = screen.getByRole('button', { name: S.taskBar.metrics });
@@ -101,4 +101,14 @@ test('F4a: a task this service does not run shows as interrupted, and its reques
   expect((screen.getByRole('button', { name: S.requests.reject }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(approve);
   expect(api.respond).not.toHaveBeenCalled();
+});
+
+test('the earliest plan review is shown; a sub-plan names its node and its cards hang under that node', async () => {
+  const sub: PlanSpec = { nodes: [{ key: 'g1', title: '孙子', goal: 'g', deliverables: 'd', doneCommands: ['t'] }] };
+  const subReview: HumanRequestView = { id: 'sr', nodeId: 'a', kind: 'plan_review', approvalKind: null, detail: { plan: sub, estimateUsd: 1 },
+    status: 'open', createdAt: '2026-01-01T00:00:00Z' };
+  const later: HumanRequestView = { ...planReview, createdAt: '2026-01-02T00:00:00Z' };
+  mount(snap([later, subReview]));
+  expect(await screen.findByRole('heading', { name: S.plan.subTitle('a') })).toBeTruthy();
+  expect(screen.getByRole('button', { name: S.node.aria('孙子', S.node.status.pending) })).toBeTruthy();
 });

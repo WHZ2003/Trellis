@@ -12,7 +12,7 @@ const metrics: GraphMetricsJson = {
   counters: { humanNudges: 2, userInterventions: 4, kernelNudges: 1, autoApprovals: 0, askHuman: 1, gateFailures: 3, mergeConflicts: 0,
     reworks: 2, stalls: 1, replans: 1, nodesAdded: 5 },
   memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null },
-  ownership: { overlaps: 0 }, channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] }, waitCycles: 0, review: { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] },
+  ownership: { overlaps: 0 }, channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] }, waitCycles: 0, depth: { max: 0, byDepth: [] }, review: { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] },
   nodes: [
     { nodeId: 'n1', key: 'master', title: '主节点', parentId: null, depth: 0, vendor: 'claude', model: 'opus', version: 1, status: 'done', gateAttempts: 0,
       metrics: { durationMs: 4000, turns: 3, inputTokens: 600, outputTokens: 100, cachedInputTokens: 10, costUsd: 0.5, toolCalls: 4, fileChanges: 0 } },
@@ -97,4 +97,11 @@ test('review rows show a dash where there is no rate or no repeated pair', async
   };
   expect(within(row(S.metrics.review.rate)).getByText(S.metrics.none)).toBeTruthy();
   expect(within(row(S.metrics.channels.repeated)).getByText(S.metrics.none)).toBeTruthy();
+});
+
+test('metrics count work nodes per depth and the maximum depth', async () => {
+  const m: GraphMetricsJson = { ...metrics, depth: { max: 2, byDepth: [{ depth: 1, nodes: 3 }, { depth: 2, nodes: 4 }] } };
+  render(<MetricsView api={{ getMetrics: vi.fn(async () => m) }} taskId="t1" />);
+  const row = (await screen.findByText(S.metrics.depth)).closest('tr')!;
+  expect(within(row).getByText(S.metrics.depthRow(2, m.depth.byDepth))).toBeTruthy();
 });

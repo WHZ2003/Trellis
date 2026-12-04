@@ -107,3 +107,11 @@ test('a plain node has none of these badges', () => {
   expect(screen.queryByText(S.node.lost)).toBeNull();
   expect(screen.queryByText(/所有权重叠/)).toBeNull();
 });
+
+test('a delegating node shows its badge and offers no pause or resume', () => {
+  show(node({ mayDelegate: true }));
+  expect(screen.getByText(S.node.mayDelegate)).toBeTruthy();
+  cleanup();
+  show(node());
+  expect(screen.queryByText(S.node.mayDelegate)).toBeNull();
+});

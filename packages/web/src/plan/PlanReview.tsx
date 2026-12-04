@@ -15,7 +15,7 @@ interface Row {
   key: string; title: string; goal: string; deliverables: string; resources: string; boundaries: string;
   doneCommands: string;
   /** A number is the uid of another row (so a rename follows); a string is a key outside the plan, kept as it is. */
-  dependsOn: (number | string)[]; readOnly: boolean; vendor: Vendor | ''; model: string; role: string;
+  dependsOn: (number | string)[]; readOnly: boolean; mayDelegate: boolean; vendor: Vendor | ''; model: string; role: string;
   /** Comma-separated owned path globs and interface tags. */
   ownsPaths: string; ownsInterfaces: string;
 }
@@ -23,7 +23,7 @@ interface Row {
 const toRow = (n: PlanNodeSpec, uid: number, uids: Map<string, number>): Row => ({
   uid, origKey: n.key, key: n.key, title: n.title, goal: n.goal, deliverables: n.deliverables, resources: n.resources ?? '',
   boundaries: n.boundaries ?? '', doneCommands: (n.doneCommands ?? []).join('\n'), dependsOn: (n.dependsOn ?? []).map((k) => uids.get(k) ?? k),
-  readOnly: n.readOnly === true, vendor: n.vendor ?? '', model: n.model ?? '', role: n.role ?? '',
+  readOnly: n.readOnly === true, mayDelegate: n.mayDelegate === true, vendor: n.vendor ?? '', model: n.model ?? '', role: n.role ?? '',
   ownsPaths: (n.owns?.paths ?? []).join(', '), ownsInterfaces: (n.owns?.interfaces ?? []).join(', '),
 });
 
@@ -42,6 +42,7 @@ function toSpec(r: Row, rows: Row[]): PlanNodeSpec {
     .filter((k) => k !== '');
   if (deps.length > 0) spec.dependsOn = deps;
   if (r.readOnly) spec.readOnly = true;
+  if (r.mayDelegate) spec.mayDelegate = true;
   if (r.vendor !== '') spec.vendor = r.vendor;
   if (r.model.trim() !== '') spec.model = r.model.trim();
   if (r.role.trim() !== '') spec.role = r.role.trim();
@@ -68,15 +69,15 @@ function splitErrors(errors: string[], keys: Set<string>): { byKey: Map<string, 
 
 const blankRow = (uid: number): Row => ({
   uid, origKey: null, key: '', title: '', goal: '', deliverables: '', resources: '', boundaries: '', doneCommands: '', dependsOn: [],
-  readOnly: false, vendor: '', model: '', role: '', ownsPaths: '', ownsInterfaces: '',
+  readOnly: false, mayDelegate: false, vendor: '', model: '', role: '', ownsPaths: '', ownsInterfaces: '',
 });
 
 /**
  * The review of a proposed plan: an editable table of its nodes, the cost estimate, and the three ways to answer
  * (start with the edited plan, send the master written feedback, or ask for a whole new plan). Give it a `key` of the
- * request id: a plan that comes back with validation errors is a new request and starts from its own plan.
+ * request id (`ownerKey`: the key of the delegating node whose sub-plan this is; none for the master's own plan): a plan that comes back with validation errors is a new request and starts from its own plan.
  */
-export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api, 'roles'>>; request: HumanRequestView; disabled?: boolean }) {
+export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api, 'roles'>>; request: HumanRequestView; ownerKey?: string | null; disabled?: boolean }) {
   const { api, request } = props;
   const detail = useMemo(() => parsePlanDetail(request.detail), [request.detail]);
   const nextUid = useRef(0);
@@ -112,7 +113,7 @@ export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api
   return (
     <section className="plan-review" role="region" aria-label={S.plan.title}>
       <header className="plan-head">
-        <h2 className="plan-title">{S.plan.title}</h2>
+        <h2 className="plan-title">{props.ownerKey ? S.plan.subTitle(props.ownerKey) : S.plan.masterTitle}</h2>
         <span className="muted">{S.plan.estimate(detail.estimateUsd)}</span>
       </header>
 
@@ -128,12 +129,12 @@ export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api
             <tr>
               <th scope="col">#</th>
               {[col.key, col.title, col.goal, col.deliverables, col.resources, col.boundaries, col.doneCommands, col.dependsOn,
-                col.readOnly, col.vendor, col.model, col.role, col.ownsPaths, col.ownsInterfaces].map((h) => <th key={h} scope="col">{h}</th>)}
+                col.readOnly, col.mayDelegate, col.vendor, col.model, col.role, col.ownsPaths, col.ownsInterfaces].map((h) => <th key={h} scope="col">{h}</th>)}
               <th scope="col"><span className="sr-only">{S.plan.addRow}</span></th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <tr><td colSpan={16} className="muted">{S.plan.emptyPlan}</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={17} className="muted">{S.plan.emptyPlan}</td></tr>}
             {rows.map((r, i) => {
               const n = i + 1;
               const errs = r.origKey === null ? undefined : byKey.get(r.origKey);
@@ -162,6 +163,7 @@ export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api
                     </div>
                   </td>
                   <td><input type="checkbox" aria-label={cell(col.readOnly, n)} checked={r.readOnly} disabled={off} onChange={(e) => update(r.uid, { readOnly: e.target.checked })} /></td>
+                  <td><input type="checkbox" aria-label={cell(col.mayDelegate, n)} checked={r.mayDelegate} disabled={off} onChange={(e) => update(r.uid, { mayDelegate: e.target.checked })} /></td>
                   <td>
                     <select aria-label={cell(col.vendor, n)} value={r.vendor} disabled={off} onChange={(e) => update(r.uid, { vendor: e.target.value as Vendor | '' })}>
                       <option value="">{S.plan.vendorDefault}</option>

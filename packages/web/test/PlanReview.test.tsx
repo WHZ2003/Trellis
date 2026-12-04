@@ -199,3 +199,25 @@ test('clearing a key and typing it again keeps the dependencies on that row unde
   expect(nodes[1]!.dependsOn).toEqual(['back']);
   expect(nodes[2]!.dependsOn).toEqual(['back', 'ui']);
 });
+
+test('the plan review names whose plan it is and edits mayDelegate', async () => {
+  const sub: PlanSpec = { nodes: [
+    { key: 'a', title: 'A', goal: 'g', deliverables: 'd', doneCommands: [], mayDelegate: true },
+    { key: 'b', title: 'B', goal: 'g', deliverables: 'd', doneCommands: [] },
+  ] };
+  const respond = vi.fn(async () => ({ ok: true }));
+  const roles = vi.fn(async () => ({ roles: [], routes: [] }));
+  const { rerender } = render(<PlanReview api={{ respond, roles } as never} request={request({ plan: sub, estimateUsd: 1 })} />);
+  expect(screen.getByRole('heading', { name: S.plan.masterTitle })).toBeTruthy();
+  rerender(<PlanReview api={{ respond, roles } as never} request={request({ plan: sub, estimateUsd: 1 })} ownerKey="lead" />);
+  expect(screen.getByRole('heading', { name: S.plan.subTitle('lead') })).toBeTruthy();
+  expect((cell(S.plan.col.mayDelegate, 1) as HTMLInputElement).checked).toBe(true);
+  expect((cell(S.plan.col.mayDelegate, 2) as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(cell(S.plan.col.mayDelegate, 1)); // untick
+  fireEvent.click(cell(S.plan.col.mayDelegate, 2)); // tick
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+  const sent = (respond.mock.calls[0] as unknown as [string, { plan: PlanSpec }])[1].plan.nodes;
+  expect(sent[0]).not.toHaveProperty('mayDelegate');
+  expect(sent[1]).toMatchObject({ key: 'b', mayDelegate: true });
+});

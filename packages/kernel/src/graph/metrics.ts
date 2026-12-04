@@ -23,6 +23,8 @@ export interface GraphMetricsJson {
   channels: { asks: number; answered: number; refused: number; failed: number; provisionalDecisions: number;
     repeated: { from: string; to: string; count: number }[] };
   waitCycles: number;
+  /** Current work nodes per depth (the master's children are depth 1; review nodes, superseded versions and the master are left out). */
+  depth: { max: number; byDepth: { depth: number; nodes: number }[] };
   /**
    * The cross-vendor review (§10): whether the run reviewed (`--no-review` turns it off), its rounds, the rounds with a
    * confirmed red flag and the rounds that gave no verdict, and the figures per (author, reviewer) model pair of this task.
@@ -104,9 +106,24 @@ export function computeGraphMetrics(db: Db, result: MetricsSource, startedAtMs: 
     ownership: { overlaps: n('ownership_overlap') },
     channels: channelStats(db, result.taskId),
     waitCycles: n('wait_cycle'),
+    depth: depthSection(db, result.taskId),
     review: reviewSection(db, result.taskId),
     nodes,
   };
+}
+
+/** Current work nodes per depth, shallowest first; `max` is 0 when the master has no children. */
+function depthSection(db: Db, taskId: string): GraphMetricsJson['depth'] {
+  if (taskId === '') return { max: 0, byDepth: [] };
+  const all = listNodes(db, taskId);
+  const superseded = new Set(all.flatMap((n) => (n.supersedes === null ? [] : [n.supersedes])));
+  const counts = new Map<number, number>();
+  for (const n of all) {
+    if (n.parentId === null || n.kind === 'review' || superseded.has(n.id)) continue;
+    counts.set(n.depth, (counts.get(n.depth) ?? 0) + 1);
+  }
+  const byDepth = [...counts].map(([depth, nodes]) => ({ depth, nodes })).sort((a, b) => a.depth - b.depth);
+  return { max: byDepth.length === 0 ? 0 : byDepth[byDepth.length - 1]!.depth, byDepth };
 }
 
 /** The task's review rounds by outcome and its model pairs; off for a run refused before its task existed. */
