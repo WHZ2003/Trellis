@@ -362,7 +362,7 @@ test("a child whose attempts ran out on review flags wakes the parent with the r
   expect(byKey(r.taskId, 'a')).toMatchObject({ status: 'failed', error: 'gate failed after 1 fix attempts' });
   expect(wakes).toHaveLength(1);
   const wake = wakes[0]!;
-  expect(wake).toContain('Review: problems found (another vendor, 2 rounds) were not fixed within the fix attempts.');
+  expect(wake).toContain('Review: problems found (another vendor, 2 rounds) were not fixed within the fix attempts.\nWhat the node was last told to fix:\n');
   expect(wake).toContain('missing.txt is missing');
   expect(wake).toContain('$ node check.cjs missing.txt');
   expect(wake).toContain('Error: gate failed after 1 fix attempts');
@@ -382,7 +382,7 @@ test('a child whose attempts ran out on the permission check wakes the parent wi
   expect(byKey(r.taskId, 'a')).toMatchObject({ status: 'failed', error: 'gate failed after 1 fix attempts' });
   expect(wakes).toHaveLength(1);
   const wake = wakes[0]!;
-  expect(wake).toContain("The kernel's ownership and permission check failed:");
+  expect(wake).toContain("What the node was last told to fix:\nThe kernel's ownership and permission check failed:");
   expect(wake).toContain('- a.txt: your role "docs-dev" may only change files matching docs/**. Undo your change to it.');
   expect(wake).not.toContain('Review:');
 }, T);

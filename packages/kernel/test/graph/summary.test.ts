@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { buildChildReport, FILES_MAX, SUMMARY_MAX_CHARS } from '../../src/graph/summary.js';
+import { buildChildReport, failureLines, FILES_MAX, SUMMARY_MAX_CHARS } from '../../src/graph/summary.js';
 import type { NodeRecord } from '../../src/core/types.js';
 
 const node = { id: 'n1', key: 'api', title: 'API', summary: null } as unknown as NodeRecord;
@@ -33,4 +33,14 @@ test('missing final text yields an explicit placeholder; key falls back to id', 
   expect(r.key).toBe('n1');
   expect(r.summary).toMatch(/no summary/i);
   expect(r).not.toHaveProperty('error');
+});
+
+test("the evidence a failed child was last told to fix reaches the parent introduced as such, not as an order to it", () => {
+  const told = '[from: kernel]\nMake these checks pass: fix your code.';
+  expect(failureLines({ check: 'review', evidence: told, reviewRounds: 2 }, false)).toEqual({
+    review: `Review: problems found (another vendor, 2 rounds) were not fixed within the fix attempts.\nWhat the node was last told to fix:\n${told}` });
+  const policy = "The kernel's ownership and permission check failed:\n- a.txt: owned by node \"b\" (a.txt). Undo your change to it.";
+  expect(failureLines({ check: 'policy', evidence: policy }, true)).toEqual({ checkFailed: `What the node was last told to fix:\n${policy}` });
+  expect(failureLines({ check: 'commands', evidence: 'x' }, false)).toEqual({});
+  expect(failureLines(undefined, false)).toEqual({});
 });

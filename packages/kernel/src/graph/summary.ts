@@ -23,6 +23,12 @@ export interface ChildReport {
  */
 export interface ReviewOutcomeLine { outcome: 'pass' | 'flag' | 'error' | 'skipped'; rounds: number; note?: string }
 
+/**
+ * Leads the evidence a node was last told to fix, quoted in its parent's report: that text was written for the node
+ * ("fix your code", "undo your change"), and the parent must not take it as orders to itself.
+ */
+export const LAST_TOLD = 'What the node was last told to fix:';
+
 /** The report lines of a node that failed because its fix attempts ran out: the review line or the failed check's evidence. */
 export function failureLines(f: { check: 'commands' | 'policy' | 'review'; evidence: string; reviewRounds?: number } | undefined,
   sameVendor: boolean): { review?: string; checkFailed?: string } {
@@ -31,7 +37,7 @@ export function failureLines(f: { check: 'commands' | 'policy' | 'review'; evide
     const review = reviewLine({ outcome: 'flag', rounds: f.reviewRounds ?? 0, note: f.evidence }, sameVendor);
     return review === undefined ? {} : { review };
   }
-  return { checkFailed: f.evidence };
+  return { checkFailed: `${LAST_TOLD}\n${f.evidence}` };
 }
 
 const rounds = (n: number): string => `${n} round${n === 1 ? '' : 's'}`;
@@ -48,7 +54,7 @@ export function reviewLine(r: ReviewOutcomeLine | undefined, sameVendor: boolean
     case 'skipped': return undefined;
     case 'pass': return `Review: passed (${who}, ${rounds(r.rounds)})`;
     case 'error': return `Review: not completed (${r.note ?? 'unknown error'}); the work was not reviewed`;
-    case 'flag': return `Review: problems found (${who}, ${rounds(r.rounds)}) were not fixed within the fix attempts. The reviewer's last findings:\n${r.note ?? ''}`;
+    case 'flag': return `Review: problems found (${who}, ${rounds(r.rounds)}) were not fixed within the fix attempts.\n${LAST_TOLD}\n${r.note ?? ''}`;
   }
 }
 

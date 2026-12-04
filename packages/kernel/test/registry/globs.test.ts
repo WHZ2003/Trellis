@@ -4,7 +4,9 @@ import { cleanOwns, globsOverlap, INTERFACE_RE, ownsErrors, pathMatches } from '
 const overlapping: Array<[string, string]> = [
   ['src/**', 'src/a.ts'], ['**', 'x/y'], ['docs/*.md', 'docs/readme.md'], ['src/a/**', 'src/**'],
 ];
-const disjoint: Array<[string, string]> = [['src/*.ts', 'src/*.css'], ['src/a/**', 'src/b/**']];
+const disjoint: Array<[string, string]> = [['src/*.ts', 'src/*.css'], ['src/a/**', 'src/b/**'],
+  // A plain path against a glob: decided only by whether the glob matches it.
+  ['src/a.ts', 'src/*.css'], ['src/a.ts', 'src/b.ts'], ['src/a.ts', 'src/a/**'], ['docs/readme.md', 'src/**'], ['src/a.ts', 'src/?.css']];
 
 test.each(overlapping)('globsOverlap: %s ~ %s overlap (either order)', (a, b) => {
   expect(globsOverlap(a, b, false)).toBe(true);

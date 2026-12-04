@@ -136,3 +136,14 @@ test('the planner prompt lists the roles', () => {
   expect(p).toContain('- reviewer: Reviews work.');
   expect(p).toContain('most suitable role');
 });
+
+test('the planner prompt shortens a Chinese role description at its first full stop, with no space after it', () => {
+  const roles = [{ name: 'docs', description: '编写文档。不改代码！其余照常' }, { name: 'qa', description: '只读检查？然后报告' },
+    { name: 'mixed', description: 'Fixes bugs.Then more' }, { name: 'plain', description: '没有句号的描述' }];
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles });
+  expect(p).toContain('- docs: 编写文档。\n');
+  expect(p).not.toContain('不改代码');
+  expect(p).toContain('- qa: 只读检查？\n');
+  expect(p).toContain('- mixed: Fixes bugs.Then more\n'); // `.` still needs a space or the end after it (a file name, a version)
+  expect(p).toContain('- plain: 没有句号的描述\n');
+});

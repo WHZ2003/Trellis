@@ -23,8 +23,12 @@ export function checkShellNote(platform: NodeJS.Platform): string {
   return `The kernel runs each check with the system shell, ${shell}, in the node's working directory; it must exit 0 to pass. Avoid shell-specific syntax (no single-quoted globs, no PowerShell cmdlets).`;
 }
 
-/** A role's description up to its first sentence, for the planner's list. */
-const firstSentence = (text: string): string => (/^[\s\S]*?[.!?。！？](?=\s|$)/.exec(text.trim())?.[0] ?? text.trim()).replace(/\s+/g, ' ');
+/**
+ * A role's description up to its first sentence, for the planner's list: a sentence ends at `。！？`, or at `.!?`
+ * followed by whitespace or the end (so `v1.2` or `a.ts` does not end one).
+ */
+const firstSentence = (text: string): string =>
+  (/^[\s\S]*?(?:[。！？]|[.!?](?=\s|$))/.exec(text.trim())?.[0] ?? text.trim()).replace(/\s+/g, ' ');
 
 export function renderPlannerPrompt(input: {
   taskText: string; limits: PlanLimits; platform: NodeJS.Platform; roles: Pick<Role, 'name' | 'description'>[];

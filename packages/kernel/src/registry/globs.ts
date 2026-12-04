@@ -54,15 +54,18 @@ export function pathMatches(glob: string, file: string, caseInsensitive: boolean
 
 const EXT_ONLY = /^\*\.([^*?[\]{}.\/]+)$/;
 
-/** Conservative overlap of two path globs: when unsure it says they overlap. */
+/**
+ * Conservative overlap of two path globs: when unsure it says they overlap. A plain path (no wildcard) is one file: it
+ * overlaps the other side exactly when that side matches it.
+ */
 export function globsOverlap(a: string, b: string, caseInsensitive: boolean): boolean {
   const x = prep(a, caseInsensitive);
   const y = prep(b, caseInsensitive);
   if (x === null || y === null) return false;
   if (x === y || x === '**' || y === '**') return true;
   const lit = (g: string): boolean => !WILD.test(g);
-  if (lit(x) && regexFor(y, caseInsensitive).test(x)) return true;
-  if (lit(y) && regexFor(x, caseInsensitive).test(y)) return true;
+  if (lit(x)) return regexFor(y, caseInsensitive).test(x);
+  if (lit(y)) return regexFor(x, caseInsensitive).test(y);
   const split = (g: string): { prefix: string[]; rest: string[] } => {
     const segs = g.split('/');
     const i = segs.findIndex((s) => WILD.test(s));
