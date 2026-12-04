@@ -3,19 +3,17 @@ import type { InterjectResult } from '../adapters/session.js';
 import { ChannelBroker, PendingNotes } from '../channels/broker.js';
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
-import { checkPolicy, renderPolicyEvidence } from '../gate/policy.js';
-import { branchName, changedFilesSince, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
+import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
 import { ReviewRunner, type ReviewHost } from '../review/runner.js';
+import { makeReviewHost, pickReviewer, reviewOn } from '../review/wiring.js';
 import { reviewedBySameVendor } from '../review/store.js';
-import { capAutonomy, getRole, listRoles, listRoutes, roleOrDefault } from '../roles/store.js';
-import { REVIEWER_ROLE, type Role } from '../roles/types.js';
+import { capAutonomy, listRoles, roleOrDefault } from '../roles/store.js';
 import { NO_OWNS } from '../registry/types.js';
-import { beat, buildCard, grantLeases, liveLeases, putCard, releaseLeases } from '../registry/store.js';
+import { buildCard, putCard } from '../registry/store.js';
 import { startMemoryRun, type MemoryRun } from '../memory/service.js';
 import type { Drafter } from '../memory/types.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
-import { inTransaction } from '../store/changes.js';
 import {
   createNode, createTask, getNode, listEdges, listNodes, recordMetric, setNodeSession, setTaskGitInfo, setTaskMerged, setTaskReview,
   setTaskStatus, transitionNode, updateNode,
@@ -31,6 +29,7 @@ import {
   briefTouchText, renderConflictPrompt, renderFinishNudge, renderPlannerPrompt, renderPlanNudge, renderReplanPrompt, renderWake, tag,
 } from './prompts.js';
 import { readyToStart, wakeReason, type GraphLimits, type SchedNode } from './scheduler.js';
+import { RunRegistry } from './runRegistry.js';
 import { StallWatch } from './stall.js';
 import { endReviewNodes, StepIn, type StepInHost } from './stepIn.js';
 import { buildChildReport, cappedList, failureLines, type ChildReport } from './summary.js';
@@ -88,8 +87,6 @@ type TurnKind = 'plan' | 'wake' | 'nudge' | 'replan' | 'conflict' | 'user' | 'hu
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** setTimeout fires at once for delays above 2^31-1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
-/** Ownership paths compare without regard to case where the file system does not (Windows). */
-const CASE_INSENSITIVE = process.platform === 'win32';
 /** The master is not in the role library; its card names this role. */
 const ORCHESTRATOR_ROLE = { name: 'orchestrator', title: 'Orchestrator', description: 'Plans the task, coordinates the worker nodes and merges their work.' };
 
@@ -171,6 +168,8 @@ class GraphRun implements StepInHost {
   private readonly releasing = new Set<Promise<void>>();
   /** Renews the status leases of the nodes that run (see `heartbeat`). */
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  /** The registry wiring: status and ownership leases, and the done gate's permission check. */
+  private registry: RunRegistry | null = null;
   /** Reviews the writing nodes' work as part of their done gate (§10); null when the run does not review. */
   private reviewer: ReviewRunner | null = null;
   /** Roles whose review vendor is not in this task, already noticed. */
@@ -270,6 +269,8 @@ class GraphRun implements StepInHost {
     const { db, input, repo } = this;
     const task = createTask(db, { title: input.taskTitle, description: input.taskText, repoPath: input.repoPath, mode: 'graph' });
     this.taskId = task.id;
+    this.registry = new RunRegistry({ db, taskId: task.id, now: () => this.now(), notice: (t) => this.notice(t),
+      caseInsensitive: process.platform === 'win32' });
     setTaskReview(db, task.id, input.review);
     setTaskGitInfo(db, task.id, { targetBranch: repo.branch, baseCommit: repo.head });
     const ws = this.ws = new TaskWorkspace(input.repoPath, input.dataDir, task.id, (t) => this.notice(t));
@@ -309,72 +310,13 @@ class GraphRun implements StepInHost {
     this.host = await input.startTools(createToolHandlers(this.handlers));
     this.plannerEndpoint = this.host.register(master.id, 'planner');
     for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, master.id, s);
-    this.heartbeat();
-    if (this.limits.heartbeatMs > 0) this.heartbeatTimer = setInterval(() => this.heartbeat(), Math.min(this.limits.heartbeatMs, MAX_TIMER_MS));
+    this.registry!.heartbeat();
+    if (this.limits.heartbeatMs > 0) this.heartbeatTimer = setInterval(() => this.registry!.heartbeat(), Math.min(this.limits.heartbeatMs, MAX_TIMER_MS));
   }
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
-  }
-
-  /**
-   * Renews the status lease of every node of the task that is not over, work and review nodes alike, while this run is
-   * live: not only those with a run in flight. The master works as long as the kernel waits for its children, and a child
-   * that passed stays `verifying` (working) until its merge, which waits while the master has a turn; its leases must
-   * keep protecting its paths meanwhile. A node that stops being renewed (the kernel died or hung) reads as lost once its
-   * lease runs out.
-   */
-  private heartbeat(): void {
-    try {
-      const nodes = listNodes(this.db, this.taskId).filter((n) => !isTerminal(n.status));
-      beat(this.db, nodes, this.now());
-    } catch { /* a failing heartbeat must not break the run; the lease just runs out */ }
-  }
-
-  /** A fresh status lease for one node (a review node as its round starts); trouble here only lets the lease run out. */
-  private beatOne(nodeId: string): void {
-    try {
-      const n = getNode(this.db, nodeId);
-      if (n) beat(this.db, [n], this.now());
-    } catch { /* the lease just runs out */ }
-  }
-
-  /** Gives the node a fresh status lease and its ownership leases; each overlap with a live lease is told once and counted. */
-  private claim(node: NodeRecord): void {
-    try {
-      const at = this.now();
-      const found = inTransaction(this.db, () => {
-        beat(this.db, [node], at);
-        return grantLeases(this.db, node, at, CASE_INSENSITIVE);
-      });
-      const keyOf = (id: string): string => { const n = getNode(this.db, id); return n?.key ?? id.slice(0, 8); };
-      for (const o of found) {
-        const a = keyOf(o.nodeA);
-        const b = keyOf(o.nodeB);
-        recordMetric(this.db, { taskId: this.taskId, nodeId: o.nodeB, kind: 'ownership_overlap',
-          detail: { nodeA: a, nodeB: b, kind: o.kind, patternA: o.patternA, patternB: o.patternB } });
-        this.notice(`Nodes "${a}" and "${b}" both claim ${o.patternA} / ${o.patternB}; one of them may undo the other's work. Pause or revert one of them, or let them finish and check the merge.`);
-      }
-    } catch (e) {
-      this.notice(`Trellis could not record the ownership of node ${node.key ?? node.id.slice(0, 8)}: ${errText(e)}`);
-    }
-  }
-
-  /** Ends the ownership of every node that is over (failed, canceled, done or reverted); releasing twice does nothing. */
-  private releaseEnded(): void {
-    try {
-      const at = this.now();
-      for (const n of listNodes(this.db, this.taskId)) if (isTerminal(n.status)) releaseLeases(this.db, n.id, at);
-    } catch { /* leases of a lost node stop counting anyway */ }
-  }
-
-  /** The task is over: no lease of it stays open. */
-  private releaseTaskLeases(): void {
-    try {
-      const at = this.now();
-      for (const n of listNodes(this.db, this.taskId)) releaseLeases(this.db, n.id, at);
-    } catch { /* nothing more can be done */ }
   }
 
   /** The loop is over: controls still pending are refused, and so is every later one; node requests expire. */
@@ -533,7 +475,7 @@ class GraphRun implements StepInHost {
    * word first (whatever the barrier), else with the reports, else nudge it to finish unless it waits for the user.
    */
   private async step(): Promise<Ending | null> {
-    this.releaseEnded();
+    this.registry!.releaseEnded();
     if (!this.masterTurn) {
       const conflict = await this.merges!.drain();
       if (conflict) {
@@ -541,7 +483,7 @@ class GraphRun implements StepInHost {
         if (ending) return ending;
       }
     }
-    this.releaseEnded(); // a merge that just finished made its child `done`: its ownership ends before the next nodes claim theirs
+    this.registry!.releaseEnded(); // a merge that just finished made its child `done`: its ownership ends before the next nodes claim theirs
     if (!this.ac.signal.aborted) {
       for (const [id, message] of this.reopenQueue.splice(0)) this.reopen(id, message);
       for (const id of readyToStart(this.schedNodes(), this.limits.maxParallel)) await this.startNode(id);
@@ -703,85 +645,22 @@ class GraphRun implements StepInHost {
     return capAutonomy(this.input.autonomy, role);
   }
 
-  /** D7: the done gate's permission and ownership check; evidence text, or null when it passes (or does not apply). */
-  private async policyFor(node: NodeRecord): Promise<string | null> {
-    if (node.readOnly || !node.baseCommit) return null;
-    const files = await changedFilesSince(node.cwd, node.baseCommit);
-    const { role } = roleOrDefault(this.db, node.role);
-    const leases = liveLeases(this.db, node.taskId, this.now()).filter((l) => l.kind === 'path');
-    const keyOf = new Map(listNodes(this.db, node.taskId).map((n) => [n.id, n.key ?? n.id.slice(0, 8)]));
-    const violations = checkPolicy({
-      files, writablePaths: role.writablePaths, roleName: role.name, caseInsensitive: process.platform === 'win32',
-      ownPaths: leases.filter((l) => l.nodeId === node.id).map((l) => l.pattern),
-      foreign: leases.filter((l) => l.nodeId !== node.id).map((l) => ({ key: keyOf.get(l.nodeId) ?? l.nodeId, pattern: l.pattern })),
-    });
-    return violations.length === 0 ? null : renderPolicyEvidence(violations, role.name, role.writablePaths);
-  }
-
-  /**
-   * Whether `node`'s done gate ends with a review (§10): the run reviews, the node writes code (it is not read-only, nor a
-   * review node itself) and its role asks for review (a deleted role reviews like general-engineer).
-   */
-  private reviewOn(node: NodeRecord): boolean {
-    return this.reviewer !== null && !node.readOnly && node.kind !== 'review' && roleOrDefault(this.db, node.role).role.review.enabled;
-  }
-
-  /**
-   * Who reviews `w` (§10, D11). The vendor: for `other`, the first of the task's vendors that is not w's, else w's own (a
-   * second session); a named vendor the task does not use falls back the same way, noticed once per role. The model: the
-   * review role's route when it points to that vendor, else the task's model for the vendor. `writablePaths` are w's
-   * role's, for the reviewer's prompt.
-   */
-  private reviewerFor(w: NodeRecord): { vendor: Vendor; model: string | null; role: Role; writablePaths: string[] } {
-    const { db, input } = this;
-    const { role: own } = roleOrDefault(db, w.role);
-    const wanted = own.review.vendor;
-    const fallback = (): Vendor => input.vendors.find((v) => v !== w.vendor) ?? (w.vendor === 'fake' ? input.masterVendor : w.vendor);
-    let vendor: Vendor;
-    if (wanted === 'other') vendor = fallback();
-    else if (input.vendors.includes(wanted)) vendor = wanted;
-    else {
-      vendor = fallback();
-      if (!this.toldReviewVendor.has(own.name)) {
-        this.toldReviewVendor.add(own.name);
-        this.notice(`the review vendor of role "${own.name}" is ${wanted}, which this task does not use; its nodes are reviewed on ${vendor} instead`);
-      }
-    }
-    // The review role always exists unless a custom one was deleted meanwhile: then the built-in reviewer reviews.
-    const role = getRole(db, own.review.role) ?? getRole(db, REVIEWER_ROLE)!;
-    const route = listRoutes(db).find((r) => r.role === role.name);
-    const model = (route?.vendor === vendor ? route.model : null) ?? input.models[vendor] ?? null;
-    return { vendor, model, role, writablePaths: own.writablePaths };
-  }
-
-  /**
-   * What the review runner uses of the run. Review turns go through the run's turn scopes, so a review node's permission
-   * prompts end with its turn; its endpoint has the reviewer's tools; it gets the memory core block (from its system
-   * prompt file, or in front of a Codex reviewer's first prompt), the memory observer and, for Codex, the approvals path.
-   */
+  /** The review runner's view of this run: its turns run through the run's scopes, with the memory core block and approvals. */
   private reviewHost(): ReviewHost {
     const memory = this.memory!;
-    return {
+    const task = { vendors: this.input.vendors, masterVendor: this.input.masterVendor, models: this.input.models };
+    return makeReviewHost({
       db: this.db, taskId: this.taskId, exec: this.turns.executor, waits: this.waits!,
       limits: { checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: this.input.turnTimeoutMs },
-      register: (id) => {
-        this.beatOne(id); // it declares no owns: only its status lease
-        return this.host!.register(id, 'reviewer');
-      },
-      unregister: (id) => { this.host?.unregister(id); },
-      release: (id) => this.release(id),
+      register: (id) => this.host!.register(id, 'reviewer'), unregister: (id) => { this.host?.unregister(id); },
+      release: (id) => this.release(id), beat: (id) => this.registry!.beatOne(id),
       turnExtras: (r) => {
         const approve = this.approveFor(r);
-        return {
-          onEvent: (e) => memory.observe(r.id, e),
-          ...(memory.coreFile ? { systemPromptFile: memory.coreFile } : {}),
-          ...(approve ? { approve } : {}),
-          ...(r.vendor === 'codex' ? { promptPrefix: tag('kernel', memory.coreText) } : {}),
-        };
+        return { onEvent: (e) => memory.observe(r.id, e), ...(memory.coreFile ? { systemPromptFile: memory.coreFile } : {}),
+          ...(approve ? { approve } : {}), ...(r.vendor === 'codex' ? { promptPrefix: tag('kernel', memory.coreText) } : {}) };
       },
-      reviewerFor: (w) => this.reviewerFor(w),
-      notice: (t) => this.notice(t),
-    };
+      pick: (w) => pickReviewer(this.db, w, task, this.toldReviewVendor, (t) => this.notice(t)), notice: (t) => this.notice(t),
+    });
   }
 
   /** Starts a run of the child to its gate; refused (false, nothing started) while the child has a run (R10). */
@@ -791,7 +670,7 @@ class GraphRun implements StepInHost {
       this.notice(`Trellis internal error: node ${node.key ?? node.id} already has a run; no second run was started`);
       return false;
     }
-    this.claim(node);
+    this.registry!.claim(node);
     const mcp = this.host!.register(node.id, 'worker');
     const ac = new AbortController();
     this.runAcs.set(node.id, ac);
@@ -803,9 +682,9 @@ class GraphRun implements StepInHost {
       signal: AbortSignal.any([this.ac.signal, ac.signal]),
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
       onEvent: (e) => memory.observe(node.id, e),
-      policy: (n) => this.policyFor(n),
+      policy: (n) => this.registry!.policyFor(n),
       // A review that could not be completed is told to the user when the run settles (`afterNodeRun`).
-      ...(this.reviewOn(node) ? { review: (n: NodeRecord, commit: string, signal: AbortSignal) => this.reviewer!.review(n, commit, signal) } : {}),
+      ...(reviewOn(this.db, this.reviewer !== null, node) ? { review: (n: NodeRecord, commit: string, signal: AbortSignal) => this.reviewer!.review(n, commit, signal) } : {}),
       ...(memory.coreFile ? { systemPromptFile: memory.coreFile } : {}),
       ...(approve ? { approve } : {}),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));
@@ -852,7 +731,7 @@ class GraphRun implements StepInHost {
     setTaskMerged(this.db, this.taskId, false);
     setTaskStatus(this.db, this.taskId, status, error);
     await this.releaseAll();
-    this.releaseTaskLeases();
+    this.registry!.releaseAll();
     // A canceled or stopped task gets no curator; a failed one does (interactive runs only).
     await this.memory?.end({ interactive: !this.input.human.headless, canceled: ending.kind === 'stop' });
     return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
@@ -888,7 +767,7 @@ class GraphRun implements StepInHost {
     setTaskMerged(db, this.taskId, problem === null);
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
-    this.releaseTaskLeases();
+    this.registry!.releaseAll();
     await this.releaseAll();
     await this.memory?.end({ interactive: !this.input.human.headless, canceled: false });
     return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });
