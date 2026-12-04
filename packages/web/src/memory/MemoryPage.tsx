@@ -6,6 +6,7 @@ import { S } from '../strings';
 import { EntryDetail } from './EntryDetail';
 import { ProposalList } from './ProposalList';
 import { useMemoryPage } from './useMemory';
+import { useRun } from './useRun';
 
 const P = S.memoryPage;
 type PageApi = Pick<Api, 'listMemory' | 'getMemoryEntry' | 'memoryEntryAction' | 'listProposals' | 'resolveProposal'>;
@@ -56,6 +57,30 @@ function EntryList(props: {
   );
 }
 
+/** One provisional decision with confirm and reject; a refusal of the service shows right beside it. */
+function ProvisionalRow(props: { entry: MemoryEntry; api: PageApi; onChanged: () => void }) {
+  const { entry: e, api, onChanged } = props;
+  const { busy, error, run } = useRun();
+  const act = (action: 'confirm' | 'reject'): void => { void run(() => api.memoryEntryAction(e.id, { action }), onChanged); };
+  return (
+    <li className="entry-row card">
+      <div className="entry-head">
+        <span className="muted">{e.id}</span>
+        <strong>{e.title}</strong>
+        <span className="badge">{S.memory.entryStatus[e.status]}</span>
+      </div>
+      <p className="entry-body">{e.body}</p>
+      <p className="muted">{P.provisional.confirmNote}</p>
+      <p className="muted">{P.provisional.rejectNote}</p>
+      {error !== null && <div className="notice notice-error" role="alert">{error}</div>}
+      <div className="card-actions">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => act('confirm')}>{P.provisional.confirm}</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => act('reject')}>{P.provisional.reject}</button>
+      </div>
+    </li>
+  );
+}
+
 /**
  * The shared-memory browser: filtered entries, the open proposals, and the entries that wait on the user (needs recheck,
  * quarantined). With a `taskId` it shows only what that task can see. It reloads on every memory change.
@@ -71,7 +96,7 @@ export function MemoryPage(props: { api: PageApi; taskId: string | null; onBack(
   const [open, setOpen] = useState<string | null>(null);
 
   const filter: MemoryFilter = { status: status === '' ? DEFAULT_STATUS : status, type, trust, scope, q, ...(taskId === null ? {} : { task: taskId }) };
-  const { main, recheck, quarantined, proposals, reloadAll } = useMemoryPage(api, filter);
+  const { main, recheck, quarantined, proposals, provisional, reloadAll } = useMemoryPage(api, filter);
   const submit = (e: FormEvent): void => { e.preventDefault(); setQ(draftQ.trim()); };
   const all = [P.filter.all, ''] as const;
   const opt = (values: readonly string[], label: (v: string) => string): (readonly [string, string])[] =>
@@ -111,6 +136,21 @@ export function MemoryPage(props: { api: PageApi; taskId: string | null; onBack(
           : proposals.data.length === 0
             ? <p className="muted">{P.proposals.empty}</p>
             : <ProposalList proposals={proposals.data} api={api} onChanged={reloadAll} />}
+
+        <section aria-label={P.provisional.title}>
+          <h2 className="page-title">{P.provisional.title}</h2>
+          <p className="muted">{P.provisional.hint}</p>
+          {provisional.data === null
+            ? (provisional.error !== null
+              ? <div className="notice notice-error" role="alert">{S.loadFailed}：{provisional.error}</div>
+              : <p className="muted">{P.loading}</p>)
+            : (() => {
+              const open = provisional.data.entries.filter((e) => e.trust === 'provisional' && e.type === 'decision' && (e.status === 'active' || e.status === 'needs_recheck'));
+              return open.length === 0
+                ? <p className="muted">{P.provisional.empty}</p>
+                : <ul className="entry-list plain-list">{open.map((e) => <ProvisionalRow key={e.id} entry={e} api={api} onChanged={reloadAll} />)}</ul>;
+            })()}
+        </section>
 
         <h2 className="page-title">{P.entriesTitle}</h2>
         {listOf(main, 'main')}

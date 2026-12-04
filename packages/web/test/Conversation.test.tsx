@@ -323,3 +323,34 @@ test('I1: without card actions no card (and so no card button) is rendered', asy
   expect(screen.queryByRole('button', { name: S.memory.card.save })).toBeNull();
   expect(screen.queryByRole('button', { name: S.memory.card.ignore })).toBeNull();
 });
+
+test('channel events show the question and the answer, marked as from another node', () => {
+  const items = groupConversation([
+    ev(1, { kind: 'channel', dir: 'out', askId: 'a1', peer: 'api', question: '登录接口返回什么？', answer: '返回 token', outcome: 'answered' }),
+    ev(2, { kind: 'channel', dir: 'in', askId: 'a2', peer: 'ui', question: '用哪个字段？', answer: 'id', outcome: 'answered' }),
+    ev(3, { kind: 'channel', dir: 'out', askId: 'a3', peer: 'db', question: '表在哪？', outcome: 'refused', reason: 'db 还没开始' }),
+  ]);
+  expect(items.map((i) => i.type)).toEqual(['channel', 'channel', 'channel']);
+  const api = { getEvents: vi.fn(async (): Promise<EventsPage> => ({
+    events: [
+      ev(1, { kind: 'channel', dir: 'out', askId: 'a1', peer: 'api', question: '登录接口返回什么？', answer: '返回 <b>token</b>', outcome: 'answered' }),
+      ev(2, { kind: 'channel', dir: 'in', askId: 'a2', peer: 'ui', question: '用哪个字段？', answer: 'id', outcome: 'answered' }),
+      ev(3, { kind: 'channel', dir: 'out', askId: 'a3', peer: 'db', question: '表在哪？', outcome: 'refused', reason: 'db 还没开始' }),
+    ], nextAfter: null, prevBefore: null })) };
+  const { container } = render(<Conversation api={api} nodeId="n1" />);
+  return screen.findByText(S.conversation.channel.asked('api', '登录接口返回什么？')).then(() => {
+    expect(screen.getByText(S.conversation.channel.answer('api', '返回 <b>token</b>'))).toBeTruthy();
+    expect(container.querySelector('.conv-system b')).toBeNull();
+    expect(S.conversation.channel.answer('api', 'x')).toContain('非用户');
+    expect(screen.getByText(S.conversation.channel.askedYou('ui', '用哪个字段？'))).toBeTruthy();
+    expect(screen.getByText(S.conversation.channel.refused('db 还没开始'))).toBeTruthy();
+  });
+});
+
+test('a review event renders as a review card in the conversation', async () => {
+  const api = { getEvents: vi.fn(async (): Promise<EventsPage> => ({
+    events: [ev(1, { kind: 'review', reviewId: 'r1', round: 1, outcome: 'pass', reviewNodeId: 'rv', findings: [], addedFiles: [] })],
+    nextAfter: null, prevBefore: null })) };
+  render(<Conversation api={api} nodeId="n1" />);
+  expect(await screen.findByText(S.review.summary(S.review.verdict.pass, 1, 'rv'))).toBeTruthy();
+});

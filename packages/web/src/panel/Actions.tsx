@@ -29,6 +29,8 @@ export function actionAvailability(node: NodeView, taskRunning: boolean): Availa
   const none: Availability = { pause: false, resume: false, message: false, rerun: false, revert: false };
   if (!taskRunning || node.superseded) return none;
   const master = node.parentId === null;
+  // A review node only takes a message: its session is the reviewer's, and the kernel runs and ends it.
+  if (node.kind === 'review') return { ...none, message: node.status !== 'canceled' };
   return {
     pause: !master && PAUSABLE.has(node.status),
     resume: !master && node.status === 'paused',
@@ -45,7 +47,7 @@ type Form = 'instructions' | 'model' | null;
 export function Actions(props: { api: Pick<Api, 'nodeAction'>; node: NodeView; taskRunning: boolean; draft: Draft }) {
   const { api, node, taskRunning, draft } = props;
   const can = actionAvailability(node, taskRunning);
-  const master = node.parentId === null;
+  const master = node.parentId === null || node.kind === 'review';
   const [busy, setBusy] = useState(false);
   const [reply, setReply] = useState<Reply | null>(null);
   const [form, setForm] = useState<Form>(null);

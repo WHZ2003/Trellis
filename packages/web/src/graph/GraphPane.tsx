@@ -92,7 +92,7 @@ export function GraphPane(props: GraphPaneProps) {
       },
     }));
     const flowEdges: Edge[] = laid.edges.map((e) => ({
-      id: e.id, source: e.from, target: e.to, className: e.kind === 'depends_on' ? 'edge-depends' : 'edge-dispatch',
+      id: e.id, source: e.from, target: e.to, className: e.kind === 'depends_on' ? 'edge-depends' : e.kind === 'review' ? 'edge-review' : 'edge-dispatch',
       ...(e.kind === 'depends_on' ? { markerEnd: { type: MarkerType.ArrowClosed } } : {}),
     }));
     return { nodes: flowNodes, edges: flowEdges };

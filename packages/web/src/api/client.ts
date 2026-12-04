@@ -1,6 +1,6 @@
 import type {
   CardDraft, ControlReply, DiffView, EntryAction, EventsPage, GraphMetricsJson, HumanResponse, MemoryCard, MemoryEntry,
-  MemoryProposal, MemoryRead, NewTaskRequest, Role, RoleView, Route, ReviewPairStats, Vendor, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskSnapshot, TaskSummary,
+  MemoryProposal, MemoryRead, NewTaskRequest, ReviewRecord, Role, RoleView, Route, ReviewPairStats, Vendor, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskSnapshot, TaskSummary,
 } from '@trellis/api';
 
 /** A non-2xx reply; `message` is the service's `error` text when it sent one. */
@@ -110,6 +110,8 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
     setRoute: (role: string, body: { vendor: Vendor; model: string | null }) => call<Route>(`/api/routes/${seg(role)}`, 'PUT', body),
     deleteRoute: async (role: string): Promise<void> => { await call<unknown>(`/api/routes/${seg(role)}`, 'DELETE'); },
     reviewStats: () => call<{ pairs: ReviewPairStats[] }>('/api/reviews/stats'),
+    setFindingVerdict: (reviewId: string, index: number, verdict: 'true' | 'false' | null) =>
+      call<ReviewRecord>(`/api/reviews/${seg(reviewId)}/findings/${index}`, 'PUT', { verdict }),
     resolveProposal: (proposalId: string, action: ProposalAction) =>
       call<MemoryProposal>(`/api/memory/proposals/${seg(proposalId)}`, 'POST', action),
   };

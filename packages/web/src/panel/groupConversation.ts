@@ -9,13 +9,17 @@ export type PromptSource = { kind: 'user' | 'parent' | 'kernel' } | { kind: 'nod
 export interface ToolResult { isError: boolean; preview: string; full: string; truncated: boolean }
 
 export type SystemEvent = Extract<AgentEvent, { kind: 'file_change' | 'usage' | 'notice' | 'turn_completed' | 'memory_injected' }>;
+export type ChannelEvent = Extract<AgentEvent, { kind: 'channel' }>;
+export type ReviewEvent = Extract<AgentEvent, { kind: 'review' }>;
 
 export type ConversationItem =
   | { type: 'prompt'; seq: number; source: PromptSource | null; text: string; /** A user message delivered into a turn already running. */ interjected: boolean }
   | { type: 'text'; seq: number; text: string }
   /** `name` is null for a result whose call is not in the list (it came before the window). */
   | { type: 'tool'; seq: number; id: string | null; name: string | null; input: unknown; result: ToolResult | null; children: ConversationItem[] }
-  | { type: 'system'; seq: number; event: SystemEvent };
+  | { type: 'system'; seq: number; event: SystemEvent }
+  | { type: 'channel'; seq: number; event: ChannelEvent }
+  | { type: 'review'; seq: number; event: ReviewEvent };
 
 const TAG = /^\[from: (user|parent|kernel|node ([^\]\s]+))\]\s*/;
 
@@ -65,6 +69,8 @@ export function groupConversation(events: StoredEvent[]): ConversationItem[] {
         break;
       }
       case 'file_change': case 'usage': case 'notice': case 'memory_injected': place({ type: 'system', seq, event: e }, undefined); break;
+      case 'channel': place({ type: 'channel', seq, event: e }, undefined); break;
+      case 'review': place({ type: 'review', seq, event: e }, undefined); break;
       case 'turn_completed': if (!e.ok) place({ type: 'system', seq, event: e }, undefined); break;
       case 'session_started': case 'raw_unparsed': break;
     }

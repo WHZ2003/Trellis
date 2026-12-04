@@ -203,3 +203,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .proposal-list { display: grid; gap: 10px; }
 .proposal-card { padding: 10px 12px; display: grid; gap: 6px; }
 .conflict-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* Ownership, questions and reviews */
+.graph-flow .edge-review .react-flow__edge-path { stroke-dasharray: 2 4; stroke: var(--accent); }
+.node-card.is-review { width: 104px; min-height: 52px; font-size: 11px; border-style: dashed; border-left-style: solid; }
+.node-owns { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.conv-channel { display: grid; gap: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.review-card { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--border); border-left: 4px solid var(--status-done); border-radius: var(--radius); display: grid; gap: 6px; }
+.review-card.review-flag { border-left-color: var(--danger); }
+.review-card.review-error { border-left-color: var(--warn); }
+.review-card h4 { margin: 4px 0 2px; }
+.review-summary { margin: 0; font-weight: 600; }
+.finding { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; display: grid; gap: 4px; }
+.finding-red { border-color: var(--danger); background: var(--danger-bg); }
+.finding-detail { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-card .btn[aria-pressed="true"] { outline: 2px solid var(--accent); font-weight: 600; }

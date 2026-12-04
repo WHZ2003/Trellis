@@ -78,3 +78,23 @@ test('clicking selects; the collapse toggle only appears with children and does 
   rerender(<NodeCard node={node()} hasChildren collapsed selected={false} onSelect={onSelect} onToggle={onToggle} />);
   expect(screen.getByRole('button', { name: S.node.expand })).toBeTruthy();
 });
+
+test('a review node shows a review badge', () => {
+  const { container } = show(node({ kind: 'review' }));
+  expect(screen.getByText(S.node.review)).toBeTruthy();
+  expect(container.querySelector('.node-card.is-review')).toBeTruthy();
+});
+
+test('overlap and lost badges name the other node', () => {
+  show(node({ overlaps: ['api', 'ui'], lost: true }));
+  expect(screen.getByText(S.node.overlap(['api', 'ui']))).toBeTruthy();
+  expect(S.node.overlap(['api', 'ui'])).toContain('所有权重叠：');
+  expect(screen.getByText(S.node.lost)).toBeTruthy();
+});
+
+test('a plain node has none of these badges', () => {
+  show(node());
+  expect(screen.queryByText(S.node.review)).toBeNull();
+  expect(screen.queryByText(S.node.lost)).toBeNull();
+  expect(screen.queryByText(/所有权重叠/)).toBeNull();
+});

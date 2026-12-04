@@ -251,3 +251,34 @@ test('parseHash reads #/memory and #/memory?task=abc', () => {
 test('parseHash reads #/roles', () => {
   expect(parseHash('#/roles')).toEqual({ page: 'roles' });
 });
+
+const provisional = (over: Partial<MemoryEntry> = {}): MemoryEntry =>
+  entry({ id: 'd1', type: 'decision', trust: 'provisional', title: '用 JWT', body: '登录用 JWT', correction: undefined, ...over });
+
+test('the memory page lists provisional decisions with confirm and reject', async () => {
+  const listMemory = vi.fn(async (f?: unknown) => {
+    const g = (f ?? {}) as { trust?: string };
+    return g.trust === 'provisional' ? { entries: [provisional()], total: 1 } : { entries: [], total: 0 };
+  });
+  const memoryEntryAction = vi.fn(async (id: string, _a: unknown) => entry({ id }));
+  const api = makeApi({ listMemory, memoryEntryAction });
+  show(api);
+  const section = await screen.findByRole('region', { name: P.provisional.title });
+  expect(await within(section).findByText('用 JWT')).toBeTruthy();
+  expect(within(section).getByText(P.provisional.confirmNote)).toBeTruthy();
+  expect(listMemory.mock.calls.some((c) => (c[0] as { trust?: string; type?: string }).trust === 'provisional')).toBe(true);
+  fireEvent.click(within(section).getByRole('button', { name: P.provisional.confirm }));
+  await waitFor(() => expect(memoryEntryAction).toHaveBeenCalledWith('d1', { action: 'confirm' }));
+  fireEvent.click(within(section).getByRole('button', { name: P.provisional.reject }));
+  await waitFor(() => expect(memoryEntryAction).toHaveBeenLastCalledWith('d1', { action: 'reject' }));
+});
+
+test('a refused confirm shows the server message beside the decision', async () => {
+  const listMemory = vi.fn(async (f?: unknown) => ((f ?? {}) as { trust?: string }).trust === 'provisional'
+    ? { entries: [provisional()], total: 1 } : { entries: [], total: 0 });
+  const memoryEntryAction = vi.fn(async () => { throw new ApiError(400, '有一条未处理的冲突'); });
+  show(makeApi({ listMemory, memoryEntryAction }));
+  const section = await screen.findByRole('region', { name: P.provisional.title });
+  fireEvent.click(await within(section).findByRole('button', { name: P.provisional.confirm }));
+  expect((await within(section).findByRole('alert')).textContent).toContain('有一条未处理的冲突');
+});

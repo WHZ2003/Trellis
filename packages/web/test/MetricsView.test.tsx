@@ -61,3 +61,40 @@ test('PF2: an unknown draft cost shows a dash', async () => {
   await screen.findByRole('heading', { name: S.metrics.memory.title });
   expect(within(screen.getByText(S.metrics.memory.draftCostUsd).closest('tr')!).getByText(S.metrics.none)).toBeTruthy();
 });
+
+test('the metrics view shows review, question and ownership rows', async () => {
+  const pair = { author: 'claude:opus', reviewer: 'codex:gpt', firstRounds: 4, flagged: 1, disagreementRate: 0.25, reds: 1, userTrue: 0, userFalse: 0 };
+  const m: GraphMetricsJson = {
+    ...metrics, ownership: { overlaps: 3 },
+    channels: { asks: 6, answered: 3, refused: 2, failed: 1, provisionalDecisions: 4, repeated: [{ from: 'ui', to: 'api', count: 3 }] },
+    review: { enabled: true, rounds: 5, flagged: 2, errors: 1, pairs: [pair, { ...pair, author: 'claude:sonnet', firstRounds: 4, flagged: 2 }] },
+  };
+  render(<MetricsView api={{ getMetrics: async () => m }} taskId="t1" />);
+  await screen.findByRole('heading', { name: S.metrics.title });
+  const row = (label: string) => {
+    const hit = screen.getAllByText(label).map((el) => el.closest('tr')!).find((tr) => !tr.closest('.plan-table-wrap'));
+    return hit!; // the per-node table (inside .plan-table-wrap) has a status column of its own
+  };
+  expect(within(row(S.metrics.review.rounds)).getByText('5')).toBeTruthy();
+  expect(within(row(S.metrics.review.flagged)).getByText('2')).toBeTruthy();
+  expect(within(row(S.metrics.review.errors)).getByText('1')).toBeTruthy();
+  expect(within(row(S.metrics.review.rate)).getByText('38%')).toBeTruthy(); // 3 of 8 first rounds
+  expect(within(row(S.metrics.channels.asks)).getByText('6')).toBeTruthy();
+  expect(within(row(S.metrics.channels.answered)).getByText('3')).toBeTruthy();
+  expect(within(row(S.metrics.channels.refused)).getByText('2')).toBeTruthy();
+  expect(within(row(S.metrics.channels.failed)).getByText('1')).toBeTruthy();
+  expect(within(row(S.metrics.channels.provisional)).getByText('4')).toBeTruthy();
+  expect(within(row(S.metrics.channels.repeated)).getByText(S.metrics.channels.pair('ui', 'api', 3))).toBeTruthy();
+  expect(within(row(S.metrics.ownership.overlaps)).getByText('3')).toBeTruthy();
+});
+
+test('review rows show a dash where there is no rate or no repeated pair', async () => {
+  render(<MetricsView api={{ getMetrics: async () => metrics }} taskId="t1" />);
+  await screen.findByRole('heading', { name: S.metrics.title });
+  const row = (label: string) => {
+    const hit = screen.getAllByText(label).map((el) => el.closest('tr')!).find((tr) => !tr.closest('.plan-table-wrap'));
+    return hit!; // the per-node table (inside .plan-table-wrap) has a status column of its own
+  };
+  expect(within(row(S.metrics.review.rate)).getByText(S.metrics.none)).toBeTruthy();
+  expect(within(row(S.metrics.channels.repeated)).getByText(S.metrics.none)).toBeTruthy();
+});

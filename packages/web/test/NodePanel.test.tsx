@@ -228,3 +228,16 @@ test('R1: node memory reloads for a memory change of project level, its task or 
   act(() => bus.emit({ type: 'change', taskId: 'other', nodeId: 'n1', kind: 'memory' }));
   await waitFor(() => expect(a.getNodeMemory).toHaveBeenCalledTimes(4));
 });
+
+test('the header names what the node owns, and a review node shows its badge and only a message box', () => {
+  const owner = node({ owns: { paths: ['src/auth/**'], interfaces: ['auth-api'] } });
+  const { unmount } = render(<NodePanel api={api()} snapshot={snapshot([master, owner])} selectedId="n1" pin={noPin} />);
+  expect(screen.getByText(S.panel.owns(['src/auth/**'], ['auth-api']))).toBeTruthy();
+  expect(S.panel.owns(['src/auth/**'], ['auth-api'])).toBe('负责：src/auth/**；接口：auth-api');
+  unmount();
+  render(<NodePanel api={api()} snapshot={snapshot([master, node({ kind: 'review' })])} selectedId="n1" pin={noPin} />);
+  expect(screen.getByText(S.node.review)).toBeTruthy();
+  expect(screen.queryByText(/负责：/)).toBeNull();
+  expect(screen.queryByRole('button', { name: S.actions.pause })).toBeNull();
+  expect(screen.getByRole('button', { name: S.actions.send })).toBeTruthy();
+});

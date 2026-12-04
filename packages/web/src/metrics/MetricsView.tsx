@@ -7,6 +7,13 @@ import { S } from '../strings';
 const usd = (v: number | null): string => (v === null ? S.metrics.none : `$${v.toFixed(2)}`);
 const secs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
 
+/** Disagreement rate over every pair of the task: confirmed-flag first rounds / first rounds, a whole percentage; a dash without first rounds. */
+function rate(pairs: GraphMetricsJson['review']['pairs']): string {
+  const first = pairs.reduce((n, p) => n + p.firstRounds, 0);
+  if (first === 0) return S.metrics.none;
+  return `${Math.round((pairs.reduce((n, p) => n + p.flagged, 0) / first) * 100)}%`;
+}
+
 function totalRows(t: GraphMetricsJson['totals']): [string, string][] {
   const l = S.metrics.total;
   return [
@@ -54,6 +61,35 @@ export function MetricsView(props: { api: Pick<Api, 'getMetrics'>; taskId: strin
             [S.metrics.memory.writes, String(d.memory.writes)], [S.metrics.memory.draftCostUsd, usd(d.memory.draftCostUsd)],
           ] as [string, string][]).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
         </tbody>
+      </table>
+
+      <h3>{S.metrics.review.title}</h3>
+      {!d.review.enabled && <p className="muted">{S.metrics.review.disabled}</p>}
+      <table className="metrics-table">
+        <tbody>
+          {([
+            [S.metrics.review.rounds, String(d.review.rounds)], [S.metrics.review.flagged, String(d.review.flagged)],
+            [S.metrics.review.errors, String(d.review.errors)], [S.metrics.review.rate, rate(d.review.pairs)],
+          ] as [string, string][]).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
+        </tbody>
+      </table>
+
+      <h3>{S.metrics.channels.title}</h3>
+      <table className="metrics-table">
+        <tbody>
+          {([
+            [S.metrics.channels.asks, String(d.channels.asks)], [S.metrics.channels.answered, String(d.channels.answered)],
+            [S.metrics.channels.refused, String(d.channels.refused)], [S.metrics.channels.failed, String(d.channels.failed)],
+            [S.metrics.channels.provisional, String(d.channels.provisionalDecisions)],
+            [S.metrics.channels.repeated, d.channels.repeated.length === 0 ? S.metrics.none
+              : d.channels.repeated.map((r) => S.metrics.channels.pair(r.from, r.to, r.count)).join('；')],
+          ] as [string, string][]).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
+        </tbody>
+      </table>
+
+      <h3>{S.metrics.ownership.title}</h3>
+      <table className="metrics-table">
+        <tbody><tr><th scope="row">{S.metrics.ownership.overlaps}</th><td>{d.ownership.overlaps}</td></tr></tbody>
       </table>
 
       <h3>{S.metrics.nodes}</h3>

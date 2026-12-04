@@ -4,6 +4,7 @@ import type { Api } from '../api/client';
 import { CorrectionCard } from '../memory/CorrectionCard';
 import { S } from '../strings';
 import { clip, groupConversation, type ConversationItem, type PromptSource, type ToolResult } from './groupConversation';
+import { ReviewCard } from './ReviewCard';
 import { useNodeEvents } from './useNodeEvents';
 
 const sourceLabel = (s: PromptSource): string => (s.kind === 'node' ? S.source.node(s.key) : S.source[s.kind]);
@@ -88,7 +89,9 @@ function RememberButton({ text, seq, onRemember }: { text: string; seq: number; 
 
 type RememberFn = (text: string, seq: number) => void | Promise<void>;
 
-function Item({ item, onRemember }: { item: ConversationItem; onRemember?: RememberFn | undefined }) {
+type VerdictFn = Api['setFindingVerdict'];
+
+function Item({ item, onRemember, setVerdict }: { item: ConversationItem; onRemember?: RememberFn | undefined; setVerdict?: VerdictFn | undefined }) {
   switch (item.type) {
     case 'prompt':
       return (
@@ -101,6 +104,21 @@ function Item({ item, onRemember }: { item: ConversationItem; onRemember?: Remem
       );
     case 'text': return <div className="conv-text">{item.text}</div>;
     case 'tool': return <ToolItem item={item} />;
+    case 'review': return <ReviewCard event={item.event} {...(setVerdict ? { api: { setFindingVerdict: setVerdict } } : {})} />;
+    case 'channel': {
+      const e = item.event;
+      const C = S.conversation.channel;
+      const bad = e.outcome !== 'answered';
+      return (
+        <div className={bad ? 'conv-system conv-channel is-error' : 'conv-system conv-channel'}>
+          <div>{e.dir === 'out' ? C.asked(e.peer, e.question) : C.askedYou(e.peer, e.question)}</div>
+          {e.dir === 'out' && e.outcome === 'answered' && e.answer !== undefined && <div>{C.answer(e.peer, e.answer)}</div>}
+          {e.outcome === 'refused' && <div>{C.refused(e.reason ?? '')}</div>}
+          {e.outcome === 'failed' && <div>{C.failed(e.reason ?? '')}</div>}
+          {e.decisionId !== undefined && <div>{C.decision(e.decisionId)}</div>}
+        </div>
+      );
+    }
     case 'system': {
       const e = item.event;
       let line = '';
@@ -138,7 +156,7 @@ function placeCards(items: ConversationItem[], cards: MemoryCard[]): Map<number,
   return by;
 }
 
-type EventsApi = Pick<Api, 'getEvents'>;
+type EventsApi = Pick<Api, 'getEvents'> & Partial<Pick<Api, 'setFindingVerdict'>>;
 /**
  * Cards and "remember this" need the card actions: passing `cards` requires an api that can save and ignore them
  * (and without `cards` none show).
@@ -192,7 +210,7 @@ export function Conversation(props: ConversationProps) {
       )}
       {items.map((item) => (
         <Fragment key={item.seq}>
-          <Item item={item} onRemember={onRemember} />
+          <Item item={item} onRemember={onRemember} setVerdict={api.setFindingVerdict} />
           {renderCards(item.seq)}
         </Fragment>
       ))}

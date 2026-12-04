@@ -18,6 +18,8 @@ export function useNodeMemory(api: Pick<Api, 'getNodeMemory'>, nodeId: string, t
   return { data, error, reload };
 }
 
+const DEFAULT_STATUS = 'active,needs_recheck';
+
 /** The memory page reloads on every memory change (any task) and on a refresh-all change. */
 export const memoryRelevant = (m: ChangeMessage): boolean => m.type === 'change' && (m.taskId === '*' || m.kind === 'memory');
 
@@ -29,6 +31,7 @@ export function useMemoryPage(api: Pick<Api, 'listMemory' | 'listProposals'>, fi
   const recheck = useLoad(() => api.listMemory({ status: 'needs_recheck', ...scope }), memoryRelevant, [api, filter.task]);
   const quarantined = useLoad(() => api.listMemory({ status: 'quarantined', ...scope }), memoryRelevant, [api, filter.task]);
   const proposals = useLoad(() => api.listProposals('open'), memoryRelevant, [api]);
-  const reloadAll = (): void => { main.reload(); recheck.reload(); quarantined.reload(); proposals.reload(); };
-  return { main, recheck, quarantined, proposals, reloadAll };
+  const provisional = useLoad(() => api.listMemory({ type: 'decision', trust: 'provisional', status: DEFAULT_STATUS, ...scope }), memoryRelevant, [api, filter.task]);
+  const reloadAll = (): void => { main.reload(); recheck.reload(); quarantined.reload(); proposals.reload(); provisional.reload(); };
+  return { main, recheck, quarantined, proposals, provisional, reloadAll };
 }

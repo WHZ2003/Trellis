@@ -192,3 +192,11 @@ test('the running master gets no interject hint: it hears the message at its nex
     cleanup();
   }
 });
+
+test('review nodes offer only sending a message', () => {
+  const nodeAction = mount(node({ kind: 'review', status: 'running' }));
+  expect(actionAvailability(node({ kind: 'review', status: 'running' }), true)).toEqual({ pause: false, resume: false, message: true, rerun: false, revert: false });
+  for (const name of [S.actions.pause, S.actions.rerunInstructions, S.actions.rerunModel, S.actions.revert]) expect(btn(name)).toBeNull();
+  expect(btn(S.actions.send)).toBeTruthy();
+  expect(nodeAction).not.toHaveBeenCalled();
+});

@@ -9,7 +9,7 @@ import { useRoles } from '../roles/useRoles';
 import { useNodeMemory } from '../memory/useMemory';
 import { Conversation } from './Conversation';
 
-export type PanelApi = Pick<Api, 'roles' | 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'>;
+export type PanelApi = Pick<Api, 'roles' | 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'> & Partial<Pick<Api, 'setFindingVerdict'>>;
 /** The pinned second conversation; its state lives in the task view. */
 export interface PinControl { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
 
@@ -42,6 +42,7 @@ function NodeColumn(props: {
           <span className="vendor-mark">{vendorLabel(node.vendor)}</span>
           <span className={`status-tag status-${node.status}`}><span className="status-dot" aria-hidden="true" />{S.node.status[node.status]}</span>
           {node.parentId === null && <span className="node-badge">{S.panel.master}</span>}
+          {node.kind === 'review' && <span className="node-badge">{S.node.review}</span>}
           <button type="button" className="btn btn-quiet" onClick={() => (pinned ? pin.onUnpin() : pin.onPin(node.id))}>
             {pinned ? S.panel.unpin : S.panel.pin}
           </button>
@@ -58,6 +59,7 @@ function NodeColumn(props: {
           <label className="field"><span>{S.panel.account}</span>
             <select disabled defaultValue=""><option value="">—</option></select></label>
         </div>
+        {(node.owns.paths.length > 0 || node.owns.interfaces.length > 0) && <p className="node-owns">{S.panel.owns(node.owns.paths, node.owns.interfaces)}</p>}
         <p className="muted node-hint"><span>{S.panel.accountHint}</span> <span>{S.panel.applyHint}</span></p>
       </header>
 

@@ -51,3 +51,9 @@ test('graph cards take real pointer events (React Flow must not turn them off)',
     expect(getComputedStyle(b).pointerEvents).not.toBe('none');
   }
 });
+
+test('a review node shows a review badge on the graph', () => {
+  render(<GraphPane nodes={[node('a'), node('r', { parentId: 'a', depth: 1, kind: 'review' })]}
+    edges={[{ from: 'a', to: 'r', kind: 'review' }]} selectedId={null} onSelect={() => {}} />);
+  expect(screen.getByText(S.node.review)).toBeTruthy();
+});
