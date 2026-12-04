@@ -17,7 +17,7 @@ function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }, hookTh
     planSubmit: rec('planSubmit'), nodeAdd: rec('nodeAdd'), nodeMessage: rec('nodeMessage'), nodeRerun: rec('nodeRerun'),
     taskFinish: rec('taskFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
     permission: async (nodeId, a, signal) => { calls.push(['permission', nodeId, a]); signals.push(signal); return reply; },
-    memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'), registryLookup: rec('registryLookup'), decisionConfirm: rec('decisionConfirm'),
+    memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'), registryLookup: rec('registryLookup'), channelAsk: rec('channelAsk'), decisionConfirm: rec('decisionConfirm'),
     hook: async (nodeId, body) => { calls.push(['hook', nodeId, body]); if (hookThrows) throw new Error('boom'); return { echoed: body as never }; },
   };
   return { handlers, calls, signals };
@@ -43,8 +43,8 @@ describe('toolServer', () => {
     const host = await start(recordingHandlers().handlers);
     const p = await connect(host.register('n1', 'planner')); const w = await connect(host.register('n2', 'worker'));
     expect((await p.listTools()).tools.map((t) => t.name).sort()).toEqual(
-      ['ask_human', 'decision_confirm', 'memory_get', 'memory_search', 'memory_write', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'registry_lookup', 'report_progress', 'task_finish']);
-    expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'memory_get', 'memory_search', 'memory_write', 'permission', 'registry_lookup', 'report_progress']);
+      ['ask_human', 'channel_ask', 'decision_confirm', 'memory_get', 'memory_search', 'memory_write', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'registry_lookup', 'report_progress', 'task_finish']);
+    expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'channel_ask', 'memory_get', 'memory_search', 'memory_write', 'permission', 'registry_lookup', 'report_progress']);
   });
 
   test('endpoint has the trellis name and a loopback url with a token', async () => {
@@ -208,6 +208,17 @@ describe('toolServer', () => {
     expect(calls).toContainEqual(['memorySearch', 'n1', { query: 'q', type: 'fact' }]);
     expect(calls).toContainEqual(['memoryGet', 'n1', { id: 'f1' }]);
     expect(calls).toContainEqual(['memoryWrite', 'n1', { type: 'note', title: 't', body: 'b', invalidates: { id: 'f1', reason: 'r' } }]);
+  });
+
+  test('channel_ask reaches the handler from both toolsets', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const w = await connect(host.register('n2', 'worker'));
+    const p = await connect(host.register('n1', 'planner'));
+    await w.callTool({ name: 'channel_ask', arguments: { to: 'auth', question: 'What is the token shape?' } });
+    await p.callTool({ name: 'channel_ask', arguments: { to: 'src/a.ts', question: 'Why?' } });
+    expect(calls).toContainEqual(['channelAsk', 'n2', { to: 'auth', question: 'What is the token shape?' }]);
+    expect(calls).toContainEqual(['channelAsk', 'n1', { to: 'src/a.ts', question: 'Why?' }]);
   });
 
   test('registry_lookup reaches the handler from both toolsets, and a plan node may carry owns', async () => {

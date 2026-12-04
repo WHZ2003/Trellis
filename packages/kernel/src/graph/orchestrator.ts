@@ -1,4 +1,6 @@
+import { forkTurn, type ForkRunner } from '../adapters/fork.js';
 import type { InterjectResult } from '../adapters/session.js';
+import { ChannelBroker, PendingNotes } from '../channels/broker.js';
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
 import { checkPolicy, renderPolicyEvidence } from '../gate/policy.js';
@@ -30,6 +32,7 @@ import { StallWatch } from './stall.js';
 import { StepIn, type StepInHost } from './stepIn.js';
 import { buildChildReport, cappedList, type ChildReport } from './summary.js';
 import { askPermission, createToolHandlers, supersededIds, type HandlerContext, type RunState } from './toolHandlers.js';
+import { WaitGraph } from './waits.js';
 import { TaskWorkspace } from './workspace.js';
 
 export interface GraphRunInput {
@@ -46,6 +49,8 @@ export interface GraphRunInput {
   drafter?: Drafter;
   /** The clock (ms) for status and ownership leases; Date.now unless a test injects one. */
   now?: () => number;
+  /** Answers `channel_ask` with a one-shot read-only fork of the owner's session; the real forks unless a test injects one. */
+  fork?: ForkRunner;
 }
 
 export interface GraphRunResult {
@@ -147,6 +152,8 @@ class GraphRun implements StepInHost {
   private readonly toldMissing = new Set<string>();
   /** The run's shared memory: the core block, each child's start section, and what Codex nodes touch mid-turn. */
   private memory: MemoryRun | null = null;
+  /** The run's central wait graph: asks register their waits here (reviews and parents will too). */
+  waits: WaitGraph | null = null;
   /** What the user says to nodes, and how it reaches them. */
   private readonly steps = new StepIn(this);
   /** Takes the user's controls while the loop runs. */
@@ -271,11 +278,18 @@ class GraphRun implements StepInHost {
       steer: (id, text) => this.turns.executor.steer?.(id, text) ?? 'no_turn',
       notice: (t) => this.notice(t), drafter: input.drafter, signal: input.signal,
     });
+    this.waits = new WaitGraph(db, task.id);
+    const notes = new PendingNotes();
+    const channels = new ChannelBroker({
+      db, taskId: task.id, fork: input.fork ?? forkTurn, waits: this.waits, memory: this.memory, notes,
+      steer: (id, text) => this.turns.executor.steer?.(id, text) ?? 'no_turn', notice: (t) => this.notice(t),
+      fallbackCwd: () => dir, askTimeoutMs: this.limits.askTimeoutMs, signal: this.ac.signal, now: () => this.now(),
+    });
     this.handlers = {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
       masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, state: this.state,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
-      toldRoutes: new Set(), memory: this.memory, now: () => this.now(),
+      toldRoutes: new Set(), memory: this.memory, now: () => this.now(), channels, notes,
     };
     this.host = await input.startTools(createToolHandlers(this.handlers));
     this.plannerEndpoint = this.host.register(master.id, 'planner');

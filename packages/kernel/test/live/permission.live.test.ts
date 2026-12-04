@@ -38,7 +38,7 @@ async function permissionCase(approve: boolean): Promise<{ asks: { kind: Approva
   const handlers: ToolHandlers = {
     planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok, reportProgress: ok,
     permission: real.permission,
-    memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, decisionConfirm: ok, hook: async () => ({}),
+    memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, channelAsk: ok, decisionConfirm: ok, hook: async () => ({}),
   };
   const host = await startToolServer(handlers);
   try {

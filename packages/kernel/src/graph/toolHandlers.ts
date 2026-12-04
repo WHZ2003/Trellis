@@ -1,5 +1,6 @@
 import { canTransition } from '../core/stateMachine.js';
 import type { LedgerEntry, NodeRecord, NodeStatus, Vendor } from '../core/types.js';
+import type { ChannelBroker, PendingNotes } from '../channels/broker.js';
 import type { ToolHandlers, ToolReply } from '../mcp/toolServer.js';
 import type { MemoryRun } from '../memory/service.js';
 import { buildCard, getCard, lookup, putCard } from '../registry/store.js';
@@ -60,6 +61,9 @@ export interface HandlerContext {
   toldRoutes?: Set<string>;
   /** The run's shared memory; without it the memory tools say so and hooks answer nothing. */
   memory?: MemoryRun;
+  /** The run's question broker (`channel_ask`) and the notes owed to nodes; without a broker the tool says so. */
+  channels?: ChannelBroker;
+  notes?: PendingNotes;
 }
 
 const FINISHED: ToolReply = { ok: false, text: 'task_finish was already accepted; end your turn' };
@@ -121,6 +125,7 @@ function baseHandlers(ctx: HandlerContext): ToolHandlers {
     memoryWrite: async (nodeId, a) => ctx.memory ? ctx.memory.tools.write(nodeId, a) : NO_MEMORY,
     decisionConfirm: async (nodeId, a) => ctx.memory ? ctx.memory.tools.confirm(nodeId, a) : NO_MEMORY,
     registryLookup: async (nodeId, a) => registryLookup(ctx, a),
+    channelAsk: async (nodeId, a) => ctx.channels ? ctx.channels.ask(nodeId, a) : { ok: false, text: 'Questions between nodes are not available in this run.' },
     hook: async (nodeId, body) => ctx.memory ? ctx.memory.hook(nodeId, body) : {},
   };
 }
@@ -135,27 +140,24 @@ const NO_MEMORY: ToolReply = { ok: false, text: 'Shared memory is not available 
 
 /**
  * The tool handlers of a run. Every successful reply of a tool other than `permission` carries the memory the kernel
- * could not steer into the node's turn (`takePending`), after a blank line.
+ * could not steer into the node's turn (`takePending`), then the notes owed to the node (`ctx.notes`), each after a blank line.
  */
 export function createToolHandlers(ctx: HandlerContext): ToolHandlers {
   const h = baseHandlers(ctx);
   const memory = ctx.memory;
-  if (!memory) return h;
   const wrap = <A extends unknown[]>(f: (nodeId: string, ...a: A) => Promise<ToolReply>) =>
     async (nodeId: string, ...a: A): Promise<ToolReply> => {
       const r = await f(nodeId, ...a);
       if (!r.ok) return r;
-      const pending = memory.takePending(nodeId);
-      return pending === null ? r : { ok: true, text: `${r.text}
-
-${pending}` };
+      const extra = [memory?.takePending(nodeId) ?? null, ctx.notes?.take(nodeId) ?? null].filter((t): t is string => t !== null);
+      return extra.length === 0 ? r : { ok: true, text: [r.text, ...extra].join('\n\n') };
     };
   return {
     planSubmit: wrap(h.planSubmit), nodeAdd: wrap(h.nodeAdd), nodeMessage: wrap(h.nodeMessage), nodeRerun: wrap(h.nodeRerun),
     taskFinish: wrap(h.taskFinish), askHuman: wrap(h.askHuman), reportProgress: wrap(h.reportProgress),
     permission: h.permission,
     memorySearch: wrap(h.memorySearch), memoryGet: wrap(h.memoryGet), memoryWrite: wrap(h.memoryWrite),
-    registryLookup: wrap(h.registryLookup), decisionConfirm: wrap(h.decisionConfirm),
+    registryLookup: wrap(h.registryLookup), decisionConfirm: wrap(h.decisionConfirm), channelAsk: wrap(h.channelAsk),
     hook: h.hook,
   };
 }

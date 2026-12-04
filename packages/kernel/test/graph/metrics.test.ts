@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { AgentEvent, MetricKind, NodeRecord } from '../../src/core/types.js';
 import { computeGraphMetrics } from '../../src/graph/metrics.js';
 import type { GraphRunResult } from '../../src/graph/orchestrator.js';
+import { finishAsk, insertAsk } from '../../src/channels/store.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { appendEvent, createNode, createTask, recordMetric, transitionNode } from '../../src/store/repo.js';
 
@@ -141,6 +142,7 @@ test('R4: a run refused before a task existed reports zero totals, no nodes and 
       reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 },
     memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null },
     ownership: { overlaps: 0 },
+    channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] },
     waitCycles: 0,
     nodes: [],
   });
@@ -171,4 +173,26 @@ test('metrics count recorded wait cycles', () => {
   expect(computeGraphMetrics(db, base, 0, 1).waitCycles).toBe(0);
   metric(taskId, 'wait_cycle', 2);
   expect(computeGraphMetrics(db, base, 0, 1).waitCycles).toBe(2);
+});
+
+test('metrics count asks by outcome and repeated pairs', () => {
+  const { taskId, node } = mkTask();
+  const master = node('master', 'claude', null, []);
+  const a = node('ui', 'claude', master, []);
+  const b = node('auth', 'codex', master, []);
+  const base = { taskId, status: 'done' as const, mergedToTarget: false, keptWorktrees: false };
+  expect(computeGraphMetrics(db, base, 0, 1).channels).toEqual({ asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] });
+  const add = (from: string, to: string | null, status: 'answered' | 'refused' | 'failed' | 'open', decisionId?: string): void => {
+    const r = insertAsk(db, { taskId, fromNode: from, question: 'q' });
+    finishAsk(db, r.id, { status, toNode: to, ...(decisionId ? { decisionId } : {}) });
+  };
+  add(a.id, b.id, 'answered', 'd1');
+  add(a.id, b.id, 'failed');
+  add(a.id, b.id, 'answered');
+  add(b.id, a.id, 'answered');
+  add(a.id, null, 'refused');
+  insertAsk(db, { taskId, fromNode: a.id, question: 'still open' });
+  expect(computeGraphMetrics(db, base, 0, 1).channels).toEqual({
+    asks: 5, answered: 3, refused: 1, failed: 1, provisionalDecisions: 1, repeated: [{ from: 'ui', to: 'auth', count: 3 }],
+  });
 });

@@ -1,6 +1,7 @@
 import type { MetricKind, NodeMetrics, NodeRecord, NodeStatus, StoredEvent, TaskStatus } from '../core/types.js';
 import { computeNodeMetrics } from '../run/metrics.js';
 import type { Db } from '../store/db.js';
+import { listAsks } from '../channels/store.js';
 import { countMetrics, getTask, listEvents, listNodes } from '../store/repo.js';
 import type { GraphRunResult } from './orchestrator.js';
 
@@ -17,6 +18,8 @@ export interface GraphMetricsJson {
     mergeConflicts: number; reworks: number; stalls: number; replans: number; nodesAdded: number };
   memory: { hits: number; recurrences: number; writes: number; draftCostUsd: number | null };
   ownership: { overlaps: number };
+  channels: { asks: number; answered: number; refused: number; failed: number; provisionalDecisions: number;
+    repeated: { from: string; to: string; count: number }[] };
   waitCycles: number;
   nodes: { nodeId: string; key: string | null; title: string; parentId: string | null; depth: number; vendor: string;
     model: string | null; version: number; status: NodeStatus; gateAttempts: number; metrics: NodeMetrics }[];
@@ -92,6 +95,7 @@ export function computeGraphMetrics(db: Db, result: MetricsSource, startedAtMs: 
       draftCostUsd: result.taskId === '' ? null : memoryDraftCost(db, result.taskId),
     },
     ownership: { overlaps: n('ownership_overlap') },
+    channels: channelStats(db, result.taskId),
     waitCycles: n('wait_cycle'),
     nodes,
   };
@@ -103,4 +107,30 @@ function memoryDraftCost(db: Db, taskId: string): number | null {
     WHERE task_id = ? AND kind = 'memory_draft' AND json_type(detail_json, '$.costUsd') IN ('integer', 'real')`)
     .get(taskId) as { cost: number | null };
   return row.cost;
+}
+
+/** The task's questions between nodes by outcome, and the (asker, owner) pairs that asked at least twice. */
+function channelStats(db: Db, taskId: string): GraphMetricsJson['channels'] {
+  const out: GraphMetricsJson['channels'] = { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] };
+  if (taskId === '') return out;
+  const keys = new Map(listNodes(db, taskId).map((n) => [n.id, n.key ?? n.id]));
+  const pairs = new Map<string, { from: string; to: string; count: number }>();
+  for (const a of listAsks(db, taskId)) {
+    if (a.status === 'open') continue;
+    out.asks++;
+    if (a.status === 'answered') out.answered++;
+    else if (a.status === 'refused') out.refused++;
+    else if (a.status === 'failed') out.failed++;
+    if (a.decisionId) out.provisionalDecisions++;
+    if (a.toNode === null) continue;
+    const from = keys.get(a.fromNode) ?? a.fromNode;
+    const to = keys.get(a.toNode) ?? a.toNode;
+    const p = pairs.get(`${from}
+${to}`) ?? { from, to, count: 0 };
+    p.count++;
+    pairs.set(`${from}
+${to}`, p);
+  }
+  out.repeated = [...pairs.values()].filter((p) => p.count >= 2);
+  return out;
 }

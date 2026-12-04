@@ -67,7 +67,7 @@ test('live: persistent Codex session — approvals, steering, interrupt, resume 
   const calls: Array<{ nodeId: string; entry: LedgerEntry }> = [];
   const handlers: ToolHandlers = {
     planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok, permission: ok,
-    memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, decisionConfirm: ok, hook: async () => ({}),
+    memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, channelAsk: ok, decisionConfirm: ok, hook: async () => ({}),
     reportProgress: async (nodeId, entry) => { calls.push({ nodeId, entry }); return { ok: true, text: 'recorded' }; },
   };
   const host = await startToolServer(handlers);

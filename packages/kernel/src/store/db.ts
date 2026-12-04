@@ -189,6 +189,12 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TABLE ownership_overlaps (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, lease_a INTEGER NOT NULL,
     lease_b INTEGER NOT NULL, created_at TEXT NOT NULL);
   `,
+  `
+  CREATE TABLE channel_asks (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, from_node TEXT NOT NULL, to_node TEXT,
+    question TEXT NOT NULL, answer TEXT, status TEXT NOT NULL, reason TEXT, match TEXT, decision_id TEXT, cost_usd REAL,
+    created_at TEXT NOT NULL, answered_at TEXT);
+  CREATE INDEX idx_asks_task ON channel_asks(task_id);
+  `,
 ];
 
 export function openDb(file: string): Db {

@@ -6,12 +6,14 @@ export interface GraphLimits {
   planNudges: number; finishNudges: number; checkTimeoutMs: number; barrier: boolean;
   /** How often the kernel renews the status leases of running nodes (ms). */
   heartbeatMs: number;
+  /** How long a channel_ask may wait for the copy of the owner's session to answer (ms). */
+  askTimeoutMs: number;
 }
 
 export const DEFAULT_LIMITS: GraphLimits = {
   maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, autoMaxFanout: 4, autoMaxTotal: 8, maxParallel: 2,
   gateFixMax: 2, stallThreshold: 3, maxReplans: 2, maxMasterRounds: 30, planNudges: 2, finishNudges: 2,
-  checkTimeoutMs: 600_000, barrier: true, heartbeatMs: 60_000,
+  checkTimeoutMs: 600_000, barrier: true, heartbeatMs: 60_000, askTimeoutMs: 300_000,
 };
 
 export interface SchedNode {
