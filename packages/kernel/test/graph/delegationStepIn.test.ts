@@ -365,6 +365,60 @@ test('rerunning a delegating node while its sub-nodes run cancels them and start
   expect(wakes[0]).toContain('### k: Title k [done]');
 }, T);
 
+test("a parent's node_rerun that arrives while the user's rerun of a delegating node tears its subtree down makes no second version", async () => {
+  const wakes: string[] = [];
+  let masterRerun: ToolReply | undefined;
+  let tearingDown!: () => void;
+  const inTeardown = new Promise<void>((r) => { tearingDown = r; });
+  let masterDone!: () => void;
+  const masterCalled = new Promise<void>((r) => { masterDone = r; });
+  const h = harness({
+    master: async (i, tools) => {
+      if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [lead('k', { doneCommands: [exists('k2-a.txt')] })] });
+      else if (isUser(i.prompt)) {
+        // The master's turn is in flight while the user's rerun waits for k's subtree to stop.
+        await inTeardown;
+        masterRerun = await tools.nodeRerun(i.node.id, { key: 'k', note: 'the master reruns it too' });
+        masterDone();
+      } else if (isWake(i.prompt)) {
+        wakes.push(i.prompt);
+        await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'finished done' });
+      }
+      return {};
+    },
+    k: async (i, tools) => {
+      if (i.node.version === 1 && isBrief(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('k-a')] });
+      else if (i.node.version > 1 && isBrief(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec(`k${i.node.version}-a`)] });
+      else if (isWake(i.prompt)) await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k is in' });
+      return {};
+    },
+    'k-a': async (i) => untilAborted(i.signal),
+  });
+  let k1 = '';
+  // Closing k's session is part of the teardown: it waits until the master's node_rerun has been answered.
+  h.exec.release = async (id) => {
+    h.released.add(id);
+    if (id !== k1) return;
+    tearingDown();
+    await masterCalled;
+  };
+
+  const run = runGraphTask(h.input);
+  await until(() => h.calls('k-a').length === 1 && h.calls('k').length === 1);
+  expect((await h.control().message(h.node('master').id, 'check k')).ok).toBe(true);
+  await until(() => h.calls('master').some((c) => isUser(c.prompt)));
+  k1 = h.node('k').id;
+  const reply = await h.control().rerun(k1, { note: 'start over' });
+  const r = await run;
+
+  expect(reply).toEqual(ok('Node k runs again as version 2.'));
+  expect(masterRerun).toEqual({ ok: false, text: 'node k is queued; node_rerun works only on failed, done or canceled nodes' });
+  const ks = byKey(r.taskId, 'k');
+  expect(ks.map((n) => [n.version, n.status, n.supersedes])).toEqual([[1, 'canceled', null], [2, 'done', k1]]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(wakes).toHaveLength(1);
+}, T);
+
 test('canceling the task stops every level; its worktrees and branches are kept for inspection, as at depth 1', async () => {
   const stopped: string[] = [];
   const block = async (i: TurnInput): Promise<ScriptResult> => {

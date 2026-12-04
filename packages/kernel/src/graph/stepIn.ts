@@ -436,14 +436,17 @@ export class StepIn {
     let old = node;
     if (!isTerminal(node.status)) {
       old = this.stop(node, 'replaced by a new version');
-      if (!leads) void run.release(node.id); // D2: the old version has ended (one that leads: with its subtree, next)
+      if (!leads) void run.release(node.id); // D2: the old version has ended (one that leads: with its subtree, below)
     }
-    if (leads) await this.discard(await run.endSubtree(node.id, REVERTED));
     const vendor = edits.vendor ?? old.vendor;
     const model = edits.model ?? (edits.vendor !== undefined && edits.vendor !== old.vendor ? run.models[edits.vendor] ?? null : old.model);
+    // The new version exists before anything is awaited: while the subtree is torn down, the old version is already
+    // replaced, so a parent's node_rerun of it (its handler runs outside the loop) finds the new one and makes no other.
+    // The loop waits here meanwhile, so the new version cannot start before its predecessor's subtree has stopped.
     const next = rerunChild(run.handlers!, old, {
       vendor, model, note: edits.note, doneCommands: edits.doneCommands, from: 'user', role: edits.role, brief: edits.brief,
     }, false);
+    if (leads) await this.discard(await run.endSubtree(node.id, REVERTED));
     const changed = Object.keys(edits).filter((k) => k !== 'note');
     this.noteFor(node, `The user reran ${key} as version ${next.version}${changed.length > 0 ? ` (changed: ${changed.join(', ')})` : ''}.`);
     return ok(`Node ${key} runs again as version ${next.version}.`);
