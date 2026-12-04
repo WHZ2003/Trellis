@@ -1,5 +1,6 @@
 import type { NodeStatus } from '../core/types.js';
 import { gateEvidence } from '../gate/doneGate.js';
+import type { Role } from '../roles/types.js';
 import type { PlanLimits, PlanNodeSpec } from './plan.js';
 import type { ChildReport } from './summary.js';
 
@@ -20,7 +21,12 @@ export function checkShellNote(platform: NodeJS.Platform): string {
   return `The kernel runs each check with the system shell, ${shell}, in the node's working directory; it must exit 0 to pass. Avoid shell-specific syntax (no single-quoted globs, no PowerShell cmdlets).`;
 }
 
-export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimits; platform: NodeJS.Platform }): string {
+/** A role's description up to its first sentence, for the planner's list. */
+const firstSentence = (text: string): string => (/^[\s\S]*?[.!?。！？](?=\s|$)/.exec(text.trim())?.[0] ?? text.trim()).replace(/\s+/g, ' ');
+
+export function renderPlannerPrompt(input: {
+  taskText: string; limits: PlanLimits; platform: NodeJS.Platform; roles: Pick<Role, 'name' | 'description'>[];
+}): string {
   const { limits } = input;
   return [
     'You are the master agent of a task that is run as a graph of worker nodes. You plan and coordinate; the workers write the code.',
@@ -32,7 +38,11 @@ export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimit
     '',
     `Available vendors for nodes: ${limits.vendors.join(', ')}. Limits: at most ${limits.maxDepth} level(s) of nodes, ${limits.maxFanout} children per node, ${limits.maxTotalNodes} nodes in total.`,
     '',
+    'Roles a node can have (set `role` on the node):',
+    ...input.roles.map((r) => `- ${r.name}: ${firstSentence(r.description)}`),
+    '',
     'Rules for the plan:',
+    '- Give every node the most suitable role from the list above.',
     '- By default split into one level only. Do not create nested sub-plans unless the work truly needs them.',
     '- Put the user interface and the logic of the same feature in the same node.',
     '- If sibling nodes share an interface, tell the node that owns it to record the interface with memory_write (type "decision") before it finishes, and make the others depend on it.',
@@ -45,7 +55,7 @@ export function renderPlannerPrompt(input: { taskText: string; limits: PlanLimit
 }
 
 export function renderBrief(spec: PlanNodeSpec,
-  siblings: { key: string; title: string; goal: string }[], platform: NodeJS.Platform): string {
+  siblings: { key: string; title: string; goal: string }[], platform: NodeJS.Platform, role: Pick<Role, 'name' | 'description'>): string {
   const checks = spec.doneCommands.length > 0
     ? spec.doneCommands.map((c) => `- \`${c}\``).join('\n')
     : 'None. This is a read-only node; finish by reporting what you found.';
@@ -53,6 +63,7 @@ export function renderBrief(spec: PlanNodeSpec,
     ? siblings.map((s) => `- ${s.key}: ${s.title} — ${s.goal}`).join('\n')
     : 'None.';
   const body = [
+    '## Role', `${role.name}: ${role.description}`, '',
     '## Goal', spec.goal, '',
     '## Deliverables', spec.deliverables, '',
     '## Tools and resources', spec.resources?.trim() || 'None.', '',

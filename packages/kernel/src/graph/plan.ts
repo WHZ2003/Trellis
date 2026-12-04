@@ -1,4 +1,5 @@
 import type { Vendor } from '../core/types.js';
+import { DEFAULT_ROLE, type Role } from '../roles/types.js';
 
 export interface PlanNodeSpec {
   key: string; title: string; goal: string; deliverables: string;
@@ -12,6 +13,8 @@ export interface PlanContext {
   /** Every key already used in the task (new keys must differ); `dependableKeys` are the parent's existing children. */
   parentDepth: number; existingKeys: string[]; dependableKeys: string[];
   existingChildCount: number; existingNodeCount: number; limits: PlanLimits;
+  /** The names of the roles that exist; a node's role must be one of them. */
+  roles: string[];
 }
 
 const KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -100,6 +103,9 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
     if (n.vendor !== undefined && !limits.vendors.includes(n.vendor)) {
       errors.push(`${label} uses vendor "${String(n.vendor)}", which is not available; use one of: ${limits.vendors.join(', ')}.`);
     }
+    if (typeof n.role === 'string' && !ctx.roles.includes(n.role)) {
+      errors.push(`${label} uses role "${n.role}", which does not exist; use one of: ${ctx.roles.join(', ')}.`);
+    }
     errors.push(...doneCommandsErrors(label, Boolean(n.readOnly), n.doneCommands ?? []));
   }
 
@@ -117,6 +123,23 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
   if (cycle) errors.push(`The dependencies contain a cycle (${cycle.join(' -> ')}); remove one dependsOn link so the nodes can run in order.`);
 
   return errors.length === 0 ? { ok: true } : { ok: false, errors };
+}
+
+/**
+ * A copy of the plan in which each node that writes code and gives no check commands gets its role's default ones
+ * (a node without a role has general-engineer's). Read-only nodes, nodes with commands and nodes whose role does
+ * not exist are left as they are.
+ */
+export function applyRoleDefaults(plan: PlanSpec, roles: Map<string, Role>): PlanSpec {
+  if (!Array.isArray(plan?.nodes)) return plan;
+  return {
+    ...plan,
+    nodes: plan.nodes.map((n) => {
+      if (typeof n !== 'object' || n === null || n.readOnly === true || (Array.isArray(n.doneCommands) && n.doneCommands.length > 0)) return n;
+      const defaults = roles.get(typeof n.role === 'string' ? n.role : DEFAULT_ROLE)?.doneCommands ?? [];
+      return defaults.length > 0 ? { ...n, doneCommands: [...defaults] } : n;
+    }),
+  };
 }
 
 /** DFS over in-plan dependencies; returns the cycle's key path or null. */

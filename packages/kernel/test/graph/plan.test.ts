@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { validatePlan, type PlanSpec } from '../../src/graph/plan.js';
 
 const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
-const ctx = { parentDepth: 0, existingKeys: [] as string[], dependableKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1,
+const ctx = { parentDepth: 0, existingKeys: [] as string[], dependableKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1, roles: ['general-engineer', 'reviewer'],
   limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const } };
 
 test('accepts a minimal valid plan', () => {
@@ -78,4 +78,10 @@ test('rejects too many nodes and too deep', () => {
   const deep = validatePlan({ nodes: [base] }, { ...ctx, parentDepth: 1 });
   expect(deep.ok).toBe(false);
   if (!deep.ok) expect(deep.errors.join('\n')).toMatch(/depth/);
+});
+
+test('a plan node with an unknown role is rejected with the list of roles', () => {
+  const r = validatePlan({ nodes: [{ ...base, role: 'ghost' }] }, ctx);
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.errors).toContain('Node "api" uses role "ghost", which does not exist; use one of: general-engineer, reviewer.');
 });

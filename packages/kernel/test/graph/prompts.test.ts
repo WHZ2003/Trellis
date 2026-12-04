@@ -4,6 +4,8 @@ import { briefTouchText, HEADLESS_ANSWER, renderBrief, renderConflictPrompt, ren
 import type { ChildReport } from '../../src/graph/summary.js';
 
 const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
+const R = { name: 'general-engineer', description: 'Implements the work. Then reports.' };
+const ROLES = [R, { name: 'reviewer', description: 'Reviews work.' }];
 const limits = { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const };
 
 test('tag puts the source on the first line', () => {
@@ -14,7 +16,7 @@ test('tag puts the source on the first line', () => {
 });
 
 test('brief has the sections in order and is tagged as coming from the parent', () => {
-  const b = renderBrief(base, [{ key: 'ui', title: 'UI', goal: 'g2' }], 'linux');
+  const b = renderBrief(base, [{ key: 'ui', title: 'UI', goal: 'g2' }], 'linux', R);
   const order = ['## Goal', '## Deliverables', '## Tools and resources', '## Boundaries and non-goals',
     '## Done criteria', '## Siblings'].map((h) => b.indexOf(h));
   expect(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1]!))).toBe(true);
@@ -27,7 +29,7 @@ test('brief has the sections in order and is tagged as coming from the parent', 
 test('I5: briefTouchText keeps the goal, deliverables, tools and boundaries plus the done commands, not siblings or working rules', () => {
   const spec = { ...base, goal: 'Fix the login\nin src/auth', deliverables: 'src/auth/login.ts', resources: 'the OAUTH docs',
     boundaries: 'leave billing alone', doneCommands: ['npm test -- auth'] };
-  const brief = renderBrief(spec, [{ key: 'ui', title: 'UI', goal: 'restyle the sidebar' }], 'linux');
+  const brief = renderBrief(spec, [{ key: 'ui', title: 'UI', goal: 'restyle the sidebar' }], 'linux', R);
   const t = briefTouchText(brief, spec.doneCommands);
   for (const s of ['Fix the login\nin src/auth', 'src/auth/login.ts', 'the OAUTH docs', 'leave billing alone', 'npm test -- auth']) expect(t).toContain(s);
   for (const s of ['restyle the sidebar', 'memory_write', 'ask_human', 'git commit', 'system shell', '[from: parent]', '## ']) expect(t).not.toContain(s);
@@ -36,13 +38,13 @@ test('I5: briefTouchText keeps the goal, deliverables, tools and boundaries plus
 });
 
 test('brief shows placeholders for missing optional fields and no siblings', () => {
-  const b = renderBrief({ ...base, readOnly: true, doneCommands: [] }, [], 'linux');
+  const b = renderBrief({ ...base, readOnly: true, doneCommands: [] }, [], 'linux', R);
   expect(b).toContain('None.');
   expect(b).not.toContain('system shell'); // no checks, nothing about how they run
 });
 
 test('planner prompt names the tools and the rules', () => {
-  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux' });
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES });
   for (const s of ['plan_submit', 'report_progress', 'knownFacts', 'openQuestions', 'task_finish', 'node_message',
     'node_rerun', 'node_add', 'claude', 'codex', '[from: user]', 'Build X']) expect(p).toContain(s);
   expect(p).toMatch(/node_rerun[^\n]*doneCommands/); // a wrong check can be corrected
@@ -53,7 +55,7 @@ const SHELL_RULES = "in the node's working directory; it must exit 0 to pass. Av
 
 test('planner prompt and brief name the shell that runs the checks on this platform', () => {
   for (const [platform, shell, other] of [['win32', 'cmd.exe', '/bin/sh'], ['linux', '/bin/sh', 'cmd.exe'], ['darwin', '/bin/sh', 'cmd.exe']] as const) {
-    const texts = [renderPlannerPrompt({ taskText: 'Build X', limits, platform }), renderBrief(base, [], platform)];
+    const texts = [renderPlannerPrompt({ taskText: 'Build X', limits, platform, roles: ROLES }), renderBrief(base, [], platform, R)];
     for (const t of texts) {
       expect(t).toContain(`The kernel runs each check with the system shell, ${shell}, ${SHELL_RULES}`);
       expect(t).not.toContain(other);
@@ -62,7 +64,7 @@ test('planner prompt and brief name the shell that runs the checks on this platf
 });
 
 test('brief offers running the checks only as far as the node\'s tools allow', () => {
-  const b = renderBrief(base, [], 'win32');
+  const b = renderBrief(base, [], 'win32', R);
   expect(b).toContain('you may also run these checks yourself if your tools allow it');
   expect(b).not.toContain('you can also run them yourself');
 });
@@ -118,4 +120,19 @@ test('replan, finish and plan nudges mention their tools; headless answer is fix
   expect(renderFinishNudge()).toContain('task_finish');
   expect(renderPlanNudge()).toContain('plan_submit');
   expect(HEADLESS_ANSWER).toBe('No human is available in this run. Decide yourself, state the assumption in your final summary, and continue.');
+});
+
+test('the brief starts with the role\'s duties and briefTouchText leaves them out', () => {
+  const b = renderBrief(base, [], 'linux', { name: 'qa', description: 'Owns UNIQUEDUTY tests.' });
+  expect(b.indexOf('## Role\nqa: Owns UNIQUEDUTY tests.')).toBeGreaterThan(0);
+  expect(b.indexOf('## Role')).toBeLessThan(b.indexOf('## Goal'));
+  expect(briefTouchText(b, [])).not.toContain('UNIQUEDUTY');
+});
+
+test('the planner prompt lists the roles', () => {
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES });
+  expect(p).toContain('- general-engineer: Implements the work.\n');
+  expect(p).not.toContain('Then reports');
+  expect(p).toContain('- reviewer: Reviews work.');
+  expect(p).toContain('most suitable role');
 });

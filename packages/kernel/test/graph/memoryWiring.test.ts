@@ -284,6 +284,7 @@ test("a Codex node's shell command on a trigger path steers the correction into 
 test('the planner prompt and the brief contain the new memory rules', () => {
   const planner = renderPlannerPrompt({
     taskText: 'Build X', limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] }, platform: 'linux',
+    roles: [{ name: 'general-engineer', description: 'Does it.' }],
   });
   const rules = planner.indexOf('Rules for the plan:');
   const plannerRule = planner.indexOf('\n- If sibling nodes share an interface, tell the node that owns it to record the interface with memory_write (type "decision") before it finishes, and make the others depend on it.\n');
@@ -292,7 +293,7 @@ test('the planner prompt and the brief contain the new memory rules', () => {
   // It replaces the older interface rule: the plan rules name a shared interface once.
   expect(planner.match(/If sibling nodes share an interface/g)).toHaveLength(1);
   expect(planner).not.toContain('let one node write the interface first');
-  const brief = renderBrief(spec('api'), [], 'linux');
+  const brief = renderBrief(spec('api'), [], 'linux', { name: 'general-engineer', description: 'Does it.' });
   const working = brief.indexOf('Working rules:');
   const briefRule = brief.indexOf('\n- Shared memory: entries marked "verified by the user" override what you read. Use memory_search when unsure, and record facts or interface decisions other nodes need with memory_write.\n');
   expect(working).toBeGreaterThanOrEqual(0);

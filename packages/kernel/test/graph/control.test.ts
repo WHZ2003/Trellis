@@ -11,6 +11,8 @@ import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { tag } from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
+import { saveRole } from '../../src/roles/store.js';
+import { BUILTIN_ROLES } from '../../src/roles/types.js';
 import { onStoreChange } from '../../src/store/changes.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { countMetrics, getNode, getTask, listNodes, setNodeSession } from '../../src/store/repo.js';
@@ -445,6 +447,7 @@ test('rerun from the user asks no approval and writes its edits into the new ver
   const asked: ApprovalKind[] = [];
   const base = headlessHuman();
   const human: HumanChannel = { ...base, approve: async (ctx, kind, detail) => { asked.push(kind); return base.approve(ctx, kind, detail); } };
+  saveRole(db, { ...BUILTIN_ROLES[0]!, name: 'qa', title: 'qa' });
   const replies: ControlReply[] = [];
   const wakes: string[] = [];
   const h = harness(async (i, tools, control) => {
@@ -455,7 +458,7 @@ test('rerun from the user asks no approval and writes its edits into the new ver
         const alpha = h.node('alpha').id;
         replies.push(await control.rerun(alpha, { doneCommands: [] }));
         replies.push(await control.rerun(alpha, {
-          vendor: 'codex', role: 'tester', brief: 'Write alpha.txt and nothing else.', doneCommands: [exists('alpha.txt')], note: 'The check was wrong.',
+          vendor: 'codex', role: 'qa', brief: 'Write alpha.txt and nothing else.', doneCommands: [exists('alpha.txt')], note: 'The check was wrong.',
         }));
       } else await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
     }
@@ -470,7 +473,7 @@ test('rerun from the user asks no approval and writes its edits into the new ver
   const [v1, v2] = listNodes(db, r.taskId).filter((n) => n.key === 'alpha');
   expect(v1).toMatchObject({ status: 'failed', version: 1 });
   expect(v2).toMatchObject({
-    status: 'done', version: 2, supersedes: v1!.id, vendor: 'codex', role: 'tester', doneCommands: [exists('alpha.txt')],
+    status: 'done', version: 2, supersedes: v1!.id, vendor: 'codex', role: 'qa', doneCommands: [exists('alpha.txt')],
   });
   expect(v2!.brief.startsWith(tag('user', 'Write alpha.txt and nothing else.'))).toBe(true);
   expect(v2!.brief).toContain(tag('user', 'The check was wrong.'));

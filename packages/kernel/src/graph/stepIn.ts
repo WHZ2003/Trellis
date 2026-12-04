@@ -3,6 +3,7 @@ import { isTerminal } from '../core/stateMachine.js';
 import type { NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
+import { getRole } from '../roles/store.js';
 import { getNode, listNodes, recordMetric, transitionNode, updateNode } from '../store/repo.js';
 import { refuse, type ControlAction, type ControlReply, type RerunEdits } from './control.js';
 import type { Delivery, HumanEvent, HumanFlow } from './humanFlow.js';
@@ -338,6 +339,7 @@ export class StepIn {
     const key = label(node);
     const why = this.between(node);
     if (why) return refuse(why);
+    if (edits.role !== undefined && !getRole(this.run.db, edits.role)) return refuse(`role "${edits.role}" does not exist`);
     if (edits.doneCommands !== undefined) {
       const errors = doneCommandsErrors(`Node "${key}"`, node.readOnly, edits.doneCommands);
       if (errors.length > 0) return refuse(['The rerun was refused:', ...errors.map((e) => `- ${e}`)].join('\n'));

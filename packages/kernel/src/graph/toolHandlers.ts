@@ -2,6 +2,8 @@ import { canTransition } from '../core/stateMachine.js';
 import type { LedgerEntry, NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import type { ToolHandlers, ToolReply } from '../mcp/toolServer.js';
 import type { MemoryRun } from '../memory/service.js';
+import { listRoles, listRoutes, resolveVendorModel, roleOrDefault } from '../roles/store.js';
+import { DEFAULT_ROLE } from '../roles/types.js';
 import type { Db } from '../store/db.js';
 import { inTransaction } from '../store/changes.js';
 import {
@@ -13,7 +15,7 @@ import {
   requestApproval, requestPlanReview, unlessAborted, type HumanChannel, type HumanContext, type PlanReview,
 } from './human.js';
 import type { Delivery, HumanFlow, Outcome } from './humanFlow.js';
-import { doneCommandsErrors, validatePlan, type PlanSpec } from './plan.js';
+import { applyRoleDefaults, doneCommandsErrors, validatePlan, type PlanSpec } from './plan.js';
 import { chatAnswer, renderBrief, renderDecision, tag } from './prompts.js';
 import { needsApproval, type GraphLimits } from './scheduler.js';
 
@@ -49,6 +51,8 @@ export interface HandlerContext {
    */
   flow: HumanFlow | null;
   notice: (text: string) => void;
+  /** Roles whose route was ignored and already noticed in this run. */
+  toldRoutes?: Set<string>;
   /** The run's shared memory; without it the memory tools say so and hooks answer nothing. */
   memory?: MemoryRun;
 }
@@ -144,6 +148,10 @@ ${pending}` };
 
 type PlanCheck = { ok: true; nodes: NodeRecord[]; children: number } | { ok: false; errors: string[]; reply: ToolReply };
 
+/** The plan with its nodes' role defaults applied: what is checked, shown to the user and created. */
+const withRoleDefaults = (ctx: HandlerContext, plan: PlanSpec): PlanSpec =>
+  applyRoleDefaults(plan, new Map(listRoles(ctx.db).map((r) => [r.name, r])));
+
 /**
  * Validates `plan` as new children of `parentId` against the database as it is now. New keys must be unused in
  * the task; dependencies may name only nodes of this plan or the parent's existing children (never the parent).
@@ -157,6 +165,7 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
     existingKeys: keysOf(nodes), dependableKeys: keysOf(children),
     existingChildCount: children.length, existingNodeCount: nodes.length,
     limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: ctx.vendors },
+    roles: listRoles(ctx.db).map((r) => r.name),
   });
   if (check.ok) return { ok: true, nodes, children: children.length };
   const what = tool === 'plan_submit' ? 'The plan was' : 'The new nodes were';
@@ -172,8 +181,9 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
  * feedback, tagged as theirs). An approved plan is checked again before any node exists: an edit that breaks the
  * plan rules goes back to the human with the problems, and the call keeps waiting.
  */
-async function planSubmit(ctx: HandlerContext, nodeId: string, plan: PlanSpec): Promise<ToolReply> {
+async function planSubmit(ctx: HandlerContext, nodeId: string, submitted: PlanSpec): Promise<ToolReply> {
   const { db, masterId } = ctx;
+  const plan = withRoleDefaults(ctx, submitted);
   if (nodeId !== masterId) return { ok: false, text: 'only the master agent can submit the plan' };
   const early = planClosed(ctx);
   if (early) return early;
@@ -214,7 +224,8 @@ const planClosed = (ctx: HandlerContext): ToolReply | null =>
  * R9: with a person reviewing, the checked plan goes to them and the call returns at once. Their decision reaches
  * the master as its next turn: see `settleReview`.
  */
-function submitForReview(ctx: HandlerContext, flow: HumanFlow, nodeId: string, plan: PlanSpec): ToolReply {
+function submitForReview(ctx: HandlerContext, flow: HumanFlow, nodeId: string, submitted: PlanSpec): ToolReply {
+  const plan = withRoleDefaults(ctx, submitted);
   if (nodeId !== ctx.masterId) return { ok: false, text: 'only the master agent can submit the plan' };
   const early = planClosed(ctx);
   if (early) return early;
@@ -282,8 +293,9 @@ function acceptedText(plan: PlanSpec, edited: boolean, next: string): string {
  * New nodes for a running plan: beyond the automatic limits (unless all read-only) they need an approval. With a
  * person deciding (R9), the call returns at once and the decision reaches the master as its next turn.
  */
-async function nodeAdd(ctx: HandlerContext, nodeId: string, plan: PlanSpec): Promise<ToolReply> {
+async function nodeAdd(ctx: HandlerContext, nodeId: string, submitted: PlanSpec): Promise<ToolReply> {
   const { db, masterId, state, limits } = ctx;
+  const plan = withRoleDefaults(ctx, submitted);
   if (nodeId !== masterId) return { ok: false, text: 'only the master agent can add nodes' };
   if (state.finish) return FINISHED;
   if (!state.planAccepted) return { ok: false, text: 'no plan has been accepted yet; submit your plan with plan_submit' };
@@ -347,11 +359,16 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
   return inTransaction(db, (): NodeRecord[] => {
     const idByKey = new Map(currentChildren(existing, parentId).flatMap((n) => (n.key ? [[n.key, n.id] as [string, string]] : [])));
     const created = plan.nodes.map((spec) => {
-      const vendor = spec.vendor ?? ctx.masterVendor;
+      const roleName = spec.role ?? DEFAULT_ROLE;
+      const { vendor, model, ignoredRoute } = resolveVendorModel({ ...spec, role: roleName }, listRoutes(db), ctx);
+      if (ignoredRoute && !(ctx.toldRoutes ??= new Set()).has(roleName)) {
+        ctx.toldRoutes.add(roleName);
+        ctx.notice(`the route of role "${roleName}" points to ${ignoredRoute.vendor}, which this task does not use; it is ignored and the node runs on ${vendor}`);
+      }
       const siblings = plan.nodes.filter((o) => o !== spec).map((o) => ({ key: o.key, title: o.title, goal: o.goal }));
       const node = createNode(db, {
-        taskId, parentId, role: spec.role ?? 'general-engineer', vendor,
-        model: spec.model ?? ctx.models[vendor] ?? null, brief: renderBrief(spec, siblings, process.platform), cwd: '',
+        taskId, parentId, role: roleName, vendor, model,
+        brief: renderBrief(spec, siblings, process.platform, roleOrDefault(db, roleName).role), cwd: '',
         key: spec.key, title: spec.title, depth, readOnly: spec.readOnly ?? false, doneCommands: spec.doneCommands,
       });
       idByKey.set(spec.key, node.id);
@@ -503,7 +520,7 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges
     const superseded = supersededIds(nodes);
     const latest = new Map(nodes.filter((n) => n.key && !superseded.has(n.id)).map((n) => [n.key, n.id]));
     const created = createNode(db, {
-      taskId, parentId: old.parentId, role: changes.role ?? old.role, vendor, model, brief: rerunBrief(old, changes), cwd: '',
+      taskId, parentId: old.parentId, role: changes.role ?? old.role, vendor, model, brief: rerunBrief(old, changes, roleChange(db, old, changes)), cwd: '',
       key: old.key ?? undefined, title: old.title, depth: old.depth, readOnly: old.readOnly,
       doneCommands: changes.doneCommands ?? old.doneCommands, version: old.version + 1, supersedes: old.id,
     });
@@ -520,11 +537,18 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges
   });
 }
 
+/** The kernel's line that tells a rerun node its role changed (the old brief's Role section is stale). */
+function roleChange(db: Db, old: NodeRecord, changes: Pick<RerunChanges, 'role'>): string[] {
+  if (changes.role === undefined || changes.role === old.role) return [];
+  const { role } = roleOrDefault(db, changes.role);
+  return [tag('kernel', `Your role is now ${changes.role}: ${role.description}`)];
+}
+
 /**
  * The brief (the user's new one, or the old one), the note, the new check commands if they changed, and what became
  * of the previous version.
  */
-function rerunBrief(old: NodeRecord, changes: Pick<RerunChanges, 'note' | 'doneCommands' | 'from' | 'brief'>): string {
+function rerunBrief(old: NodeRecord, changes: Pick<RerunChanges, 'note' | 'doneCommands' | 'from' | 'brief'>, roleLine: string[]): string {
   const { note, doneCommands, from, brief } = changes;
   const who = from === 'user' ? 'The user' : 'The parent';
   const checks = doneCommands === undefined ? [] : [tag('kernel', doneCommands.length > 0
@@ -536,7 +560,7 @@ function rerunBrief(old: NodeRecord, changes: Pick<RerunChanges, 'note' | 'doneC
       ? `The previous attempt (version ${old.version}) failed and its changes were not kept. The error:\n${old.error ?? '(none)'}`
       : `The previous attempt (version ${old.version}) was stopped before it finished and its changes were not kept.`;
   const base = brief === undefined ? old.brief : tag('user', brief);
-  return [base, ...(note?.trim() ? [tag(from, note)] : []), ...checks, tag('kernel', previous)].join('\n\n');
+  return [base, ...roleLine, ...(note?.trim() ? [tag(from, note)] : []), ...checks, tag('kernel', previous)].join('\n\n');
 }
 
 /**

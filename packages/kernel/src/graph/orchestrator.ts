@@ -2,6 +2,7 @@ import type { InterjectResult } from '../adapters/session.js';
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
 import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
+import { capAutonomy, listRoles, roleOrDefault } from '../roles/store.js';
 import { startMemoryRun, type MemoryRun } from '../memory/service.js';
 import type { Drafter } from '../memory/types.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
@@ -133,6 +134,7 @@ class GraphRun implements StepInHost {
   /** R9: the nodes' requests that do not hold up their turns; only in an interactive run. */
   flow: HumanFlow | null = null;
   handlers: HandlerContext | null = null;
+  private readonly toldMissing = new Set<string>();
   /** The run's shared memory: the core block, each child's start section, and what Codex nodes touch mid-turn. */
   private memory: MemoryRun | null = null;
   /** What the user says to nodes, and how it reaches them. */
@@ -258,7 +260,7 @@ class GraphRun implements StepInHost {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
       masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, state: this.state,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
-      memory: this.memory,
+      toldRoutes: new Set(), memory: this.memory,
     };
     this.host = await input.startTools(createToolHandlers(this.handlers));
     this.plannerEndpoint = this.host.register(master.id, 'planner');
@@ -276,7 +278,7 @@ class GraphRun implements StepInHost {
     const planner = tag('kernel', renderPlannerPrompt({
       taskText: input.taskText,
       limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: input.vendors },
-      platform: process.platform,
+      platform: process.platform, roles: listRoles(this.db),
     }));
     // Claude reads the memory core block from its system prompt file; Codex has none, so it leads the first prompt.
     let ending = this.startMaster(input.masterVendor === 'codex'
@@ -553,6 +555,16 @@ class GraphRun implements StepInHost {
     if (node.status === 'running') this.launch(node, { prompt: tag('parent', message), resume: true });
   }
 
+  /** The node's autonomy: the task's, capped by its role's; a deleted role caps like general-engineer (noticed once per node). */
+  private autonomyFor(node: NodeRecord): 'edits' | 'full' {
+    const { role, missing } = roleOrDefault(this.db, node.role);
+    if (missing && !this.toldMissing.has(node.id)) {
+      this.toldMissing.add(node.id);
+      this.notice(`node ${node.key ?? node.id.slice(0, 8)} uses role "${node.role}", which no longer exists; it runs with the general-engineer permissions`);
+    }
+    return capAutonomy(this.input.autonomy, role);
+  }
+
   /** Starts a run of the child to its gate; refused (false, nothing started) while the child has a run (R10). */
   launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean {
     const { input } = this;
@@ -566,7 +578,7 @@ class GraphRun implements StepInHost {
     const approve = this.approveFor(node);
     const memory = this.memory!;
     this.runs.set(node.id, runNodeUntilGate({ db: this.db, exec: this.turns.executor }, node, first, {
-      autonomy: input.autonomy, mcp, noSubagents: true, gateFixMax: this.limits.gateFixMax,
+      autonomy: this.autonomyFor(node), mcp, noSubagents: true, gateFixMax: this.limits.gateFixMax,
       checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: input.turnTimeoutMs,
       signal: AbortSignal.any([this.ac.signal, ac.signal]),
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
