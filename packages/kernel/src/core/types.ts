@@ -3,7 +3,7 @@ export type Autonomy = 'read' | 'edits' | 'full';
 export type RunMode = 'single-claude' | 'single-codex' | 'graph';
 export interface McpEndpoint { name: string; url: string; /** The Claude hook address for the same token. */ hookUrl?: string }
 export const METRIC_KINDS = ['auto_approval','ask_human','kernel_nudge','gate_fail','merge_conflict','stall','replan',
-  'rerun','reopen','node_added','user_intervention','human_nudge','memory_hit','memory_recurrence','memory_write','memory_draft','ownership_overlap'] as const;
+  'rerun','reopen','node_added','user_intervention','human_nudge','memory_hit','memory_recurrence','memory_write','memory_draft','ownership_overlap','wait_cycle'] as const;
 export type MetricKind = typeof METRIC_KINDS[number];
 
 export const NODE_STATUSES = ['pending','approved','queued','running','paused','waiting_input',

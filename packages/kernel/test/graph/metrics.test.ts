@@ -141,6 +141,7 @@ test('R4: a run refused before a task existed reports zero totals, no nodes and 
       reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 },
     memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null },
     ownership: { overlaps: 0 },
+    waitCycles: 0,
     nodes: [],
   });
 });
@@ -162,4 +163,12 @@ test('metrics count ownership overlaps', () => {
   expect(computeGraphMetrics(db, base, 0, 1).ownership).toEqual({ overlaps: 0 });
   metric(taskId, 'ownership_overlap', 2);
   expect(computeGraphMetrics(db, base, 0, 1).ownership).toEqual({ overlaps: 2 });
+});
+
+test('metrics count recorded wait cycles', () => {
+  const { taskId } = mkTask();
+  const base = { taskId, status: 'done' as const, mergedToTarget: false, keptWorktrees: false };
+  expect(computeGraphMetrics(db, base, 0, 1).waitCycles).toBe(0);
+  metric(taskId, 'wait_cycle', 2);
+  expect(computeGraphMetrics(db, base, 0, 1).waitCycles).toBe(2);
 });
