@@ -154,3 +154,34 @@ test('provisional entries say they came from a question between nodes', () => {
   const { entry } = write();
   expect(renderEntry(entry)).toContain('(provisional: from a question between nodes, not confirmed)');
 });
+
+const heldCorrection = () => insertEntry(db, {
+  type: 'correction', scope: 'project', taskId: null, title: 'No login', body: '', source: src,
+  correction: { wrong: 'use `login()`', right: 'use `signIn()`' },
+}, 'user');
+
+test('the user cannot confirm a provisional decision held by a conflict; rejecting archives it and closes the proposal', () => {
+  heldCorrection();
+  const a = write().entry;
+  expect(a.status).toBe('needs_recheck');
+  expect(() => entryAction(db, a.id, { action: 'confirm' }, { repoPath: repo })).toThrow(/conflicts with user-verified correction c1; resolve the conflict first/);
+  expect(getEntry(db, a.id)).toMatchObject({ trust: 'provisional', status: 'needs_recheck' });
+  expect(listProposals(db, { kind: 'conflict', status: 'open' })).toHaveLength(1);
+  expect(entryAction(db, a.id, { action: 'reject' }, { repoPath: repo }).status).toBe('archived');
+  expect(listProposals(db, { kind: 'conflict', status: 'open' })).toHaveLength(0);
+  expect(listProposals(db, { kind: 'conflict', status: 'rejected' })).toHaveLength(1);
+});
+
+test('a held provisional decision confirmed by the parent (with code refs) stays held and is not injected', async () => {
+  heldCorrection();
+  const held = write().entry;
+  fs.writeFileSync(path.join(wt, 'src', 'auth.ts'), 'export function login(email, pw) {}\n');
+  const r = await run.tools.confirm(master.id, { id: held.id, evidence: 'e', codeRefs: [{ file: 'src/auth.ts', symbol: 'login' }] });
+  expect(r.ok).toBe(true);
+  expect(getEntry(db, held.id)).toMatchObject({ trust: 'agent', status: 'needs_recheck' });
+  expect(listProposals(db, { kind: 'conflict', status: 'open' })).toHaveLength(1);
+  const ok = write({ topic: 'session helper', signature: 'export function sessionHelper(x)' }).entry; // a sibling that is injected
+  const section = await run.startSection({ ...other, cwd: wt }, { text: 'work on sessionHelper in src/auth.ts', relatedKeys: ['auth'] });
+  expect(section).toContain(`[${ok.id}]`);
+  expect(section).not.toContain(`[${held.id}]`);
+});

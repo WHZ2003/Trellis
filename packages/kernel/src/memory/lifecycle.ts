@@ -4,7 +4,7 @@ import type { Db } from '../store/db.js';
 import { listNodes } from '../store/repo.js';
 import { checkCodeRefSync, looksSecret, pathKey, repinCodeRefs } from './match.js';
 import {
-  createProposal, getEntry, getProposal, insertEntry, insertVersion, listEntries, promoteEntry, resolveProposal, setPinned, setStatus,
+  createProposal, getEntry, getProposal, insertEntry, insertVersion, listEntries, listProposals, promoteEntry, resolveProposal, setPinned, setStatus,
   type EntryFilter, type EntryPatch,
 } from './store.js';
 import type { CodeRef, MemoryEntry, MemoryProposal } from './types.js';
@@ -256,7 +256,16 @@ export function entryAction(db: Db, id: string, a: EntryAction, o: { repoPath: s
       case 'reject': {
         if (e.type !== 'decision' || e.trust !== 'provisional') throw new MemoryValidationError(`entry ${id} is not a provisional decision; only those can be confirmed or rejected`);
         if (e.status !== 'active' && e.status !== 'needs_recheck') throw new MemoryValidationError(`entry ${id} is ${e.status}; it cannot be confirmed or rejected`);
-        if (a.action === 'reject') { setStatus(db, [id], 'archived'); break; }
+        const open = listProposals(db, { status: 'open', kind: 'conflict' }).filter((p) => p.entryIds.includes(id));
+        if (a.action === 'reject') {
+          setStatus(db, [id], 'archived');
+          for (const p of open) resolveProposal(db, p.id, 'rejected'); // settled for the correction
+          break;
+        }
+        if (open.length > 0) {
+          const c = String((open[0]!.detail as { correctionId?: string } | null)?.correctionId ?? open[0]!.entryIds[0]);
+          throw new MemoryValidationError(`this decision conflicts with user-verified correction ${c}; resolve the conflict first`);
+        }
         return promoteEntry(db, id, 'user_verified', { status: 'active' }, 'user');
       }
       case 'pin': setPinned(db, id, true); break;
