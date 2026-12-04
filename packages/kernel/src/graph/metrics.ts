@@ -125,11 +125,10 @@ function channelStats(db: Db, taskId: string): GraphMetricsJson['channels'] {
     if (a.toNode === null) continue;
     const from = keys.get(a.fromNode) ?? a.fromNode;
     const to = keys.get(a.toNode) ?? a.toNode;
-    const p = pairs.get(`${from}
-${to}`) ?? { from, to, count: 0 };
+    const pairKey = JSON.stringify([from, to]);
+    const p = pairs.get(pairKey) ?? { from, to, count: 0 };
     p.count++;
-    pairs.set(`${from}
-${to}`, p);
+    pairs.set(pairKey, p);
   }
   out.repeated = [...pairs.values()].filter((p) => p.count >= 2);
   return out;

@@ -344,6 +344,34 @@ describe('channel_ask', () => {
     expect(listAsks(db, taskId)[0]!.question).not.toContain(key);
   });
 
+  test('a fork runner that rejects ends the ask as failed, with event and metric, and frees the lock', async () => {
+    mk('auth');
+    const asker = mk('ui');
+    let n = 0;
+    const h = harness(async () => { if (n++ === 0) throw new Error('spawn exploded'); return okFork(); });
+    const r = await h.broker.ask(asker.id, { to: 'auth', question: 'q?' });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain('spawn exploded');
+    expect(listAsks(db, taskId)).toMatchObject([{ status: 'failed', reason: expect.stringContaining('spawn exploded') }]);
+    expect(events(asker.id)).toMatchObject([{ kind: 'channel', dir: 'out', peer: 'auth', outcome: 'failed' }]);
+    expect(countMetrics(db, taskId).channel_ask).toBe(1);
+    expect(h.waits.edges()).toEqual([]);
+    expect((await h.broker.ask(asker.id, { to: 'auth', question: 'again?' })).ok).toBe(true);
+  });
+
+  test('a writeProvisional that throws still gives the asker the answer, says the decision was not recorded, and the ask is answered', async () => {
+    const owner = mk('auth');
+    const asker = mk('ui');
+    const h = harness(okFork('Use bearer.\nDECISION: token :: issue(): string'), { writeProvisional: () => { throw new Error('db locked'); } });
+    const r = await h.broker.ask(asker.id, { to: 'auth', question: 'q?' });
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('Use bearer.');
+    expect(r.text).toContain('The decision was not recorded.');
+    expect(listAsks(db, taskId)).toMatchObject([{ status: 'answered', costUsd: 0.01 }]);
+    expect(events(owner.id).some((e) => e.kind === 'usage')).toBe(true);
+    expect(countMetrics(db, taskId).channel_ask).toBe(1);
+  });
+
   test('an answer beyond the limit is cut', async () => {
     mk('auth');
     const asker = mk('ui');

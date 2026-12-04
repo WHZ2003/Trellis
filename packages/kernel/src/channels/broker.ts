@@ -31,6 +31,8 @@ export interface BrokerDeps {
   fallbackCwd: () => string; askTimeoutMs: number; signal: AbortSignal; now?: () => number;
 }
 
+interface Live { rec: AskRecord | null; concluded: boolean; askerKey: string; question: string; peer: string }
+
 export const ASK_LIMITS = { perNode: 20, questionChars: 4000, answerChars: 6000 } as const;
 
 const NEXT = 'Decide yourself and state the assumption in your summary, or call ask_human.';
@@ -68,25 +70,43 @@ export class ChannelBroker {
       return refuse('You already have a question in flight. Wait for its answer before asking another.');
     }
     this.asking.add(askerId);
+    const live: Live = { rec: null, concluded: false, askerKey: askerId, question: '', peer: typeof a?.to === 'string' ? a.to : '' };
     try {
-      return await this.run(askerId, a);
+      return await this.run(askerId, a, live);
     } catch (e) {
-      return refuse(`channel_ask failed: ${e instanceof Error ? e.message : String(e)}. ${NEXT}`);
+      const reason = `channel_ask failed: ${e instanceof Error ? e.message : String(e)}. ${NEXT}`;
+      this.failOpen(askerId, live, reason);
+      return refuse(reason);
     } finally {
       this.asking.delete(askerId);
     }
   }
 
-  private async run(askerId: string, a: { to: string; question: string }): Promise<ToolReply> {
+  /** Best effort: an ask that ended in an exception is recorded as failed (row, asker event, metric); nothing here may throw. */
+  private failOpen(askerId: string, live: Live, reason: string): void {
+    if (!live.rec || live.concluded) return;
+    const { db, taskId } = this.d;
+    const step = (f: () => void): void => { try { f(); } catch { /* secondary error: swallowed */ } };
+    step(() => { finishAsk(db, live.rec!.id, { status: 'failed', reason, answeredAt: new Date(this.now()).toISOString() }); });
+    step(() => { appendEvent(db, askerId, { kind: 'channel', dir: 'out', askId: live.rec!.id, peer: live.peer, question: live.question, outcome: 'failed', reason }); });
+    step(() => { recordMetric(db, { taskId, nodeId: askerId, kind: 'channel_ask',
+      detail: { askId: live.rec!.id, from: live.askerKey, to: live.peer, outcome: 'failed', match: null, costUsd: null } }); });
+    live.concluded = true;
+  }
+
+  private async run(askerId: string, a: { to: string; question: string }, live: Live): Promise<ToolReply> {
     const { db, taskId } = this.d;
     const asker = getNode(db, askerId);
     if (!asker) return refuse(`unknown node ${askerId}`);
     const askerKey = keyOf(asker);
     const to = typeof a?.to === 'string' ? a.to.trim() : '';
     const question = redactSecrets(typeof a?.question === 'string' ? a.question.trim() : '');
+    live.askerKey = askerKey; live.question = question; live.peer = to;
     const rec = insertAsk(db, { taskId, fromNode: askerId, question });
+    live.rec = rec;
     const conclude = (outcome: 'refused' | 'failed', reason: string, owner: NodeRecord | null, match: string | null): ToolReply => {
-      finishAsk(db, rec.id, { status: outcome, reason, toNode: owner?.id ?? null, match, answeredAt: new Date().toISOString() });
+      finishAsk(db, rec.id, { status: outcome, reason, toNode: owner?.id ?? null, match, answeredAt: new Date(this.now()).toISOString() });
+      live.concluded = true;
       appendEvent(db, askerId, { kind: 'channel', dir: 'out', askId: rec.id, peer: owner ? keyOf(owner) : to, question, outcome, reason });
       recordMetric(db, { taskId, nodeId: askerId, kind: 'channel_ask',
         detail: { askId: rec.id, from: askerKey, to: owner ? keyOf(owner) : to, outcome, match, costUsd: null } });
@@ -125,13 +145,14 @@ export class ChannelBroker {
     }
     const undo = this.d.waits.add(edge);
     try {
-      return await this.fork(asker, owner, rec, askerKey, question, match);
+      live.peer = keyOf(owner);
+      return await this.fork(asker, owner, rec, askerKey, question, match, live);
     } finally {
       undo();
     }
   }
 
-  private async fork(asker: NodeRecord, owner: NodeRecord, rec: AskRecord, askerKey: string, question: string, match: string): Promise<ToolReply> {
+  private async fork(asker: NodeRecord, owner: NodeRecord, rec: AskRecord, askerKey: string, question: string, match: string, live: Live): Promise<ToolReply> {
     const { db, taskId } = this.d;
     const ownerKey = keyOf(owner);
     const cwd = owner.cwd !== '' && fs.existsSync(owner.cwd) ? owner.cwd : this.d.fallbackCwd();
@@ -140,9 +161,10 @@ export class ChannelBroker {
       prompt: renderForkPrompt(askerKey, question), timeoutMs: this.d.askTimeoutMs, signal: this.d.signal,
     });
     const record = (outcome: 'answered' | 'failed', extra: { answer?: string; reason?: string; decisionId?: string }): void => {
-      finishAsk(db, rec.id, { status: outcome, toNode: owner.id, match, costUsd: r.costUsd, answeredAt: new Date().toISOString(),
+      finishAsk(db, rec.id, { status: outcome, toNode: owner.id, match, costUsd: r.costUsd, answeredAt: new Date(this.now()).toISOString(),
         ...(extra.answer !== undefined ? { answer: extra.answer } : {}), ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
         ...(extra.decisionId !== undefined ? { decisionId: extra.decisionId } : {}) });
+      live.concluded = true;
       appendEvent(db, asker.id, { kind: 'channel', dir: 'out', askId: rec.id, peer: ownerKey, question, outcome, ...extra });
       recordMetric(db, { taskId, nodeId: asker.id, kind: 'channel_ask',
         detail: { askId: rec.id, from: askerKey, to: ownerKey, outcome, match, costUsd: r.costUsd } });
@@ -160,10 +182,15 @@ export class ChannelBroker {
     let decisionId: string | undefined;
     let decisionNote = '';
     if (decision) {
-      const w = this.d.memory?.writeProvisional(owner.id, {
-        topic: decision.topic, signature: decision.signature, body: body.slice(0, ASK_LIMITS.answerChars),
-        rationale: `Answer to a question from node ${askerKey}: ${question}`,
-      });
+      let w: ReturnType<MemoryRun['writeProvisional']> | undefined;
+      try {
+        w = this.d.memory?.writeProvisional(owner.id, {
+          topic: decision.topic, signature: decision.signature, body: body.slice(0, ASK_LIMITS.answerChars),
+          rationale: `Answer to a question from node ${askerKey}: ${question}`,
+        });
+      } catch (e) {
+        w = { error: e instanceof Error ? e.message : String(e) };
+      }
       if (!w) decisionNote = 'The decision was not recorded: shared memory is not available.';
       else if ('error' in w) decisionNote = 'The decision was not recorded.';
       else if (w.heldBy) decisionNote = 'The decision is held for the user to check, so other nodes do not rely on it yet.';
