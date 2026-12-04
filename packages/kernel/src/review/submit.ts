@@ -68,12 +68,16 @@ export function validateSubmit(a: unknown): { ok: true; value: ReviewSubmitArgs 
   return { ok: true, value: { reasoning: reasoning.value, verdict: a.verdict, findings } };
 }
 
-/** Characters that let a command line do more than run one program: shell operators, substitution, grouping, newlines. */
-const SHELL_META = /[;&|<>`$(){}\r\n]/;
+/**
+ * Characters that let a command line do more than run one program: shell operators, substitution, grouping, newlines,
+ * and cmd.exe's variable expansion and escape (`%`, `!` under delayed expansion, `^`).
+ */
+const SHELL_META = /[;&|<>`$(){}%^!\r\n]/;
 
 /**
  * True when the kernel may run `command` as review evidence: after trimming it is one of the node's done commands, or
- * a done command followed by a space and arguments without shell metacharacters (`; & | < > \` $ ( ) { }`, newlines).
+ * a done command followed by a space and arguments without shell metacharacters (`; & | < > \` $ ( ) { } % ^ !`,
+ * newlines).
  * A done command that itself ends in a metacharacter (`npm test;`, `make &&`) takes no arguments: anything after it
  * would be a command of its own.
  */

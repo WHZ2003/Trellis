@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -108,6 +109,9 @@ const write = (dir: string, rel: string, text: string): void => {
   fs.writeFileSync(path.join(dir, rel), text);
 };
 const read = (dir: string, rel: string): string => fs.readFileSync(path.join(dir, rel), 'utf8');
+/** git as the reviewer would run it in a worktree (no hooks or signing to trip on). */
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const exists = (dir: string, rel: string): boolean => fs.existsSync(path.join(dir, rel));
 const reviewNodes = (): NodeRecord[] => listNodes(db, taskId).filter((x) => x.kind === 'review');
 const events = (id: string) => listEvents(db, id).map((e) => e.event);
@@ -352,6 +356,92 @@ describe('ReviewRunner', () => {
     expect(r.exec.calls).toHaveLength(0);
     expect(reviewNodes()).toEqual([]);
     expect(listReviews(db, {})).toEqual([]);
+  }, T);
+
+  test("a reviewer that commits, checks out another ref or resets in the node's worktree: put back, its files removed, the review discarded", async () => {
+    const actions: Array<[string, (cwd: string) => void]> = [
+      ['commit', (cwd) => { git(cwd, 'add', '-A'); git(cwd, 'commit', '-q', '-m', 'reviewer fix'); }],
+      ['checkout', (cwd) => { git(cwd, 'checkout', '-q', '-f', '--detach', base); }],
+      ['branch', (cwd) => { git(cwd, 'checkout', '-q', '-b', 'reviewer-branch'); git(cwd, 'add', '-A'); git(cwd, 'commit', '-q', '-m', 'r'); }],
+      ['reset', (cwd) => { git(cwd, 'reset', '-q', '--hard', base); }],
+    ];
+    for (const [name, act] of actions) {
+      const { w, commit } = await mkWork({ key: `k-${name}` });
+      write(w.cwd, 'scratch.txt', 'mine');
+      const home = git(w.cwd, 'symbolic-ref', 'HEAD');
+      const r = rig(async (input, runner) => {
+        const cwd = input.node.cwd;
+        write(cwd, 'lib.cjs', 'exports.add = (a, b) => a + b;\n');
+        write(cwd, 'checks/r1.cjs', FAILING_TEST);
+        act(cwd);
+        await runner.submit(input.node.id, { reasoning: 'r', verdict: 'changes', findings: [redFlag()] });
+        return {};
+      });
+      const res = await r.runner.review(w, commit, go());
+      expect(res, name).toEqual({ status: 'error', error: "the reviewer changed the node's git history; the review was discarded" });
+      expect(git(w.cwd, 'symbolic-ref', 'HEAD'), name).toBe(home);
+      expect(git(w.cwd, 'rev-parse', home), name).toBe(commit);
+      expect(read(w.cwd, 'lib.cjs'), name).toBe(BUGGY);
+      expect(read(w.cwd, 'notes.md'), name).toBe('Plan: subtract.\n');
+      expect(read(w.cwd, 'scratch.txt'), name).toBe('mine'); // untracked before the review: kept, even when committed
+      expect(await worktreeStatus(w.cwd), name).toEqual({ modified: [], deleted: [], untracked: ['scratch.txt'] });
+      expect(listReviews(db, { reviewedNodeId: w.id }), name).toMatchObject([{ outcome: 'error', findings: [], addedFiles: ['checks/r1.cjs'],
+        error: "the reviewer changed the node's git history; the review was discarded" }]);
+      expect(r.notices, name).toEqual([expect.stringMatching(new RegExp(`review node k-${name}-review changed the git history of node k-${name}`, 'i'))]);
+      expect(reviewNodes().find((x) => x.parentId === w.id)!.status, name).toBe('done');
+    }
+  }, T);
+
+  test("a stop after the reviewer committed puts the node's branch back too", async () => {
+    const { w, commit } = await mkWork();
+    const home = git(w.cwd, 'symbolic-ref', 'HEAD');
+    const ac = new AbortController();
+    const r = rig(async (input) => {
+      write(input.node.cwd, 'checks/r1.cjs', FAILING_TEST);
+      git(input.node.cwd, 'add', '-A');
+      git(input.node.cwd, 'commit', '-q', '-m', 'reviewer');
+      ac.abort(PAUSE);
+      return new Promise<ScriptResult>(() => {});
+    });
+    expect(await r.runner.review(w, commit, ac.signal)).toEqual({ status: 'stopped' });
+    expect(git(w.cwd, 'rev-parse', home)).toBe(commit);
+    expect(git(w.cwd, 'symbolic-ref', 'HEAD')).toBe(home);
+    expect(await worktreeStatus(w.cwd)).toEqual({ modified: [], deleted: [], untracked: [] });
+  }, T);
+
+  test('what the evidence runs change is undone: tracked files restored, files they add treated like the reviewer\'s', async () => {
+    const MUTATE = 'node mutate.cjs';
+    const MUTATE_JS = `const fs = require('fs');
+fs.writeFileSync('lib.cjs', 'rewritten by the check\\n');
+fs.rmSync('notes.md', { force: true });
+fs.mkdirSync('snap', { recursive: true });
+fs.writeFileSync('snap/out.txt', 'snapshot');
+process.exit(process.argv[2] === 'fail' ? 1 : 0);
+`;
+    for (const outcome of ['flag', 'pass'] as const) {
+      const { w } = await mkWork({ key: `k-${outcome}`, doneCommands: [CHECK, MUTATE] });
+      write(w.cwd, 'mutate.cjs', MUTATE_JS);
+      const commit = (await commitAll(w.cwd, 'mutate')).commit!;
+      const r = rig(async (input, runner) => {
+        write(input.node.cwd, 'checks/r1.cjs', FAILING_TEST);
+        await runner.submit(input.node.id, { reasoning: 'r', verdict: 'changes',
+          findings: [redFlag({ command: outcome === 'flag' ? `${MUTATE} fail` : MUTATE })] });
+        return {};
+      });
+      const res = await r.runner.review(w, commit, go());
+      expect(res.status, outcome).toBe(outcome);
+      expect(read(w.cwd, 'lib.cjs'), outcome).toBe(BUGGY);
+      expect(read(w.cwd, 'notes.md'), outcome).toBe('Plan: subtract.\n');
+      const [rev] = listReviews(db, { reviewedNodeId: w.id });
+      if (outcome === 'flag') {
+        expect(rev!.addedFiles).toEqual(['checks/r1.cjs', 'snap/out.txt']);
+        expect(res.status === 'flag' && res.evidence).toContain('- snap/out.txt');
+        expect(await worktreeStatus(w.cwd)).toEqual({ modified: [], deleted: [], untracked: ['checks/r1.cjs', 'snap/out.txt'] });
+      } else {
+        expect(rev!.addedFiles).toEqual(['checks/r1.cjs', 'snap/out.txt']);
+        expect(await worktreeStatus(w.cwd)).toEqual({ modified: [], deleted: [], untracked: [] });
+      }
+    }
   }, T);
 
   test('trouble closing the review node is noticed but neither skips the other steps nor spoils the result', async () => {

@@ -2,7 +2,9 @@ import { canTransition, isTerminal } from '../core/stateMachine.js';
 import type { McpEndpoint, NodeRecord, NodeStatus, ReviewFinding, TurnOutcome, Vendor } from '../core/types.js';
 import { GATE_ENV } from '../gate/doneGate.js';
 import { runCheck, type CheckResult } from '../gate/runCheck.js';
-import { diffText, headCommit, ignoredEntries, isBuildArtefact, removeUntracked, restoreFiles, worktreeStatus } from '../git/git.js';
+import {
+  diffText, headCommit, headRef, ignoredEntries, isBuildArtefact, removeUntracked, resetHeadTo, restoreFiles, worktreeStatus,
+} from '../git/git.js';
 import { PAUSE, type TurnExecutor, type TurnInput } from '../graph/nodeRunner.js';
 import { briefTouchText, tag } from '../graph/prompts.js';
 import type { WaitEdge, WaitGraph } from '../graph/waits.js';
@@ -52,8 +54,14 @@ export type ReviewGateResult =
 /** The patch text a review prompt shows at most; the stat is always shown in full. */
 export const REVIEW_DIFF_CHARS = 30_000;
 const NO_SUBMIT = 'the reviewer did not call review_submit, even after a reminder';
+const HISTORY_CHANGED = "the reviewer changed the node's git history; the review was discarded";
 
 interface Round { submitted: ReviewSubmitArgs | null }
+/**
+ * Where `w`'s worktree stands for the review: the ref HEAD named when it started (w's branch; null when detached), the
+ * commit under review, and everything untracked then, ignored files included (none of it is ever taken for the reviewer's).
+ */
+interface Spot { cwd: string; home: string | null; commit: string; baseline: Set<string> }
 class Stopped extends Error {}
 
 const keyOf = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
@@ -173,6 +181,7 @@ export class ReviewRunner {
     }
     // Everything untracked before the review, ignored files included: nothing of it is ever taken for the reviewer's.
     const baseline = new Set([...before.untracked, ...(await ignoredEntries(w.cwd))]);
+    const spot: Spot = { cwd: w.cwd, home: await headRef(w.cwd), commit, baseline };
     if (signal.aborted) return { status: 'stopped' };
 
     const pick = this.h.reviewerFor(w);
@@ -206,10 +215,10 @@ export class ReviewRunner {
       const outcome = await this.turns(w, r, commit, pick, lastMine, diff, mcp, signal, round);
       if (signal.aborted) throw new Stopped();
       this.rounds.delete(r.id); // a late review_submit is refused from here on
-      return await this.conclude(w, r, commit, roundNo, baseline, round.submitted, outcome, signal);
+      return await this.conclude(w, r, roundNo, spot, round.submitted, outcome, signal);
     } catch (e) {
-      if (e instanceof Stopped || signal.aborted) return await this.stop(w, r, baseline, signal);
-      await this.fail(w, r, baseline, errText(e));
+      if (e instanceof Stopped || signal.aborted) return await this.stop(w, r, spot, signal);
+      await this.fail(w, r, spot, errText(e));
       throw e;
     } finally {
       // Each step on its own: one that fails neither skips the others nor turns a finished review into an error.
@@ -262,13 +271,22 @@ export class ReviewRunner {
   }
 
   /**
-   * After the turns: undoes the reviewer's changes to existing files, reruns each red flag's command to confirm it, and
-   * records the round. Added files stay only when a red flag was confirmed.
+   * After the turns: a reviewer that moved the worktree's HEAD (a commit, checkout or reset) has it put back and its
+   * review discarded. Otherwise undoes the reviewer's changes to existing files, reruns each red flag's command to
+   * confirm it, undoes what those runs changed in turn, and records the round. Files added (by the reviewer or by the
+   * runs) stay only when a red flag was confirmed.
    */
-  private async conclude(w: NodeRecord, r: NodeRecord, commit: string, roundNo: number, baseline: Set<string>,
+  private async conclude(w: NodeRecord, r: NodeRecord, roundNo: number, spot: Spot,
     submitted: ReviewSubmitArgs | null, outcome: TurnOutcome, signal: AbortSignal): Promise<ReviewGateResult> {
     const { db } = this.h;
-    const added = await this.tidy(w.cwd, baseline, false);
+    const { commit, baseline } = spot;
+    if (await this.putBack(spot)) {
+      const added = await this.tidy(w.cwd, baseline, true);
+      this.h.notice(`Review node ${keyOf(r)} changed the git history of node ${keyOf(w)} (a commit, checkout or reset). Trellis put the worktree back at ${commit.slice(0, 8)} and discarded the review.`);
+      this.record(w, r, commit, roundNo, 'error', [], added, HISTORY_CHANGED);
+      return { status: 'error', error: HISTORY_CHANGED };
+    }
+    let added = await this.tidy(w.cwd, baseline, false);
     if (!submitted) {
       await removeUntracked(w.cwd, added);
       const error = outcome.ok ? NO_SUBMIT : `${NO_SUBMIT} (its turn failed: ${outcome.error ?? 'unknown error'})`;
@@ -277,6 +295,8 @@ export class ReviewRunner {
     }
     toVerifying(db, r.id);
     const findings = await this.verify(w, submitted, signal);
+    // The evidence runs may have changed tracked files or added some (a snapshot update): undone and listed in turn.
+    added = await this.tidy(w.cwd, baseline, false);
     const result: ReviewOutcome = findings.some((f) => f.confirmed) ? 'flag' : 'pass';
     if (result === 'pass') await removeUntracked(w.cwd, added);
     if (signal.aborted) throw new Stopped();
@@ -349,15 +369,26 @@ export class ReviewRunner {
     return added;
   }
 
+  /**
+   * True when the worktree's HEAD no longer stands where the review started (another commit, or off w's branch): it is put
+   * back there, on `home` at the commit under review, with the working tree left for `tidy` to undo.
+   */
+  private async putBack(spot: Spot): Promise<boolean> {
+    if ((await headRef(spot.cwd)) === spot.home && (await headCommit(spot.cwd)) === spot.commit) return false;
+    await resetHeadTo(spot.cwd, spot.home, spot.commit);
+    return true;
+  }
+
   /** Stopped (paused or canceled with the run): the review node stops too and the worktree is left as it was. */
-  private async stop(w: NodeRecord, r: NodeRecord, baseline: Set<string>, signal: AbortSignal): Promise<ReviewGateResult> {
+  private async stop(w: NodeRecord, r: NodeRecord, spot: Spot, signal: AbortSignal): Promise<ReviewGateResult> {
     try {
       toStopped(this.h.db, r.id, signal.reason === PAUSE ? 'paused' : 'canceled');
     } catch (e) {
       this.h.notice(`Trellis could not stop review node ${keyOf(r)}: ${errText(e)}`);
     }
     try {
-      await this.tidy(w.cwd, baseline, true);
+      await this.putBack(spot);
+      await this.tidy(w.cwd, spot.baseline, true);
     } catch (e) {
       this.h.notice(`Trellis could not undo the changes review node ${keyOf(r)} made in ${keyOf(w)}'s worktree: ${errText(e)}`);
     }
@@ -365,8 +396,9 @@ export class ReviewRunner {
   }
 
   /** Best effort after an internal error: the worktree is left as it was and the review node fails. */
-  private async fail(w: NodeRecord, r: NodeRecord, baseline: Set<string>, error: string): Promise<void> {
-    await this.tidy(w.cwd, baseline, true).catch(() => undefined);
+  private async fail(w: NodeRecord, r: NodeRecord, spot: Spot, error: string): Promise<void> {
+    await this.putBack(spot).catch(() => undefined);
+    await this.tidy(w.cwd, spot.baseline, true).catch(() => undefined);
     try { toStopped(this.h.db, r.id, 'failed', error); } catch { /* secondary error: the review result reports the first */ }
   }
 }

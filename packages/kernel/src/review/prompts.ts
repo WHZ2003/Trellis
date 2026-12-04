@@ -25,7 +25,7 @@ function diffSection(workKey: string, diff: ReviewDiff): string {
 }
 
 /** The evidence rule every red flag must meet, stated the same way in every review prompt. */
-const EVIDENCE_RULE = 'A red flag must come with evidence: a command that fails because of the defect. The command must be one of the done checks above, optionally followed by plain arguments such as a test file or a test name, without shell operators (; & | < > ` $ ( ) { } or line breaks). The kernel runs the command itself in this working directory: a red flag whose command is missing, not allowed, passes or times out becomes a comment.';
+const EVIDENCE_RULE = 'A red flag must come with evidence: a command that fails because of the defect. The command must be one of the done checks above, optionally followed by plain arguments such as a test file or a test name, without shell operators or expansion characters (; & | < > ` $ ( ) { } % ^ ! or line breaks). The kernel runs the command itself in this working directory: a red flag whose command is missing, not allowed, passes or times out becomes a comment.';
 const FILES_RULE = 'You may add new test files that prove a defect. Do not change or delete existing files: the kernel undoes such changes before it runs your evidence. Do not run git commands; nothing you do is committed.';
 const SUBMIT_RULE = 'Call review_submit exactly once, with your reasoning, your verdict ("pass" or "changes") and your findings. Then end your turn.';
 

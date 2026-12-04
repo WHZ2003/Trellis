@@ -7,6 +7,7 @@ import {
   GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, diffText, finishMerge, ignoredEntries,
   headCommit, inspectRepo, mergeBranch, mergeInProgress, removeUntracked, removeWorktree, restoreFiles, worktreeStatus,
 } from '../../src/git/git.js';
+import { checkPolicy } from '../../src/gate/policy.js';
 import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
 
 const g = (cwd: string, ...args: string[]) =>
@@ -126,6 +127,22 @@ describe('worktrees, commits and merges', () => {
     w('ignored.log', 'x');
     expect(await changedFilesSince(wt, base)).toEqual(
       ['committed file.txt', 'new name.txt', 'old name.txt', 'staged.txt', 'tracked.txt', "untracked it's.txt"]);
+  });
+
+  test('changedFilesSince lists an untracked, not ignored build artefact directory as its root and never walks it', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt artefacts');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/artefacts-v1', base: r.head! });
+    const w = (f: string, c: string) => { fs.mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }); fs.writeFileSync(path.join(wt, f), c); };
+    for (let i = 0; i < 1500; i++) w(`node_modules/pkg${i % 30}/lib/file ${i}.js`, 'x');
+    w('pkg/a.py', 'a');
+    w('pkg/__pycache__/a.cpython-312.pyc', 'b');
+    w('src/new.ts', 'n');
+    const files = await changedFilesSince(wt, r.head!);
+    expect(files).toEqual(['node_modules/', 'pkg/__pycache__/', 'pkg/a.py', 'src/new.ts']);
+    // The policy check leaves the collapsed roots alone: nothing under them is reported.
+    expect(checkPolicy({ files, writablePaths: ['src/**', 'pkg/**'], ownPaths: [], foreign: [{ key: 'other', pattern: '**' }],
+      caseInsensitive: false, roleName: 'r' }).map((v) => v.file)).toEqual(['pkg/a.py', 'src/new.ts']);
   });
 
   test('mergeBranch with nothing new returns the current HEAD (R5)', async () => {

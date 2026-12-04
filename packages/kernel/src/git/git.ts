@@ -133,6 +133,25 @@ export async function headCommit(dir: string): Promise<string> {
   return gitOk(dir, ['rev-parse', 'HEAD'], 'read HEAD');
 }
 
+/** The ref HEAD names in `dir` (`refs/heads/<branch>`), or null when HEAD is detached. */
+export async function headRef(dir: string): Promise<string | null> {
+  const r = await git(dir, ['symbolic-ref', '-q', 'HEAD']);
+  if (r.code === 1) return null;
+  if (r.code !== 0) throw gitFailure('read HEAD', r);
+  return r.stdout.trim() || null;
+}
+
+/**
+ * Puts HEAD back on `ref` (detached when null), points that at `commit` and resets the index to it (a mixed reset):
+ * the working tree is not touched, so files untracked before stay, and what differs from `commit` shows up as changes
+ * (and new files) to undo. A merge or cherry-pick left in progress is dropped.
+ */
+export async function resetHeadTo(dir: string, ref: string | null, commit: string): Promise<void> {
+  if (ref) await gitOk(dir, ['symbolic-ref', 'HEAD', ref], `put HEAD back on ${ref}`);
+  else await gitOk(dir, ['update-ref', '--no-deref', 'HEAD', commit], `detach HEAD at ${commit}`);
+  await gitOk(dir, ['reset', '-q', '--mixed', commit], `reset to ${commit}`);
+}
+
 /** Directories that only hold generated files: caches, installed dependencies, virtual environments. */
 const ARTEFACT_DIRS = new Set(['__pycache__', 'node_modules', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.venv', 'venv']);
 const BYTECODE = /\.py[co]$/;
@@ -440,11 +459,13 @@ export async function changedFiles(dir: string, base: string, head = 'HEAD'): Pr
 
 /**
  * Files changed relative to `base`: committed, staged, unstaged and untracked (not ignored); both paths of a rename.
+ * An untracked build artefact comes back as its root (`node_modules/`, see `untrackedEntries`) and is never walked, so
+ * an un-ignored dependency tree neither floods the list nor overflows git's output buffer.
  * Repo-relative, `/`-separated, de-duplicated and sorted.
  */
 export async function changedFilesSince(dir: string, base: string): Promise<string[]> {
   const tracked = await gitOk(dir, ['diff', '--name-status', '-M', '-z', base], `diff against ${base}`);
-  const untracked = await gitOk(dir, ['ls-files', '--others', '--exclude-standard', '-z'], 'list untracked files');
+  const untracked = await untrackedEntries(dir);
   const files = new Set<string>();
   const parts = tracked.split('\0');
   for (let i = 0; i < parts.length; i++) {
@@ -454,7 +475,7 @@ export async function changedFilesSince(dir: string, base: string): Promise<stri
     for (const p of parts.slice(i + 1, i + 1 + paths)) if (p) files.add(p);
     i += paths;
   }
-  for (const f of untracked.split('\0')) if (f) files.add(f);
+  for (const f of untracked) files.add(f);
   return [...files].sort();
 }
 

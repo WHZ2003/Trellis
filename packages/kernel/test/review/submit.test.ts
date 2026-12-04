@@ -85,4 +85,13 @@ describe('evidenceCommandOk', () => {
     expect(evidenceCommandOk('npm run build | cat', ['npm run build |'])).toBe(false);
     expect(evidenceCommandOk('npm test -- a', ['npm test;', 'npm test'])).toBe(true); // another done command still takes arguments
   });
+
+  test("arguments with cmd.exe's expansion characters (% ^ !) are refused", () => {
+    const done = ['npm test'];
+    for (const op of ['%', '^', '!']) expect(evidenceCommandOk(`npm test -- a${op}b`, done)).toBe(false);
+    expect(evidenceCommandOk('npm test -- %PATH%', done)).toBe(false);
+    expect(evidenceCommandOk('npm test -- !x!', done)).toBe(false);
+    // A done command may hold them itself, and still be run as it is.
+    expect(evidenceCommandOk('node -e "process.exit(!1)"', ['node -e "process.exit(!1)"'])).toBe(true);
+  });
 });
