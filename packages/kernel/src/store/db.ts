@@ -175,6 +175,10 @@ export const MIGRATIONS: readonly string[] = [
     resolved_at TEXT
   );
   `,
+  `
+  CREATE TABLE roles (name TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE routes (role TEXT PRIMARY KEY, vendor TEXT NOT NULL, model TEXT, updated_at TEXT NOT NULL);
+  `,
 ];
 
 export function openDb(file: string): Db {

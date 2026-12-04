@@ -32,6 +32,19 @@ export function pathKey(rel: string): string {
   return WIN ? rel.toLowerCase() : rel;
 }
 
+/**
+ * A glob as a forward-slash path relative to the repository: backslashes become slashes and leading `./` goes.
+ * Null for an empty glob, an absolute path (`/x`, `C:/x`) or one with a `..` segment.
+ */
+export function normalizeGlob(g: string): string | null {
+  if (typeof g !== 'string') return null;
+  let s = g.trim().replace(/\\/g, '/');
+  while (s.startsWith('./')) s = s.slice(2);
+  if (s === '' || s.startsWith('/') || /^[A-Za-z]:/.test(s)) return null;
+  if (s.split('/').includes('..')) return null;
+  return s;
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
 }

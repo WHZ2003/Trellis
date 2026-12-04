@@ -16,6 +16,7 @@ export type { StoreChangeKind } from '../store/changes.js';
 export type {
   MemoryEntry, MemoryCard, MemoryProposal, MemoryRead, CardDraft, Trust, EntryType, EntryStatus, Scope,
 } from '../memory/types.js';
+export type { Role, RoleView, Route, RoleAutonomy, RoleReview } from '../roles/types.js';
 export type { EntryAction, ProposalAction, EntryEdit } from '../memory/lifecycle.js';
 
 /** What one node read, wrote and was asked to remember. */

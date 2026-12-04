@@ -7,6 +7,7 @@ import type { EventsPage, NewTaskRequest, SessionInfo } from './apiTypes.js';
 import type { CardService } from '../memory/cards.js';
 import { nodeDiff } from './diff.js';
 import { handleMemoryRoute } from './memoryRoutes.js';
+import { handleRolesRoute } from './rolesRoutes.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 import { listTaskSummaries, taskSnapshot } from './snapshot.js';
 import { BadRequestError, ConflictError } from './taskRunner.js';
@@ -101,6 +102,10 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
 
     if (a === 'memory' || (a === 'nodes' && (b === 'memory' || b === 'memory-cards') && seg.length === 4)) {
       return handleMemoryRoute({ db, runner: deps.runner, cards: deps.cards, repoPath: deps.repoPath }, req, seg);
+    }
+    if (a === 'roles' || a === 'routes') {
+      const r = handleRolesRoute(db, req);
+      if (r) return r;
     }
     if (a === 'session' && id === undefined) {
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
