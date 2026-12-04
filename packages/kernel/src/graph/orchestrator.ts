@@ -5,7 +5,7 @@ import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../
 import { canTransition, isTerminal } from '../core/stateMachine.js';
 import { checkPolicy, renderPolicyEvidence } from '../gate/policy.js';
 import { branchName, changedFilesSince, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
-import { ReviewRunner, type ReviewGateResult, type ReviewHost } from '../review/runner.js';
+import { ReviewRunner, type ReviewHost } from '../review/runner.js';
 import { reviewedBySameVendor } from '../review/store.js';
 import { capAutonomy, getRole, listRoles, listRoutes, roleOrDefault } from '../roles/store.js';
 import { REVIEWER_ROLE, type Role } from '../roles/types.js';
@@ -33,7 +33,7 @@ import {
 import { readyToStart, wakeReason, type GraphLimits, type SchedNode } from './scheduler.js';
 import { StallWatch } from './stall.js';
 import { endReviewNodes, StepIn, type StepInHost } from './stepIn.js';
-import { buildChildReport, cappedList, reviewLine, type ChildReport } from './summary.js';
+import { buildChildReport, cappedList, failureLines, type ChildReport } from './summary.js';
 import { askPermission, createToolHandlers, supersededIds, type HandlerContext, type RunState } from './toolHandlers.js';
 import { WaitGraph } from './waits.js';
 import { TaskWorkspace } from './workspace.js';
@@ -491,19 +491,25 @@ class GraphRun implements StepInHost {
     if (result.status !== 'passed') void this.release(nodeId);
     const node = getNode(this.db, nodeId)!;
     this.reviewRunSettled(node);
+    // A review runs only inside its reviewed node's run: once that run has ended (other than paused or waiting, which go
+    // on later), a review node still left over (one stopped with a pause earlier) has nothing left to review.
+    if (result.status === 'passed' || result.status === 'failed' || result.status === 'canceled') endReviewNodes(this.db, nodeId);
     if (result.status === 'passed') {
+      if (result.review?.outcome === 'error') {
+        this.notice(`Node ${node.key ?? nodeId.slice(0, 8)} was not reviewed: ${result.review.note ?? 'unknown error'}`);
+      }
       if (result.skipped.length > 0) {
         this.notice(`Trellis did not commit build artefacts of node ${node.key ?? nodeId.slice(0, 8)}: ${cappedList(result.skipped).join(', ')}`);
       }
       this.stall!.childPassed(result.commit !== null);
       this.merges!.push({ nodeId, result });
     } else if (result.status === 'failed' || result.status === 'canceled') {
-      endReviewNodes(this.db, nodeId); // a review stopped with a pause has nothing left to review
-      const review = result.status === 'failed' ? reviewLine(result.review, reviewedBySameVendor(this.db, nodeId)) : undefined;
+      // §7.3: a child whose fix attempts ran out wakes its parent with the evidence of the check that failed last.
+      const lines = result.status === 'failed' ? failureLines(result.failure, reviewedBySameVendor(this.db, nodeId)) : {};
       this.reports.push(result.status === 'canceled'
         ? buildChildReport({ node, changedFiles: [], gate: null, status: 'canceled' })
         : buildChildReport({ node, finalText: result.finalText, changedFiles: [], gate: result.gate, error: result.error, status: 'failed',
-          ...(review === undefined ? {} : { review }) }));
+          ...lines }));
     }
     await this.steps.settled(nodeId, result);
   }
@@ -720,13 +726,6 @@ class GraphRun implements StepInHost {
     return this.reviewer !== null && !node.readOnly && node.kind !== 'review' && roleOrDefault(this.db, node.role).role.review.enabled;
   }
 
-  /** The gate's review of `node` at `commit`; one that could not be completed is told to the user (the node passes). */
-  private async review(node: NodeRecord, commit: string, signal: AbortSignal): Promise<ReviewGateResult> {
-    const r = await this.reviewer!.review(node, commit, signal);
-    if (r.status === 'error') this.notice(`Node ${node.key ?? node.id.slice(0, 8)} was not reviewed: ${r.error}`);
-    return r;
-  }
-
   /**
    * Who reviews `w` (§10, D11). The vendor: for `other`, the first of the task's vendors that is not w's, else w's own (a
    * second session); a named vendor the task does not use falls back the same way, noticed once per role. The model: the
@@ -805,7 +804,8 @@ class GraphRun implements StepInHost {
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
       onEvent: (e) => memory.observe(node.id, e),
       policy: (n) => this.policyFor(n),
-      ...(this.reviewOn(node) ? { review: (n: NodeRecord, commit: string, signal: AbortSignal) => this.review(n, commit, signal) } : {}),
+      // A review that could not be completed is told to the user when the run settles (`afterNodeRun`).
+      ...(this.reviewOn(node) ? { review: (n: NodeRecord, commit: string, signal: AbortSignal) => this.reviewer!.review(n, commit, signal) } : {}),
       ...(memory.coreFile ? { systemPromptFile: memory.coreFile } : {}),
       ...(approve ? { approve } : {}),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));

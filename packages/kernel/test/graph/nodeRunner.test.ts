@@ -70,13 +70,25 @@ test('fails after gateFixMax fix attempts', async () => {
   const node = await mkNode();
   const exec = scriptedExecutor(async () => ({}));
   const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
-  expect(r).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts' });
+  expect(r).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts', failure: { check: 'commands' } });
+  expect(r.status === 'failed' && r.failure?.evidence).toContain('process.exit');
   expect(exec.calls).toHaveLength(3);
   const rec = getNode(db, node.id)!;
   expect(rec.status).toBe('failed');
   expect(rec.error).toBe('gate failed after 2 fix attempts');
   expect(rec.gateAttempts).toBe(2);
   expect(countMetrics(db, taskId).gate_fail).toBe(3);
+});
+
+test('attempts used up by policy failures report the policy evidence to the parent', async () => {
+  const node = await mkNode();
+  let i = 0;
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const policy = async (): Promise<string | null> => `POLICY EVIDENCE ${++i}`;
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ policy, gateFixMax: 1 }));
+  expect(r).toEqual({ status: 'failed', finalText: 'did it', gate: expect.objectContaining({ passed: true }),
+    error: 'gate failed after 1 fix attempts', failure: { check: 'policy', evidence: 'POLICY EVIDENCE 2' } });
+  expect(exec.calls).toHaveLength(2);
 });
 
 test('a failed turn fails the node with the CLI error', async () => {
@@ -300,7 +312,7 @@ test('a review error passes the node with a note', async () => {
   expect(exec.calls).toHaveLength(1);
   expect(countMetrics(db, taskId).gate_fail).toBe(0);
   expect(getNode(db, node.id)!.status).toBe('verifying');
-});
+}, SLOW);
 
 test('review runs after the check commands, the policy and the commit', async () => {
   const order: string[] = [];
@@ -357,7 +369,7 @@ test('attempts used up by reviews fail the node with all evidence, after at most
   expect(reviews).toBe(3); // gateFixMax 2: the first review and two re-reviews
   expect(exec.calls).toHaveLength(3);
   expect(r).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts', gate: { passed: true },
-    review: { outcome: 'flag', rounds: 3, note: 'EVIDENCE 3' } });
+    failure: { check: 'review', evidence: 'EVIDENCE 3', reviewRounds: 3 } });
   expect(exec.calls[2]!.prompt).toContain('A reviewer found problems (attempt 2 of 2):');
   expect(exec.calls[2]!.prompt).toContain('EVIDENCE 2');
   expect(getNode(db, node.id)).toMatchObject({ status: 'failed', gateAttempts: 2 });
@@ -370,7 +382,7 @@ test('attempts used up by reviews fail the node with all evidence, after at most
   const r2 = await runNodeUntilGate({ db, exec: exec2 }, mixed, { prompt: 'brief', resume: false }, cfg({
     review: async () => ({ status: 'flag', evidence: `MIXED ${++reviews2}` }),
   }));
-  expect(r2).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts', review: { outcome: 'flag', rounds: 2, note: 'MIXED 2' } });
+  expect(r2).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts', failure: { check: 'review', evidence: 'MIXED 2', reviewRounds: 2 } });
   expect(reviews2).toBe(2);
   expect(exec2.calls).toHaveLength(3);
 }, SLOW);
@@ -384,4 +396,12 @@ test('a review stopped by a pause leaves the node paused', async () => {
   expect(r).toEqual({ status: 'paused' });
   expect(getNode(db, node.id)!.status).toBe('paused');
   expect(countMetrics(db, taskId).gate_fail).toBe(0);
-});
+}, SLOW);
+
+test('a review that throws passes the node with the error as its note', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const review: Review = async () => { throw new Error('boom'); };
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ review }));
+  expect(r).toMatchObject({ status: 'passed', review: { outcome: 'error', rounds: 0, note: 'the review failed: boom' } });
+}, SLOW);

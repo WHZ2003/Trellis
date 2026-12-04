@@ -114,18 +114,23 @@ export function createCliExecutor(deps: {
  * nothing new to review).
  */
 export interface NodeReview { outcome: 'pass' | 'error' | 'skipped'; rounds: number; note?: string }
-/** The review's problems were still there when the fix attempts ran out: `note` is the reviewer's last evidence. */
-export interface NodeReviewFlag { outcome: 'flag'; rounds: number; note: string }
+/**
+ * The check that failed last when the fix attempts ran out (§7.3: the parent gets all the evidence): the check commands
+ * (the gate shows them too), the permission and ownership check, or the review (`reviewRounds`: the review rounds of
+ * this run). `evidence` is what the node was last told to fix.
+ */
+export interface GateFailure { check: 'commands' | 'policy' | 'review'; evidence: string; reviewRounds?: number }
 
 /**
  * `commit`: the kernel's commit, null when nothing was left to commit; `skipped`: build artefacts it left out.
- * `review`: the review of a writing node (absent for a read-only node); on a failure, the review whose problems
- * outlasted the fix attempts. `paused`: the user paused the node (it is `paused` and resumes in the same session).
- * `waiting`: the turn ended with a question to the user open (R9): the node is `waiting_input`, its gate has not run.
+ * `review`: the review of a writing node (absent for a read-only node). `failure`: on a failure because the fix attempts
+ * ran out, the check that failed last and its evidence. `paused`: the user paused the node (it is `paused` and resumes in
+ * the same session). `waiting`: the turn ended with a question to the user open (R9): the node is `waiting_input`, its
+ * gate has not run.
  */
 export type NodeRunResult =
   | { status: 'passed'; finalText: string; gate: GateResult; commit: string | null; skipped: string[]; review?: NodeReview }
-  | { status: 'failed'; finalText?: string; gate: GateResult | null; error: string; review?: NodeReviewFlag }
+  | { status: 'failed'; finalText?: string; gate: GateResult | null; error: string; failure?: GateFailure }
   | { status: 'canceled' }
   | { status: 'paused' }
   | { status: 'waiting' };
@@ -152,7 +157,7 @@ type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFi
    */
   review?: (node: NodeRecord, commit: string, signal: AbortSignal) => Promise<ReviewGateResult> };
 type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string,
-  review?: NodeReviewFlag) => NodeRunResult;
+  failure?: GateFailure) => NodeRunResult;
 
 /**
  * Runs the node's turn(s) until its done gate passes, sending gate evidence back to the same session to fix.
@@ -170,10 +175,10 @@ export async function runNodeUntilGate(
   const state: { gate: GateResult | null } = { gate: null };
 
   /** Moves the node to a terminal state unless it is already terminal; reports what the node ended up as. */
-  const finish: Finish = (to, error, gate, finalText, review) => {
+  const finish: Finish = (to, error, gate, finalText, failure) => {
     const cur = getNode(db, node.id);
     const failedResult = (err: string): NodeRunResult => ({
-      status: 'failed', ...(finalText === undefined ? {} : { finalText }), gate, error: err, ...(review ? { review } : {}),
+      status: 'failed', ...(finalText === undefined ? {} : { finalText }), gate, error: err, ...(failure ? { failure } : {}),
     });
     if (cur?.status === 'canceled') return { status: 'canceled' };
     if (cur?.status === 'failed' || cur?.status === 'done') return failedResult(cur.error ?? error);
@@ -266,9 +271,12 @@ async function loop(
       });
       if (current.readOnly) return passed();
       if (!cfg.review) return passed({ outcome: 'skipped', rounds: 0 });
+      // Trouble reading HEAD or a review that throws is a review that could not be done: the node passes unreviewed (the
+      // run tells the user from the result).
       let reviewed: ReviewGateResult;
       try {
-        reviewed = await cfg.review(current, committed.commit ?? await headCommit(current.cwd), cfg.signal);
+        const commit = committed.commit ?? await headCommit(current.cwd);
+        reviewed = await cfg.review(current, commit, cfg.signal);
       } catch (err) {
         reviewed = { status: 'error', error: `the review failed: ${err instanceof Error ? err.message : String(err)}` };
       }
@@ -292,9 +300,8 @@ async function loop(
     recordMetric(db, { taskId: node.taskId, nodeId: node.id, kind: 'gate_fail', detail: { check } });
     const attempts = getNode(db, node.id)?.gateAttempts ?? current.gateAttempts;
     if (attempts >= cfg.gateFixMax) {
-      const flag: NodeReviewFlag | undefined = check === 'review' && evidence !== null
-        ? { outcome: 'flag', rounds: reviewRounds, note: evidence } : undefined;
-      return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText, flag);
+      const failure: GateFailure = { check, evidence: evidence ?? gateEvidence(gate), ...(check === 'review' ? { reviewRounds } : {}) };
+      return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText, failure);
     }
     updateNode(db, node.id, { gateAttempts: attempts + 1 });
     transitionNode(db, node.id, 'running');

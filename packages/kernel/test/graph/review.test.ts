@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -7,6 +8,7 @@ import { headlessHuman } from '../../src/graph/human.js';
 import { computeGraphMetricsForTask } from '../../src/graph/metrics.js';
 import type { TurnExecutor, TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
+import { rerunChild, type HandlerContext } from '../../src/graph/toolHandlers.js';
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
@@ -14,7 +16,7 @@ import { listReviews } from '../../src/review/store.js';
 import { saveRole, setRoute } from '../../src/roles/store.js';
 import { BUILTIN_ROLES } from '../../src/roles/types.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { getTask, listEdges, listNodes, setNodeSession } from '../../src/store/repo.js';
+import { addEdge, createNode, createTask, getTask, listEdges, listNodes, setNodeSession, transitionNode } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 
@@ -329,3 +331,103 @@ test('the user cannot revert or rerun a review node', async () => {
   expect(R.status).toBe('done');
   expect(listNodes(db, r.taskId).filter((n) => n.key === 'a').map((n) => n.status)).toEqual(['done']);
 }, T);
+
+/** Commits `files` into the user's repository, so every node's worktree starts with them. */
+function commitToRepo(files: Record<string, string>): void {
+  for (const [rel, text] of Object.entries(files)) fs.writeFileSync(path.join(repo.dir, rel), text);
+  execFileSync('git', ['add', '-A'], { cwd: repo.dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'test setup'], { cwd: repo.dir, stdio: 'ignore' });
+}
+
+test("a child whose attempts ran out on review flags wakes the parent with the reviewer's evidence", async () => {
+  // The done check takes file names: without any it passes; `node check.cjs missing.txt` fails.
+  commitToRepo({ 'check.cjs': "process.exit(process.argv.slice(2).every((f) => require('fs').existsSync(f)) ? 0 : 1);\n" });
+  const wakes: string[] = [];
+  let reviews = 0;
+  const h = harness({
+    master: planThenFinish({ nodes: [spec('a', { doneCommands: ['node check.cjs'] })] }, wakes, async (i, tools) => {
+      await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'a failed' });
+      return {};
+    }),
+    reviewer: async (i, tools) => {
+      reviews++;
+      await tools.reviewSubmit(i.node.id, { reasoning: 'missing.txt was never written', verdict: 'changes', findings: [{
+        title: 'missing.txt is missing', detail: 'The goal asks for missing.txt.', severity: 'red', command: 'node check.cjs missing.txt' }] });
+      return {};
+    },
+  }, { limits: { gateFixMax: 1 } });
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('failed');
+  expect(reviews).toBe(2); // the first review and one re-review: gateFixMax + 1
+  expect(byKey(r.taskId, 'a')).toMatchObject({ status: 'failed', error: 'gate failed after 1 fix attempts' });
+  expect(wakes).toHaveLength(1);
+  const wake = wakes[0]!;
+  expect(wake).toContain('Review: problems found (another vendor, 2 rounds) were not fixed within the fix attempts.');
+  expect(wake).toContain('missing.txt is missing');
+  expect(wake).toContain('$ node check.cjs missing.txt');
+  expect(wake).toContain('Error: gate failed after 1 fix attempts');
+}, T);
+
+test('a child whose attempts ran out on the permission check wakes the parent with the policy evidence', async () => {
+  saveRole(db, { ...BUILTIN_ROLES[0]!, name: 'docs-dev', title: 'Docs', writablePaths: ['docs/**'] });
+  const wakes: string[] = [];
+  const h = harness({
+    master: planThenFinish({ nodes: [spec('a', { role: 'docs-dev' })] }, wakes, async (i, tools) => {
+      await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'a failed' });
+      return {};
+    }),
+  }, { review: false, limits: { gateFixMax: 1 } });
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('failed');
+  expect(byKey(r.taskId, 'a')).toMatchObject({ status: 'failed', error: 'gate failed after 1 fix attempts' });
+  expect(wakes).toHaveLength(1);
+  const wake = wakes[0]!;
+  expect(wake).toContain("The kernel's ownership and permission check failed:");
+  expect(wake).toContain('- a.txt: your role "docs-dev" may only change files matching docs/**. Undo your change to it.');
+  expect(wake).not.toContain('Review:');
+}, T);
+
+test('a review node left paused by an earlier stop ends once its reviewed node passes without it', async () => {
+  saveRole(db, { ...BUILTIN_ROLES[0]!, name: 'dev', title: 'Dev' });
+  let taskId = '';
+  const wakes: string[] = [];
+  const h = harness({
+    master: planThenFinish({ nodes: [spec('a', { role: 'dev' })] }, wakes),
+    reviewer: async (i, _tools, control) => {
+      taskId = i.node.taskId;
+      void control.pause(i.node.parentId!);
+      return untilAborted(i.signal);
+    },
+  });
+  const run = runGraphTask(h.input);
+  await until(() => taskId !== '' && byKey(taskId, 'a').status === 'paused' && byKey(taskId, 'a-review').status === 'paused', 20_000);
+  // The user turns review off for the role meanwhile: a goes on and passes without a review.
+  saveRole(db, { ...BUILTIN_ROLES[0]!, name: 'dev', title: 'Dev', review: { enabled: false, vendor: 'other', role: 'reviewer' } });
+  expect(await h.control().resume(byKey(taskId, 'a').id)).toMatchObject({ ok: true });
+  const r = await run;
+  expect(r.status).toBe('done');
+  expect(byKey(taskId, 'a').status).toBe('done');
+  expect(byKey(taskId, 'a-review')).toMatchObject({ status: 'canceled', error: 'the reviewed node ended' });
+  expect(wakes.join('\n')).not.toContain('Review:');
+}, T);
+
+test('a rerun never repoints a dependency to a review node that shares its key', () => {
+  const taskId = createTask(db, { title: 'T', description: 'd', repoPath: repo.dir, mode: 'graph' }).id;
+  const mk = (key: string, parentId: string | null, extra: Record<string, unknown> = {}): NodeRecord =>
+    createNode(db, { taskId, parentId, role: 'general-engineer', vendor: 'claude', model: null, brief: 'b', cwd: '', key, title: key,
+      depth: parentId ? 1 : 0, ...extra } as never);
+  const master = mk('master', null);
+  const a = mk('a', master.id);
+  const plain = mk('a-review', master.id); // a work node that happens to be called a-review
+  const c = mk('c', master.id);
+  addEdge(db, { taskId, from: c.id, to: plain.id, kind: 'depends_on' });
+  // a's review node, made later, with the same key.
+  const R = mk('a-review', a.id, { kind: 'review', role: 'reviewer', readOnly: true, depth: 2 });
+  for (const s of ['approved', 'queued', 'running', 'failed'] as const) transitionNode(db, c.id, s, s === 'failed' ? { error: 'x' } : undefined);
+  const ctx = { db, taskId, notice: () => {}, state: { fresh: new Set<string>() } } as unknown as HandlerContext;
+  const c2 = rerunChild(ctx, listNodes(db, taskId).find((n) => n.id === c.id)!, {
+    vendor: 'claude', model: null, note: undefined, doneCommands: undefined, from: 'parent' }, false);
+  const deps = listEdges(db, taskId).filter((e) => e.kind === 'depends_on' && e.from === c2.id).map((e) => e.to);
+  expect(deps).toEqual([plain.id]);
+  expect(deps).not.toContain(R.id);
+});

@@ -547,7 +547,8 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges
   return inTransaction(db, (): NodeRecord => {
     const nodes = listNodes(db, taskId);
     const superseded = supersededIds(nodes);
-    const latest = new Map(nodes.filter((n) => n.key && !superseded.has(n.id)).map((n) => [n.key, n.id]));
+    // A review node may share a key with a work node (`<key>-review`): a dependency only ever names a work node.
+    const latest = new Map(nodes.filter((n) => n.key && n.kind !== 'review' && !superseded.has(n.id)).map((n) => [n.key, n.id]));
     const created = createNode(db, {
       taskId, parentId: old.parentId, role: changes.role ?? old.role, vendor, model, brief: rerunBrief(old, changes, roleChange(db, old, changes)), cwd: '',
       key: old.key ?? undefined, title: old.title, depth: old.depth, readOnly: old.readOnly,

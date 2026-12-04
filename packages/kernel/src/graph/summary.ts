@@ -7,16 +7,32 @@ export const FILES_MAX = 50;
 /**
  * `skippedArtefacts`: build artefacts (their roots) the kernel did not commit; present only when there are some.
  * `review`: one line on the cross-vendor review of the work (§10), e.g. "Review: passed (another vendor, 2 rounds)";
- * absent when the work was not reviewed on purpose (review off, a read-only node).
+ * absent when the work was not reviewed on purpose (review off, a read-only node). `checkFailed`: the evidence of the
+ * check that failed last when the fix attempts ran out, when the gate does not show it (§7.3): the permission and
+ * ownership check's (a review's is in `review`).
  */
 export interface ChildReport {
   nodeId: string; key: string; title: string; status: 'done' | 'failed' | 'canceled';
   summary: string; changedFiles: string[]; gate: GateResult | null; error?: string; skippedArtefacts?: string[];
-  review?: string;
+  review?: string; checkFailed?: string;
 }
 
-/** How a node's review went, as the node runner reports it (see `NodeReview` and `NodeReviewFlag`). */
+/**
+ * How a node's review went, as the node runner reports it (`NodeReview`); `flag`: its problems were still there when the
+ * fix attempts ran out (`note`: the reviewer's last evidence).
+ */
 export interface ReviewOutcomeLine { outcome: 'pass' | 'flag' | 'error' | 'skipped'; rounds: number; note?: string }
+
+/** The report lines of a node that failed because its fix attempts ran out: the review line or the failed check's evidence. */
+export function failureLines(f: { check: 'commands' | 'policy' | 'review'; evidence: string; reviewRounds?: number } | undefined,
+  sameVendor: boolean): { review?: string; checkFailed?: string } {
+  if (!f || f.check === 'commands') return {}; // the gate's own evidence is in the report already
+  if (f.check === 'review') {
+    const review = reviewLine({ outcome: 'flag', rounds: f.reviewRounds ?? 0, note: f.evidence }, sameVendor);
+    return review === undefined ? {} : { review };
+  }
+  return { checkFailed: f.evidence };
+}
 
 const rounds = (n: number): string => `${n} round${n === 1 ? '' : 's'}`;
 
@@ -44,7 +60,7 @@ export function cappedList(list: string[]): string[] {
 /** Builds the bounded report the parent receives about a finished child. */
 export function buildChildReport(input: {
   node: NodeRecord; finalText?: string; changedFiles: string[]; gate: GateResult | null; error?: string;
-  status: ChildReport['status']; skippedArtefacts?: string[]; review?: string;
+  status: ChildReport['status']; skippedArtefacts?: string[]; review?: string; checkFailed?: string;
 }): ChildReport {
   const text = (input.finalText ?? '').trim();
   let summary = text === '' ? '(no summary was produced)' : text;
@@ -56,5 +72,6 @@ export function buildChildReport(input: {
   if (input.error !== undefined) report.error = input.error;
   if (input.skippedArtefacts?.length) report.skippedArtefacts = cappedList(input.skippedArtefacts);
   if (input.review !== undefined) report.review = input.review;
+  if (input.checkFailed !== undefined) report.checkFailed = input.checkFailed;
   return report;
 }
