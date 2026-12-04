@@ -74,6 +74,8 @@ const SHELL_META = /[;&|<>`$(){}\r\n]/;
 /**
  * True when the kernel may run `command` as review evidence: after trimming it is one of the node's done commands, or
  * a done command followed by a space and arguments without shell metacharacters (`; & | < > \` $ ( ) { }`, newlines).
+ * A done command that itself ends in a metacharacter (`npm test;`, `make &&`) takes no arguments: anything after it
+ * would be a command of its own.
  */
 export function evidenceCommandOk(command: string, doneCommands: string[]): boolean {
   const c = command.trim();
@@ -82,6 +84,7 @@ export function evidenceCommandOk(command: string, doneCommands: string[]): bool
     const d = raw.trim();
     if (d === '') return false;
     if (c === d) return true;
+    if (SHELL_META.test(d.slice(-1))) return false;
     return c.startsWith(`${d} `) && !SHELL_META.test(c.slice(d.length + 1));
   });
 }

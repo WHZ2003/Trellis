@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
-  GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, diffText, finishMerge,
+  GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, diffText, finishMerge, ignoredEntries,
   headCommit, inspectRepo, mergeBranch, mergeInProgress, removeUntracked, removeWorktree, restoreFiles, worktreeStatus,
 } from '../../src/git/git.js';
 import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
@@ -496,6 +496,16 @@ describe('review helpers', () => {
     expect(capped.truncated).toBe(true);
     expect(capped.stat).toBe(d.stat);
     expect(await diffText(r.dir, head, head, 500)).toEqual({ stat: '', text: '', truncated: false });
+  });
+
+  test('ignoredEntries lists ignored files, and wholly ignored directories once', async () => {
+    const r = await makeTempRepo();
+    put(r.dir, { '.gitignore': '.env\nbuild/\n*.log\n' });
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'ignore');
+    expect(await ignoredEntries(r.dir)).toEqual([]);
+    put(r.dir, { '.env': 'x', 'build/a/b.js': 'x', 'src/run.log': 'x', 'src/keep.txt': 'x' });
+    expect(await ignoredEntries(r.dir)).toEqual(['.env', 'build/', 'src/run.log']);
   });
 });
 

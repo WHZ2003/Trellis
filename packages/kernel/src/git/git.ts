@@ -268,6 +268,15 @@ export async function worktreeStatus(dir: string): Promise<{ modified: string[];
   return { modified: modified.sort(), deleted: deleted.sort(), untracked: [...untracked].sort() };
 }
 
+/**
+ * The ignored, untracked paths of `dir` under the ignore rules in place now: files, and wholly ignored directories as
+ * `dir/` (never walked). Repo-relative, `/`-separated, sorted.
+ */
+export async function ignoredEntries(dir: string): Promise<string[]> {
+  const out = await gitRaw(dir, ['ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z'], 'list ignored files');
+  return out.split('\0').filter((f) => f.length > 0).sort();
+}
+
 /** Puts tracked files back as HEAD has them, in the index and the working tree (`git checkout HEAD -- <files>`). */
 export async function restoreFiles(dir: string, files: string[]): Promise<void> {
   await inBatches(files, (batch) => gitOk(dir, ['--literal-pathspecs', 'checkout', 'HEAD', '--', ...batch], 'restore files'));

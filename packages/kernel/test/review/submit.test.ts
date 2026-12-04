@@ -77,4 +77,12 @@ describe('evidenceCommandOk', () => {
     expect(evidenceCommandOk('npm test && rm -rf src', done)).toBe(false);
     expect(evidenceCommandOk('npm test -- $(curl x)', done)).toBe(false);
   });
+
+  test('a done command that ends in a shell operator takes no arguments', () => {
+    expect(evidenceCommandOk('npm test;', ['npm test;'])).toBe(true);
+    expect(evidenceCommandOk('npm test; rm -rf x', ['npm test;'])).toBe(false);
+    expect(evidenceCommandOk('npm run build && rm -rf x', ['npm run build &&'])).toBe(false);
+    expect(evidenceCommandOk('npm run build | cat', ['npm run build |'])).toBe(false);
+    expect(evidenceCommandOk('npm test -- a', ['npm test;', 'npm test'])).toBe(true); // another done command still takes arguments
+  });
 });

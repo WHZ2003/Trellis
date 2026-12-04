@@ -2,7 +2,7 @@ import { canTransition, isTerminal } from '../core/stateMachine.js';
 import type { McpEndpoint, NodeRecord, NodeStatus, ReviewFinding, TurnOutcome, Vendor } from '../core/types.js';
 import { GATE_ENV } from '../gate/doneGate.js';
 import { runCheck, type CheckResult } from '../gate/runCheck.js';
-import { diffText, isBuildArtefact, removeUntracked, restoreFiles, worktreeStatus } from '../git/git.js';
+import { diffText, headCommit, ignoredEntries, isBuildArtefact, removeUntracked, restoreFiles, worktreeStatus } from '../git/git.js';
 import { PAUSE, type TurnExecutor, type TurnInput } from '../graph/nodeRunner.js';
 import { briefTouchText, tag } from '../graph/prompts.js';
 import type { WaitEdge, WaitGraph } from '../graph/waits.js';
@@ -57,6 +57,15 @@ interface Round { submitted: ReviewSubmitArgs | null }
 class Stopped extends Error {}
 
 const keyOf = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
+
+/** True when `file` or one of its directories (`a/`, `a/b/`) is in `paths`. */
+function coveredBy(paths: Set<string>, file: string): boolean {
+  if (paths.has(file)) return true;
+  for (let i = file.indexOf('/'); i >= 0 && i < file.length - 1; i = file.indexOf('/', i + 1)) {
+    if (paths.has(file.slice(0, i + 1))) return true;
+  }
+  return false;
+}
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const modelOf = (vendor: string, model: string | null): string => `${vendor}:${model ?? 'default'}`;
 
@@ -155,6 +164,15 @@ export class ReviewRunner {
     if (changes.stat === '') return { status: 'pass', rounds: 0 };
     if (signal.aborted) return { status: 'stopped' };
 
+    // The worktree must be exactly the commit under review, so undoing the reviewer's changes can never undo the node's.
+    const before = await worktreeStatus(w.cwd);
+    if (before.modified.length > 0 || before.deleted.length > 0 || (await headCommit(w.cwd)) !== commit) {
+      return { status: 'error', error: 'the worktree changed before the review started' };
+    }
+    // Everything untracked before the review, ignored files included: nothing of it is ever taken for the reviewer's.
+    const baseline = new Set([...before.untracked, ...(await ignoredEntries(w.cwd))]);
+    if (signal.aborted) return { status: 'stopped' };
+
     const pick = this.h.reviewerFor(w);
     const existing = this.reviewNodeOf(w);
     // A review node never waits on anyone, so this cannot close a cycle today; every new wait is checked all the same (D10).
@@ -166,38 +184,40 @@ export class ReviewRunner {
     }
     const r = existing ?? this.createReviewNode(w, pick);
     if (this.rounds.has(r.id)) return { status: 'error', error: `node ${keyOf(w)} is already being reviewed` };
-    // A later round resumes the same reviewer; a reviewer that is new (or never finished a round) starts from w's base.
-    const again = existing !== undefined && last !== undefined;
-    const diff = again || since === w.baseCommit || !w.baseCommit ? changes : await diffText(w.cwd, w.baseCommit, commit, REVIEW_DIFF_CHARS);
+    // Rounds are counted per review node: a later round resumes the same reviewer with its own last round; a reviewer that
+    // is new (or never finished a round) gets round 1 and the first-round prompt, from w's base.
+    const mine = listReviews(db, { reviewedNodeId: w.id }).filter((x) => x.reviewNodeId === r.id);
+    const lastMine = mine.at(-1);
+    const from = lastMine?.commit ?? w.baseCommit ?? since;
+    const diff = from === since ? changes : await diffText(w.cwd, from, commit, REVIEW_DIFF_CHARS);
+    const roundNo = mine.length + 1;
     const round: Round = { submitted: null };
     this.rounds.set(r.id, round);
     const edge: WaitEdge = { from: w.id, to: r.id, kind: 'review' };
     let undoWait: (() => void) | null = null;
     let registered = false;
-    let baseline: Set<string> | null = null;
     try {
-      baseline = new Set((await worktreeStatus(w.cwd)).untracked);
       undoWait = this.h.waits.add(edge);
       const mcp = this.h.register(r.id);
       registered = true;
       toRunning(db, r.id);
-      const outcome = await this.turns(w, r, commit, pick, again, diff, last, mcp, signal, round);
+      const outcome = await this.turns(w, r, commit, pick, lastMine, diff, mcp, signal, round);
       if (signal.aborted) throw new Stopped();
       this.rounds.delete(r.id); // a late review_submit is refused from here on
-      return await this.conclude(w, r, commit, last, baseline, round.submitted, outcome, signal);
+      return await this.conclude(w, r, commit, roundNo, baseline, round.submitted, outcome, signal);
     } catch (e) {
       if (e instanceof Stopped || signal.aborted) return await this.stop(w, r, baseline, signal);
       await this.fail(w, r, baseline, errText(e));
       throw e;
     } finally {
+      // Each step on its own: one that fails neither skips the others nor turns a finished review into an error.
       this.rounds.delete(r.id);
-      undoWait?.();
-      try {
-        if (registered) this.h.unregister(r.id);
-        await this.h.release(r.id);
-      } catch (e) {
-        this.h.notice(`Trellis could not close review node ${keyOf(r)}: ${errText(e)}`);
-      }
+      const tell = (what: string, e: unknown): void => {
+        try { this.h.notice(`Trellis could not ${what} of review node ${keyOf(r)}: ${errText(e)}`); } catch { /* nothing left to tell */ }
+      };
+      try { undoWait?.(); } catch (e) { tell('withdraw the wait', e); }
+      try { if (registered) this.h.unregister(r.id); } catch (e) { tell('close the tool endpoint', e); }
+      try { await this.h.release(r.id); } catch (e) { tell('close the session', e); }
     }
   }
 
@@ -205,8 +225,8 @@ export class ReviewRunner {
    * The reviewer's turn and, without a verdict, one reminder in the same session (none when the turn left no session to
    * resume: a fresh session would be asked for a verdict on work it never saw). Throws Stopped when stopped.
    */
-  private async turns(w: NodeRecord, r: NodeRecord, commit: string, pick: ReturnType<ReviewHost['reviewerFor']>, again: boolean,
-    diff: ReviewDiff, last: ReviewRecord | undefined, mcp: McpEndpoint, signal: AbortSignal, round: Round): Promise<TurnOutcome> {
+  private async turns(w: NodeRecord, r: NodeRecord, commit: string, pick: ReturnType<ReviewHost['reviewerFor']>,
+    last: ReviewRecord | undefined, diff: ReviewDiff, mcp: McpEndpoint, signal: AbortSignal, round: Round): Promise<TurnOutcome> {
     const { db } = this.h;
     const { promptPrefix, ...extras } = this.h.turnExtras(getNode(db, r.id)!);
     const autonomy = capAutonomy('edits', pick.role);
@@ -221,10 +241,11 @@ export class ReviewRunner {
       if (outcome.canceled || signal.aborted) throw new Stopped();
       return outcome;
     };
+    const again = last !== undefined;
     let prompt: string;
-    if (again) {
+    if (last) {
       prompt = renderReReviewPrompt({
-        workKey: keyOf(w), doneCommands: w.doneCommands, previous: last!.findings, fromCommit: last!.commit, toCommit: commit, diff,
+        workKey: keyOf(w), doneCommands: w.doneCommands, previous: last.findings, fromCommit: last.commit, toCommit: commit, diff,
       });
     } else {
       prompt = renderReviewPrompt({
@@ -242,11 +263,10 @@ export class ReviewRunner {
    * After the turns: undoes the reviewer's changes to existing files, reruns each red flag's command to confirm it, and
    * records the round. Added files stay only when a red flag was confirmed.
    */
-  private async conclude(w: NodeRecord, r: NodeRecord, commit: string, last: ReviewRecord | undefined, baseline: Set<string>,
+  private async conclude(w: NodeRecord, r: NodeRecord, commit: string, roundNo: number, baseline: Set<string>,
     submitted: ReviewSubmitArgs | null, outcome: TurnOutcome, signal: AbortSignal): Promise<ReviewGateResult> {
     const { db } = this.h;
     const added = await this.tidy(w.cwd, baseline, false);
-    const roundNo = (last?.round ?? 0) + 1;
     if (!submitted) {
       await removeUntracked(w.cwd, added);
       const error = outcome.ok ? NO_SUBMIT : `${NO_SUBMIT} (its turn failed: ${outcome.error ?? 'unknown error'})`;
@@ -313,37 +333,38 @@ export class ReviewRunner {
   }
 
   /**
-   * Undoes the reviewer's changes to files HEAD has and returns the files it added (untracked now but not before the
-   * review; build artefacts aside), removing them too when `removeAdded`.
+   * Undoes the reviewer's changes to files HEAD has and returns the files it added (untracked now, and not untracked or
+   * ignored before the review; build artefacts aside), removing them too when `removeAdded`. The untracked files are
+   * listed only after the restore, so ignore files the reviewer edited are back as HEAD has them; and a file that was
+   * there before the review, ignored or not, is never counted, whatever ignore rules the reviewer added.
    */
   private async tidy(cwd: string, baseline: Set<string>, removeAdded: boolean): Promise<string[]> {
+    const changed = await worktreeStatus(cwd);
+    await restoreFiles(cwd, [...changed.modified, ...changed.deleted]);
     const st = await worktreeStatus(cwd);
-    await restoreFiles(cwd, [...st.modified, ...st.deleted]);
-    const added = st.untracked.filter((f) => !baseline.has(f) && !isBuildArtefact(f));
+    const added = st.untracked.filter((f) => !coveredBy(baseline, f) && !isBuildArtefact(f));
     if (removeAdded) await removeUntracked(cwd, added);
     return added;
   }
 
   /** Stopped (paused or canceled with the run): the review node stops too and the worktree is left as it was. */
-  private async stop(w: NodeRecord, r: NodeRecord, baseline: Set<string> | null, signal: AbortSignal): Promise<ReviewGateResult> {
+  private async stop(w: NodeRecord, r: NodeRecord, baseline: Set<string>, signal: AbortSignal): Promise<ReviewGateResult> {
     try {
       toStopped(this.h.db, r.id, signal.reason === PAUSE ? 'paused' : 'canceled');
     } catch (e) {
       this.h.notice(`Trellis could not stop review node ${keyOf(r)}: ${errText(e)}`);
     }
-    if (baseline) {
-      try {
-        await this.tidy(w.cwd, baseline, true);
-      } catch (e) {
-        this.h.notice(`Trellis could not undo the changes review node ${keyOf(r)} made in ${keyOf(w)}'s worktree: ${errText(e)}`);
-      }
+    try {
+      await this.tidy(w.cwd, baseline, true);
+    } catch (e) {
+      this.h.notice(`Trellis could not undo the changes review node ${keyOf(r)} made in ${keyOf(w)}'s worktree: ${errText(e)}`);
     }
     return { status: 'stopped' };
   }
 
   /** Best effort after an internal error: the worktree is left as it was and the review node fails. */
-  private async fail(w: NodeRecord, r: NodeRecord, baseline: Set<string> | null, error: string): Promise<void> {
-    if (baseline) await this.tidy(w.cwd, baseline, true).catch(() => undefined);
+  private async fail(w: NodeRecord, r: NodeRecord, baseline: Set<string>, error: string): Promise<void> {
+    await this.tidy(w.cwd, baseline, true).catch(() => undefined);
     try { toStopped(this.h.db, r.id, 'failed', error); } catch { /* secondary error: the review result reports the first */ }
   }
 }
