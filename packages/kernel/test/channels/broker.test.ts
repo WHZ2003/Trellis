@@ -235,7 +235,7 @@ describe('channel_ask', () => {
     await h.broker.ask(asker.id, { to: 'auth', question: 'Again?' });
     const handlers = createToolHandlers({
       db, taskId, masterId: asker.id, human: { headless: true } as never, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
-      state: {} as never, signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
+      parents: {} as never, signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
       channels: h.broker, notes: h.notes,
     } as HandlerContext);
     const reply = await handlers.registryLookup(owner.id, { query: 'auth' });

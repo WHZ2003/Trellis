@@ -33,7 +33,8 @@ import { RunRegistry } from './runRegistry.js';
 import { StallWatch } from './stall.js';
 import { endReviewNodes, StepIn, type StepInHost } from './stepIn.js';
 import { buildChildReport, cappedList, failureLines, type ChildReport } from './summary.js';
-import { askPermission, createToolHandlers, supersededIds, type HandlerContext, type RunState } from './toolHandlers.js';
+import { Parents, type ParentState } from './parents.js';
+import { askPermission, createToolHandlers, supersededIds, type HandlerContext } from './toolHandlers.js';
 import { WaitGraph } from './waits.js';
 import { TaskWorkspace } from './workspace.js';
 
@@ -126,7 +127,9 @@ class GraphRun implements StepInHost {
   /** Aborts every turn and gate: linked to the caller's signal, the task timeout, and our own shutdown. */
   private readonly ac = new AbortController();
   private stopReason: 'canceled' | 'timeout' | null = null;
-  private readonly state: RunState = { planAccepted: false, finish: null, fresh: new Set(), reopens: new Map(), round: 0, looping: false };
+  private readonly parents = new Parents();
+  /** The master's run state (the root parent); exists once the run is set up. */
+  private get state(): ParentState { return this.parents.get(this.masterId)!; }
   private readonly runs = new Map<string, Promise<void>>();
   /** Each child run's own abort: aborting it with reason PAUSE pauses that child. */
   private readonly runAcs = new Map<string, AbortController>();
@@ -180,7 +183,7 @@ class GraphRun implements StepInHost {
   }
   get db(): Db { return this.input.db; }
   get models(): Partial<Record<Vendor, string>> { return this.input.models; }
-  get finishing(): boolean { return this.state.finish !== null; }
+  get finishing(): boolean { return (this.parents.get(this.masterId)?.finish ?? null) !== null; }
   get masterBusy(): boolean { return this.masterTurn !== null; }
   inFlight(nodeId: string): boolean { return this.runs.has(nodeId); }
   pauseRun(nodeId: string): void { this.runAcs.get(nodeId)?.abort(PAUSE); }
@@ -280,6 +283,7 @@ class GraphRun implements StepInHost {
       model: input.models[input.masterVendor] ?? null, brief: input.taskText, cwd: dir, key: 'master', title: input.taskTitle, depth: 0,
     });
     this.masterId = master.id;
+    this.parents.add(master.id, true);
     this.masterBranch = branchName(task.id, 'master', 1);
     await ws.create(master.id, dir, this.masterBranch, repo.head);
     updateNode(db, master.id, { branch: this.masterBranch, baseCommit: repo.head });
@@ -302,7 +306,7 @@ class GraphRun implements StepInHost {
     if (input.review) this.reviewer = new ReviewRunner(this.reviewHost());
     this.handlers = {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
-      masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, state: this.state,
+      masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, parents: this.parents,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
       toldRoutes: new Set(), memory: this.memory, now: () => this.now(), channels, notes,
       ...(this.reviewer ? { review: this.reviewer } : {}),
@@ -533,7 +537,7 @@ class GraphRun implements StepInHost {
     const nodes = listNodes(this.db, this.taskId);
     const edges = listEdges(this.db, this.taskId);
     const superseded = supersededIds(nodes);
-    return nodes.filter((n) => !this.state.fresh.has(n.id)).map((n) => ({
+    return nodes.filter((n) => !this.parents.isFresh(n.id)).map((n) => ({
       id: n.id, parentId: n.parentId, status: this.runs.has(n.id) ? 'running' : n.status, superseded: superseded.has(n.id),
       dependsOn: edges.filter((e) => e.kind === 'depends_on' && e.from === n.id).map((e) => e.to), kind: n.kind,
     }));
@@ -731,7 +735,7 @@ class GraphRun implements StepInHost {
     setTaskMerged(this.db, this.taskId, false);
     setTaskStatus(this.db, this.taskId, status, error);
     await this.releaseAll();
-    this.registry!.releaseAll();
+    this.registry?.releaseAll();
     // A canceled or stopped task gets no curator; a failed one does (interactive runs only).
     await this.memory?.end({ interactive: !this.input.human.headless, canceled: ending.kind === 'stop' });
     return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
@@ -767,7 +771,7 @@ class GraphRun implements StepInHost {
     setTaskMerged(db, this.taskId, problem === null);
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
-    this.registry!.releaseAll();
+    this.registry?.releaseAll();
     await this.releaseAll();
     await this.memory?.end({ interactive: !this.input.human.headless, canceled: false });
     return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });

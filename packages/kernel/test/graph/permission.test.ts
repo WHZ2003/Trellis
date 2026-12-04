@@ -7,6 +7,7 @@ import { headlessHuman, TurnScopes, type HumanChannel } from '../../src/graph/hu
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask } from '../../src/graph/orchestrator.js';
 import type { PlanSpec } from '../../src/graph/plan.js';
+import { Parents } from '../../src/graph/parents.js';
 import { askPermission, createToolHandlers, type HandlerContext } from '../../src/graph/toolHandlers.js';
 import { DEFAULT_LIMITS } from '../../src/graph/scheduler.js';
 import { createUiHumanChannel } from '../../src/human/uiChannel.js';
@@ -40,6 +41,13 @@ afterEach(() => {
   cleanupTempRepos();
 });
 
+/** The run state of the master `id`, with its plan already accepted or not. */
+function parentsOf(id: string, planAccepted: boolean): Parents {
+  const parents = new Parents();
+  parents.add(id, true).planAccepted = planAccepted;
+  return parents;
+}
+
 const DENY_HEADLESS = 'No human is available to approve this. The kernel runs your done-criteria checks itself.';
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
@@ -49,7 +57,7 @@ const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
 function handlers(human: HumanChannel, turn: AbortSignal = new AbortController().signal) {
   const ctx: HandlerContext = {
     db, taskId, masterId: nodeId, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
-    state: { planAccepted: false, finish: null, fresh: new Set(), reopens: new Map(), round: 1, looping: false },
+    parents: parentsOf(nodeId, false),
     signal: new AbortController().signal, turnSignal: () => turn, flow: null, notice: () => {},
   };
   return createToolHandlers(ctx);
@@ -212,7 +220,7 @@ test('the turn ending expires a pending Codex approval and the node returns to r
     run: async () => {
       const ctx: HandlerContext = {
         db, taskId, masterId: nodeId, human: ch, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude', 'codex'],
-        models: {}, state: { planAccepted: true, finish: null, fresh: new Set(), reopens: new Map(), round: 1, looping: false },
+        models: {}, parents: parentsOf(nodeId, true),
         signal: new AbortController().signal, turnSignal: (id) => scopes.signal(id), flow: null, notice: () => {},
       };
       pending = askPermission(ctx, codex.id, CODEX_ASK.detail, new AbortController().signal);

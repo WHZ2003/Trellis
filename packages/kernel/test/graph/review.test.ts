@@ -8,6 +8,7 @@ import { headlessHuman } from '../../src/graph/human.js';
 import { computeGraphMetricsForTask } from '../../src/graph/metrics.js';
 import type { TurnExecutor, TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
+import { Parents } from '../../src/graph/parents.js';
 import { rerunChild, type HandlerContext } from '../../src/graph/toolHandlers.js';
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
@@ -424,7 +425,7 @@ test('a rerun never repoints a dependency to a review node that shares its key',
   // a's review node, made later, with the same key.
   const R = mk('a-review', a.id, { kind: 'review', role: 'reviewer', readOnly: true, depth: 2 });
   for (const s of ['approved', 'queued', 'running', 'failed'] as const) transitionNode(db, c.id, s, s === 'failed' ? { error: 'x' } : undefined);
-  const ctx = { db, taskId, notice: () => {}, state: { fresh: new Set<string>() } } as unknown as HandlerContext;
+  const ctx = { db, taskId, notice: () => {}, parents: new Parents() } as unknown as HandlerContext;
   const c2 = rerunChild(ctx, listNodes(db, taskId).find((n) => n.id === c.id)!, {
     vendor: 'claude', model: null, note: undefined, doneCommands: undefined, from: 'parent' }, false);
   const deps = listEdges(db, taskId).filter((e) => e.kind === 'depends_on' && e.from === c2.id).map((e) => e.to);

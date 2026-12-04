@@ -3,6 +3,7 @@ import { expect, test } from 'vitest';
 import { claudeAdapter } from '../../src/adapters/claude/index.js';
 import type { AgentEvent } from '../../src/core/types.js';
 import type { ApprovalKind, HumanChannel, HumanContext } from '../../src/graph/human.js';
+import { Parents } from '../../src/graph/parents.js';
 import { DEFAULT_LIMITS } from '../../src/graph/scheduler.js';
 import { createToolHandlers } from '../../src/graph/toolHandlers.js';
 import { startToolServer, type ToolHandlers, type ToolReply } from '../../src/mcp/toolServer.js';
@@ -32,7 +33,7 @@ async function permissionCase(approve: boolean): Promise<{ asks: { kind: Approva
   for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, node.id, s);
   const real = createToolHandlers({
     db, taskId, masterId: node.id, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
-    state: { planAccepted: false, finish: null, fresh: new Set(), reopens: new Map(), round: 1, looping: false },
+    parents: (() => { const p = new Parents(); p.add(node.id, true); return p; })(),
     signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
   });
   const handlers: ToolHandlers = {

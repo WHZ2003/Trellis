@@ -22,30 +22,16 @@ import {
 import type { Delivery, HumanFlow, Outcome } from './humanFlow.js';
 import { applyRoleDefaults, doneCommandsErrors, validatePlan, type PlanSpec } from './plan.js';
 import { chatAnswer, renderBrief, renderDecision, renderLookupReply, tag } from './prompts.js';
+import type { Parents, ParentState } from './parents.js';
 import { needsApproval, type GraphLimits } from './scheduler.js';
 
-export interface FinishRequest { outcome: 'done' | 'failed'; summary: string }
-
-/**
- * Run state the handlers share with the orchestrator loop. Handlers record decisions here and change the
- * database (new nodes, reopened or waiting nodes); the loop starts runs only after the master's turn ends.
- */
-export interface RunState {
-  planAccepted: boolean;
-  finish: FinishRequest | null;
-  /** Nodes created during the master turn in flight; they may start only after that turn ends. */
-  fresh: Set<string>;
-  /** Failed children reopened during the master turn in flight (node id → the parent's message). */
-  reopens: Map<string, string>;
-  /** Number of the master turn in flight (or the last one). */
-  round: number;
-  /** The latest `looping` the master reported since the last stall check. */
-  looping: boolean;
-}
+export type { FinishRequest, ParentState } from './parents.js';
 
 export interface HandlerContext {
   db: Db; taskId: string; masterId: string; human: HumanChannel; limits: GraphLimits;
-  masterVendor: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>; state: RunState;
+  masterVendor: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
+  /** The run state of every parent node, one each. */
+  parents: Parents;
   /** The run's abort signal (the run is stopping). */
   signal: AbortSignal;
   /** The signal of the node's turn in flight (aborted when it has none): a node's requests to the human end with it. */
@@ -210,8 +196,9 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
 async function planSubmit(ctx: HandlerContext, nodeId: string, submitted: PlanSpec): Promise<ToolReply> {
   const { db, masterId } = ctx;
   const plan = withRoleDefaults(ctx, submitted);
-  if (nodeId !== masterId) return { ok: false, text: 'only the master agent can submit the plan' };
-  const early = planClosed(ctx);
+  const ps = ctx.parents.get(nodeId);
+  if (nodeId !== masterId || !ps) return { ok: false, text: 'only the master agent can submit the plan' };
+  const early = planClosed(ps);
   if (early) return early;
   const first = checkPlan(ctx, nodeId, plan, 'plan_submit');
   if (!first.ok) return first.reply;
@@ -229,7 +216,7 @@ async function planSubmit(ctx: HandlerContext, nodeId: string, submitted: PlanSp
     if (review === null) return expired(ctx, 'plan review');
     if (review.decision === 'revise') return { ok: false, text: tag('user', review.feedback) };
     // The task may have changed while the review was pending: check against the database as it is now.
-    const late = planClosed(ctx);
+    const late = planClosed(ps);
     if (late) return late;
     const check = checkPlan(ctx, nodeId, review.plan, 'plan_submit');
     if (check.ok) {
@@ -243,8 +230,8 @@ async function planSubmit(ctx: HandlerContext, nodeId: string, submitted: PlanSp
 }
 
 /** Why no plan can be submitted any more, or null. */
-const planClosed = (ctx: HandlerContext): ToolReply | null =>
-  (ctx.state.finish ? FINISHED : ctx.state.planAccepted ? { ok: false, text: 'a plan was already accepted; use node_add' } : null);
+const planClosed = (ps: ParentState): ToolReply | null =>
+  (ps.finish ? FINISHED : ps.planAccepted ? { ok: false, text: 'a plan was already accepted; use node_add' } : null);
 
 /**
  * R9: with a person reviewing, the checked plan goes to them and the call returns at once. Their decision reaches
@@ -252,8 +239,9 @@ const planClosed = (ctx: HandlerContext): ToolReply | null =>
  */
 function submitForReview(ctx: HandlerContext, flow: HumanFlow, nodeId: string, submitted: PlanSpec): ToolReply {
   const plan = withRoleDefaults(ctx, submitted);
-  if (nodeId !== ctx.masterId) return { ok: false, text: 'only the master agent can submit the plan' };
-  const early = planClosed(ctx);
+  const ps = ctx.parents.get(nodeId);
+  if (nodeId !== ctx.masterId || !ps) return { ok: false, text: 'only the master agent can submit the plan' };
+  const early = planClosed(ps);
   if (early) return early;
   if (flow.pending(nodeId, 'plan')) return { ok: false, text: 'a plan is already being reviewed; wait for its result' };
   const first = checkPlan(ctx, nodeId, plan, 'plan_submit');
@@ -281,8 +269,10 @@ function settleReview(ctx: HandlerContext, flow: HumanFlow, nodeId: string, subm
     return { text: renderDecision('The user reviewed your plan and asked you to revise it:', review.feedback, `Revise the plan. ${again}`) };
   }
   // The master called task_finish meanwhile: it still hears the decision (R11), but nothing is created.
-  if (ctx.state.finish) return { text: renderDecision('The user reviewed your plan:', 'Approved.', `You had already called task_finish, so the plan was not used. ${again}`) };
-  if (planClosed(ctx)) return null;
+  const ps = ctx.parents.get(nodeId);
+  if (!ps) return null;
+  if (ps.finish) return { text: renderDecision('The user reviewed your plan:', 'Approved.', `You had already called task_finish, so the plan was not used. ${again}`) };
+  if (planClosed(ps)) return null;
   const check = checkPlan(ctx, nodeId, review.plan, 'plan_submit');
   if (!check.ok) {
     openReview(ctx, flow, nodeId, submitted, review.plan, check.errors);
@@ -306,7 +296,7 @@ function acceptPlan(ctx: HandlerContext, nodeId: string, plan: PlanSpec, existin
     createQueuedChildren(ctx, nodeId, plan, existing, fresh);
     setTaskPlan(ctx.db, ctx.taskId, JSON.stringify(plan));
   });
-  ctx.state.planAccepted = true;
+  ctx.parents.get(nodeId)!.planAccepted = true;
 }
 
 /** What the master is told about its accepted plan, with the plan itself when the user changed it. */
@@ -320,9 +310,10 @@ function acceptedText(plan: PlanSpec, edited: boolean, next: string): string {
  * person deciding (R9), the call returns at once and the decision reaches the master as its next turn.
  */
 async function nodeAdd(ctx: HandlerContext, nodeId: string, submitted: PlanSpec): Promise<ToolReply> {
-  const { db, masterId, state, limits } = ctx;
+  const { db, masterId, limits } = ctx;
   const plan = withRoleDefaults(ctx, submitted);
-  if (nodeId !== masterId) return { ok: false, text: 'only the master agent can add nodes' };
+  const state = ctx.parents.get(nodeId);
+  if (nodeId !== masterId || !state) return { ok: false, text: 'only the master agent can add nodes' };
   if (state.finish) return FINISHED;
   if (!state.planAccepted) return { ok: false, text: 'no plan has been accepted yet; submit your plan with plan_submit' };
   let check = checkPlan(ctx, nodeId, plan, 'node_add');
@@ -356,7 +347,7 @@ function settleNodeAdd(ctx: HandlerContext, nodeId: string, plan: PlanSpec, o: O
   const next = 'Continue with the nodes you have, or revise the addition.';
   if (!('value' in o)) return lapsed('approval of your new nodes', next, 'error' in o ? o.error : undefined);
   if (!o.value) return { text: renderDecision(intro, 'Not approved.', next) };
-  if (ctx.state.finish) {
+  if (ctx.parents.get(nodeId)?.finish) {
     // The master called task_finish meanwhile: it still hears the decision (R11), but nothing is added.
     return { text: renderDecision(intro, 'Approved.', 'You had already called task_finish, so the nodes were not added. Call node_add again if you still need them.') };
   }
@@ -402,7 +393,7 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
       putCard(db, node, buildCard(node, spec.goal, owns, role));
       idByKey.set(spec.key, node.id);
       addEdge(db, { taskId, from: parentId, to: node.id, kind: 'dispatch' });
-      if (fresh) ctx.state.fresh.add(node.id);
+      if (fresh) ctx.parents.get(parentId)?.fresh.add(node.id);
       return node;
     });
     plan.nodes.forEach((spec, i) => {
@@ -431,10 +422,11 @@ function describePlan(plan: PlanSpec): string {
  * same worktree, fresh fix attempts) and continues with the message once the caller's turn ends.
  */
 async function nodeMessage(ctx: HandlerContext, nodeId: string, a: { key: string; message: string }): Promise<ToolReply> {
-  const { db, taskId, state } = ctx;
-  if (state.finish) return FINISHED;
+  const { db, taskId } = ctx;
+  const state = ctx.parents.get(nodeId);
+  if (state?.finish) return FINISHED;
   const child = findChild(ctx, nodeId, a.key);
-  if (!child) return noChild(a.key);
+  if (!child || !state) return noChild(a.key);
   if (child.status === 'done') return { ok: false, text: 'node is done; use node_rerun' };
   if (child.status !== 'failed') return { ok: false, text: 'node is busy; wait for its report' };
   if (!child.cwd) return { ok: false, text: `node ${a.key} never got a worktree; use node_rerun` };
@@ -468,13 +460,15 @@ const isReply = (x: NodeRecord | ToolReply): x is ToolReply => 'ok' in x;
  */
 async function nodeRerun(ctx: HandlerContext, nodeId: string,
   a: { key: string; vendor?: Vendor; model?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply> {
-  const { db, state } = ctx;
-  if (state.finish) return FINISHED;
+  const { db } = ctx;
+  const state = ctx.parents.get(nodeId);
+  if (state?.finish) return FINISHED;
   if (a.vendor !== undefined && !ctx.vendors.includes(a.vendor)) {
     return { ok: false, text: `vendor "${a.vendor}" is not available; use one of: ${ctx.vendors.join(', ')}` };
   }
   const old = rerunTarget(ctx, nodeId, a.key);
   if (isReply(old)) return old;
+  if (!state) return noChild(a.key);
   if (a.doneCommands !== undefined) {
     const errors = doneCommandsErrors(`Node "${a.key}"`, old.readOnly, a.doneCommands);
     if (errors.length > 0) {
@@ -563,7 +557,7 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges
     }
     repointDependencies(db, old.id, created.id);
     transitionNode(db, created.id, 'approved');
-    if (fresh) ctx.state.fresh.add(created.id);
+    if (fresh) ctx.parents.get(old.parentId!)?.fresh.add(created.id);
     return transitionNode(db, created.id, 'queued');
   });
 }
@@ -663,15 +657,17 @@ function settleAnswer(ctx: HandlerContext, nodeId: string, question: string, o: 
 
 /** Stored in the caller's progress ledger; the master's `looping` feeds the stall check. */
 async function reportProgress(ctx: HandlerContext, nodeId: string, entry: LedgerEntry): Promise<ToolReply> {
-  appendLedger(ctx.db, { taskId: ctx.taskId, parentNodeId: nodeId, round: ctx.state.round, source: 'agent', entry });
-  if (nodeId === ctx.masterId) ctx.state.looping = entry.looping === true;
+  appendLedger(ctx.db, { taskId: ctx.taskId, parentNodeId: nodeId, round: ctx.parents.get(nodeId)?.round ?? 0, source: 'agent', entry });
+  const ps = ctx.parents.get(nodeId);
+  if (ps) ps.looping = entry.looping === true;
   return { ok: true, text: 'Progress recorded.' };
 }
 
 async function taskFinish(ctx: HandlerContext, nodeId: string,
   a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply> {
-  const { db, taskId, masterId, state } = ctx;
-  if (nodeId !== masterId) return { ok: false, text: 'only the master agent can finish the task' };
+  const { db, taskId, masterId } = ctx;
+  const state = ctx.parents.get(nodeId);
+  if (nodeId !== masterId || !state?.root) return { ok: false, text: 'only the master agent can finish the task' };
   if (state.finish) return FINISHED;
   if (a.outcome === 'done') {
     const nodes = listNodes(db, taskId);

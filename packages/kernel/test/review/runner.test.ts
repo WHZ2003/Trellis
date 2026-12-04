@@ -711,7 +711,7 @@ process.exit(process.argv[2] === 'fail' ? 1 : 0);
   test('review_submit goes to the run\'s review runner, and says so when there is none', async () => {
     const ctx = {
       db, taskId, masterId: 'm', human: { headless: true } as never, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
-      state: {} as never, signal: go(), turnSignal: () => go(), flow: null, notice: () => {},
+      parents: {} as never, signal: go(), turnSignal: () => go(), flow: null, notice: () => {},
     } as HandlerContext;
     expect(await createToolHandlers(ctx).reviewSubmit('r1', PASS)).toEqual({ ok: false, text: 'Review is not available in this run.' });
     const calls: unknown[][] = [];

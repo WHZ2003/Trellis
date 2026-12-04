@@ -541,3 +541,19 @@ test('a target branch that moved during the run is not merged; the user gets the
   expect(getTask(db, r.taskId)!.status).toBe('done');
   expect(getNode(db, r.masterNodeId)!.status).toBe('done');
 }, T);
+
+test('a setup failure before the registry exists still concludes the task as failed', async () => {
+  const dead = openDb(path.join(dataDir, 'dead.db'));
+  dead.close(); // createTask, the first step of setup, throws
+  const h = harness(async () => ({}), async () => ({}), { db: dead });
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('failed');
+  expect(r.error).toMatch(/internal error/);
+});
+
+test('a setup failure after the registry exists concludes the task as failed and releases it', async () => {
+  const h = harness(async () => ({}), async () => ({}), { startTools: async () => { throw new Error('no tools'); } });
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('failed');
+  expect(r.error).toBe('internal error: no tools');
+});
