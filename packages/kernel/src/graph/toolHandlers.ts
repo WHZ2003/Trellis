@@ -3,6 +3,7 @@ import type { LedgerEntry, NodeRecord, NodeStatus, Vendor } from '../core/types.
 import type { ChannelBroker, PendingNotes } from '../channels/broker.js';
 import type { ToolHandlers, ToolReply } from '../mcp/toolServer.js';
 import type { MemoryRun } from '../memory/service.js';
+import type { ReviewRunner } from '../review/runner.js';
 import { buildCard, getCard, lookup, putCard } from '../registry/store.js';
 import { cleanOwns } from '../registry/globs.js';
 import { listRoles, listRoutes, resolveVendorModel, roleOrDefault } from '../roles/store.js';
@@ -64,6 +65,8 @@ export interface HandlerContext {
   /** The run's question broker (`channel_ask`) and the notes owed to nodes; without a broker the tool says so. */
   channels?: ChannelBroker;
   notes?: PendingNotes;
+  /** The run's review runner (`review_submit`); without it the tool says so. */
+  review?: ReviewRunner;
 }
 
 const FINISHED: ToolReply = { ok: false, text: 'task_finish was already accepted; end your turn' };
@@ -126,6 +129,7 @@ function baseHandlers(ctx: HandlerContext): ToolHandlers {
     decisionConfirm: async (nodeId, a) => ctx.memory ? ctx.memory.tools.confirm(nodeId, a) : NO_MEMORY,
     registryLookup: async (nodeId, a) => registryLookup(ctx, a),
     channelAsk: async (nodeId, a) => ctx.channels ? ctx.channels.ask(nodeId, a) : { ok: false, text: 'Questions between nodes are not available in this run.' },
+    reviewSubmit: async (nodeId, a) => ctx.review ? ctx.review.submit(nodeId, a) : { ok: false, text: 'Review is not available in this run.' },
     hook: async (nodeId, body) => ctx.memory ? ctx.memory.hook(nodeId, body) : {},
   };
 }
@@ -158,6 +162,7 @@ export function createToolHandlers(ctx: HandlerContext): ToolHandlers {
     permission: h.permission,
     memorySearch: wrap(h.memorySearch), memoryGet: wrap(h.memoryGet), memoryWrite: wrap(h.memoryWrite),
     registryLookup: wrap(h.registryLookup), decisionConfirm: wrap(h.decisionConfirm), channelAsk: wrap(h.channelAsk),
+    reviewSubmit: wrap(h.reviewSubmit),
     hook: h.hook,
   };
 }

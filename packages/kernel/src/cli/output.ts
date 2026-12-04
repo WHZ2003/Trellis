@@ -17,6 +17,7 @@ export function summarize(e: AgentEvent): string {
     case 'raw_unparsed': return 'unparsed output line';
     case 'prompt': return 'prompt sent';
     case 'channel': return `channel ${e.dir} ${e.peer}: ${e.outcome}`;
+    case 'review': return `review round ${e.round}: ${e.outcome}`;
     case 'memory_injected': return `memory injected (${e.via}): ${e.entries.map((x) => x.id).join(', ')}`;
   }
 }

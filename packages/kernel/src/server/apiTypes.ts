@@ -64,7 +64,7 @@ export interface TaskSnapshot {
     /** Active memory entries visible to this task (project entries and its own graph entries). */
     memoryCount: number };
   nodes: NodeView[];
-  edges: { from: string; to: string; kind: 'dispatch' | 'depends_on' }[];
+  edges: { from: string; to: string; kind: 'dispatch' | 'depends_on' | 'review' }[];
   /** The open requests only. */
   requests: HumanRequestView[];
   estimateUsd: number | null;

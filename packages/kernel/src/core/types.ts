@@ -3,7 +3,7 @@ export type Autonomy = 'read' | 'edits' | 'full';
 export type RunMode = 'single-claude' | 'single-codex' | 'graph';
 export interface McpEndpoint { name: string; url: string; /** The Claude hook address for the same token. */ hookUrl?: string }
 export const METRIC_KINDS = ['auto_approval','ask_human','kernel_nudge','gate_fail','merge_conflict','stall','replan',
-  'rerun','reopen','node_added','user_intervention','human_nudge','memory_hit','memory_recurrence','memory_write','memory_draft','ownership_overlap','wait_cycle','channel_ask'] as const;
+  'rerun','reopen','node_added','user_intervention','human_nudge','memory_hit','memory_recurrence','memory_write','memory_draft','ownership_overlap','wait_cycle','channel_ask','review'] as const;
 export type MetricKind = typeof METRIC_KINDS[number];
 
 export const NODE_STATUSES = ['pending','approved','queued','running','paused','waiting_input',
@@ -30,7 +30,18 @@ export type AgentEvent =
       entries: { id: string; version: number; title: string; trust: 'user_verified' | 'agent' | 'provisional' }[] }
   /** A question between nodes (`channel_ask`): `out` on the asker, `in` on the owner; `peer` is the other node's key. */
   | { kind: 'channel'; dir: 'out' | 'in'; askId: string; peer: string; question: string; answer?: string;
-      outcome: 'answered' | 'refused' | 'failed'; reason?: string; decisionId?: string };
+      outcome: 'answered' | 'refused' | 'failed'; reason?: string; decisionId?: string }
+  /** A review round of this node's work by its review node (§10): what the reviewer found, as the kernel verified it. */
+  | { kind: 'review'; reviewId: string; round: number; outcome: 'pass' | 'flag' | 'error'; reviewNodeId: string;
+      findings: ReviewFinding[]; addedFiles: string[]; error?: string };
+
+/**
+ * One finding of a review. A red flag counts only when the kernel confirmed it by running its command in the worktree
+ * (`confirmed`, with the `output` tail); a red flag the kernel could not confirm is stored as a comment, with the reason
+ * in `downgraded`. `userVerdict` is the user's mark on a confirmed red flag (true or a false alarm).
+ */
+export interface ReviewFinding { title: string; detail: string; severity: 'red' | 'comment'; command?: string;
+  file?: string; line?: number; confirmed?: boolean; output?: string; downgraded?: string; userVerdict?: 'true' | 'false' | null }
 
 export interface TurnRequest {
   prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;
@@ -71,7 +82,9 @@ export interface TaskRecord { id: string; title: string; description: string; re
   mergedToTarget: boolean | null }
 /** What a node claims to own: repo-relative globs and interface tags (§9.1). */
 export interface Owns { paths: string[]; interfaces: string[] }
-export interface NodeRecord { id: string; taskId: string; parentId: string | null; version: number; role: string;
+/** `work`: a node that does part of the task; `review`: a node that reviews another node's work (§10). */
+export type NodeKind = 'work' | 'review';
+export interface NodeRecord { id: string; taskId: string; parentId: string | null; version: number; role: string; kind: NodeKind;
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
   sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null;
   key: string | null; title: string; depth: number; readOnly: boolean; doneCommands: string[]; branch: string | null;

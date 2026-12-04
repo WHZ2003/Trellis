@@ -17,7 +17,7 @@ function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }, hookTh
     planSubmit: rec('planSubmit'), nodeAdd: rec('nodeAdd'), nodeMessage: rec('nodeMessage'), nodeRerun: rec('nodeRerun'),
     taskFinish: rec('taskFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
     permission: async (nodeId, a, signal) => { calls.push(['permission', nodeId, a]); signals.push(signal); return reply; },
-    memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'), registryLookup: rec('registryLookup'), channelAsk: rec('channelAsk'), decisionConfirm: rec('decisionConfirm'),
+    memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'), registryLookup: rec('registryLookup'), channelAsk: rec('channelAsk'), reviewSubmit: rec('reviewSubmit'), decisionConfirm: rec('decisionConfirm'),
     hook: async (nodeId, body) => { calls.push(['hook', nodeId, body]); if (hookThrows) throw new Error('boom'); return { echoed: body as never }; },
   };
   return { handlers, calls, signals };
@@ -45,6 +45,20 @@ describe('toolServer', () => {
     expect((await p.listTools()).tools.map((t) => t.name).sort()).toEqual(
       ['ask_human', 'channel_ask', 'decision_confirm', 'memory_get', 'memory_search', 'memory_write', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'registry_lookup', 'report_progress', 'task_finish']);
     expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'channel_ask', 'memory_get', 'memory_search', 'memory_write', 'permission', 'registry_lookup', 'report_progress']);
+  });
+
+  test('a reviewer node sees only review_submit, memory_search, memory_get and permission', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const r = await connect(host.register('r1', 'reviewer'));
+    expect((await r.listTools()).tools.map((t) => t.name).sort()).toEqual(['memory_get', 'memory_search', 'permission', 'review_submit']);
+    const review = { reasoning: 'Read it.', verdict: 'changes', findings: [{ title: 't', detail: 'd', severity: 'red', command: 'npm test', line: 3 }] };
+    expect(text(await r.callTool({ name: 'review_submit', arguments: review }))).toBe('fine');
+    expect(calls).toContainEqual(['reviewSubmit', 'r1', review]);
+    const refused = await r.callTool({ name: 'ask_human', arguments: { question: 'q' } });
+    expect(refused.isError).toBe(true);
+    const w = await connect(host.register('w1', 'worker'));
+    expect((await w.listTools()).tools.map((t) => t.name)).not.toContain('review_submit');
   });
 
   test('endpoint has the trellis name and a loopback url with a token', async () => {

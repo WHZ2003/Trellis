@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Db } from './db.js';
-import { METRIC_KINDS, type AgentEvent, type LedgerEntry, type MetricKind, type NodeRecord, type Owns, type NodeStatus, type RunMode, type StoredEvent,
+import { METRIC_KINDS, type AgentEvent, type LedgerEntry, type MetricKind, type NodeKind, type NodeRecord, type Owns, type NodeStatus, type RunMode, type StoredEvent,
   type TaskRecord, type TaskStatus, type Vendor } from '../core/types.js';
 import { emitStoreChange, inTransaction } from './changes.js';
 import { assertTransition, isTerminal } from '../core/stateMachine.js';
@@ -23,7 +23,7 @@ interface NodeRow { id: string; task_id: string; parent_id: string | null; versi
   session_id: string | null; error: string | null; created_at: string; finished_at: string | null;
   node_key: string | null; title: string; depth: number; read_only: number; done_commands_json: string;
   branch: string | null; base_commit: string | null; gate_attempts: number; summary: string | null; supersedes: string | null;
-  owns_json: string }
+  owns_json: string; kind: NodeKind }
 
 const toTask = (r: TaskRow): TaskRecord => ({ id: r.id, title: r.title, description: r.description, repoPath: r.repo_path,
   mode: r.mode, status: r.status, error: r.error, createdAt: r.created_at, finishedAt: r.finished_at,
@@ -36,7 +36,7 @@ function parseOwns(json: string): Owns {
   } catch { return { paths: [], interfaces: [] }; }
 }
 const toNode = (r: NodeRow): NodeRecord => ({ id: r.id, taskId: r.task_id, parentId: r.parent_id, version: r.version,
-  role: r.role, vendor: r.vendor, model: r.model, status: r.status, brief: r.brief, cwd: r.cwd,
+  role: r.role, kind: r.kind === 'review' ? 'review' : 'work', vendor: r.vendor, model: r.model, status: r.status, brief: r.brief, cwd: r.cwd,
   sessionId: r.session_id, error: r.error, createdAt: r.created_at, finishedAt: r.finished_at,
   key: r.node_key, title: r.title, depth: r.depth, readOnly: r.read_only !== 0,
   doneCommands: JSON.parse(r.done_commands_json) as string[], branch: r.branch, baseCommit: r.base_commit,
@@ -87,15 +87,15 @@ export function setTaskPlan(db: Db, taskId: string, planJson: string): void {
 export function createNode(db: Db, input: { taskId: string; parentId: string | null; role: string;
   vendor: Vendor | 'fake'; model: string | null; brief: string; cwd: string;
   key?: string; title?: string; depth?: number; readOnly?: boolean; doneCommands?: string[];
-  version?: number; supersedes?: string; owns?: Owns }): NodeRecord {
+  version?: number; supersedes?: string; owns?: Owns; kind?: NodeKind }): NodeRecord {
   const id = crypto.randomUUID();
   db.prepare(`INSERT INTO nodes (id, task_id, parent_id, version, role, vendor, model, status, brief, cwd, created_at,
-      node_key, title, depth, read_only, done_commands_json, supersedes, owns_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      node_key, title, depth, read_only, done_commands_json, supersedes, owns_json, kind)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, input.taskId, input.parentId, input.version ?? 1, input.role, input.vendor, input.model, input.brief, input.cwd, now(),
       input.key ?? null, input.title ?? '', input.depth ?? 0, input.readOnly ? 1 : 0,
       JSON.stringify(input.doneCommands ?? []), input.supersedes ?? null,
-      JSON.stringify(input.owns ?? { paths: [], interfaces: [] }));
+      JSON.stringify(input.owns ?? { paths: [], interfaces: [] }), input.kind ?? 'work');
   emitStoreChange(db, { taskId: input.taskId, nodeId: id, kind: 'node' });
   return getNode(db, id)!;
 }
@@ -125,7 +125,8 @@ export function updateNode(db: Db, nodeId: string, patch: NodePatch): NodeRecord
   return n;
 }
 
-export type EdgeKind = 'dispatch' | 'depends_on';
+/** `review`: from the reviewed node to its review node (§10). */
+export type EdgeKind = 'dispatch' | 'depends_on' | 'review';
 export interface Edge { from: string; to: string; kind: EdgeKind }
 
 /** For `depends_on`, `from` depends on `to`. */

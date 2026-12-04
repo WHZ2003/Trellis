@@ -222,24 +222,101 @@ async function untrackedPaths(dir: string, ...pathspec: string[]): Promise<strin
 }
 
 /**
+ * The untracked, not ignored files of `dir`, except that a build artefact comes back as its root (`pkg/__pycache__/`,
+ * or the `.pyc` file itself) and is never listed inside: a huge `node_modules` is not walked. Sorted, de-duplicated.
+ */
+async function untrackedEntries(dir: string): Promise<string[]> {
+  const out = new Set<string>();
+  const consider = (p: string): void => { out.add(artefactRoot(p) ?? p); };
+  for (const p of await untrackedPaths(dir, '--directory', '--no-empty-directory')) {
+    if (!p.endsWith('/') || artefactRoot(p) !== null) consider(p);
+    else for (const file of await untrackedPaths(dir, '--', p)) consider(file); // may hold artefacts deeper down
+  }
+  return [...out].sort();
+}
+
+/**
  * Stages the changes to tracked files (`git add -u`) and every untracked path except build artefacts, which are
  * never handed to git (so a huge `node_modules` is not even hashed). Returns the artefact roots left out.
  */
 async function stageNewButArtefacts(dir: string, what: string): Promise<string[]> {
   await gitOk(dir, ['add', '-u'], what);
-  const roots = new Set<string>();
-  const add: string[] = [];
-  const consider = (p: string): void => {
-    const root = artefactRoot(p);
-    if (root === null) add.push(p);
-    else roots.add(root);
-  };
-  for (const p of await untrackedPaths(dir, '--directory', '--no-empty-directory')) {
-    if (!p.endsWith('/') || artefactRoot(p) !== null) consider(p);
-    else for (const file of await untrackedPaths(dir, '--', p)) consider(file); // may hold artefacts deeper down
-  }
+  const entries = await untrackedEntries(dir);
+  const add = entries.filter((p) => artefactRoot(p) === null);
   await inBatches(add, (batch) => gitOk(dir, ['--literal-pathspecs', 'add', '--', ...batch], what));
-  return [...roots].sort();
+  return entries.filter((p) => artefactRoot(p) !== null);
+}
+
+/**
+ * How `dir` differs from its HEAD commit (index and working tree together): tracked files changed (`modified`) or
+ * removed (`deleted`), and files HEAD does not have (`untracked`: untracked and not ignored, or newly staged), each a
+ * repo-relative, `/`-separated path; a build artefact comes back as its root (see `untrackedEntries`). Sorted.
+ */
+export async function worktreeStatus(dir: string): Promise<{ modified: string[]; deleted: string[]; untracked: string[] }> {
+  const out = await gitRaw(dir, ['diff', 'HEAD', '--name-status', '--no-renames', '-z'], 'read the working tree status');
+  const fields = out.split('\0'); // "<status>\0<path>\0" per change
+  const modified: string[] = [];
+  const deleted: string[] = [];
+  const untracked = new Set(await untrackedEntries(dir));
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const status = fields[i]!;
+    const file = fields[i + 1]!;
+    if (status === 'D') deleted.push(file);
+    else if (status === 'A') untracked.add(file); // staged, but HEAD does not have it
+    else modified.push(file);
+  }
+  return { modified: modified.sort(), deleted: deleted.sort(), untracked: [...untracked].sort() };
+}
+
+/** Puts tracked files back as HEAD has them, in the index and the working tree (`git checkout HEAD -- <files>`). */
+export async function restoreFiles(dir: string, files: string[]): Promise<void> {
+  await inBatches(files, (batch) => gitOk(dir, ['--literal-pathspecs', 'checkout', 'HEAD', '--', ...batch], 'restore files'));
+}
+
+/**
+ * Deletes files HEAD does not have (repo-relative paths, as `worktreeStatus` lists them; a `dir/` entry goes whole):
+ * unstaged if they were staged, removed from disk, and directories that become empty on the way up are removed too.
+ * A path outside `dir` is refused before anything is touched.
+ */
+export async function removeUntracked(dir: string, files: string[]): Promise<void> {
+  const root = path.resolve(dir);
+  const targets = files.map((f) => {
+    const abs = path.resolve(root, f);
+    const rel = path.relative(root, abs);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new GitError(`refusing to remove ${f}: it is outside ${dir}`);
+    }
+    return abs;
+  });
+  await inBatches(files, (batch) => gitOk(dir, ['--literal-pathspecs', 'rm', '--cached', '-r', '-f', '-q', '--ignore-unmatch', '--', ...batch], 'unstage files'));
+  for (const abs of targets) {
+    fs.rmSync(abs, { recursive: true, force: true });
+    for (let d = path.dirname(abs); d !== root && d.startsWith(root); d = path.dirname(d)) {
+      try {
+        if (fs.readdirSync(d).length > 0) break;
+        fs.rmdirSync(d);
+      } catch {
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * The changes `from..to`: the full `--stat` and the patch text, cut to `maxChars` (`truncated`). A patch too large for
+ * git's output buffer comes back empty and truncated. Both are empty when nothing changed.
+ */
+export async function diffText(dir: string, from: string, to: string, maxChars: number): Promise<{ stat: string; text: string; truncated: boolean }> {
+  const args = ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff'];
+  const stat = (await gitRaw(dir, [...args, '--stat=200', from, to, '--'], `diff ${from}..${to}`)).trimEnd();
+  let text: string;
+  try {
+    text = await gitRaw(dir, [...args, '--no-textconv', from, to, '--'], `diff ${from}..${to}`);
+  } catch (e) {
+    if (e instanceof GitOutputOverflow) return { stat, text: '', truncated: true };
+    throw e;
+  }
+  return text.length > maxChars ? { stat, text: text.slice(0, maxChars), truncated: true } : { stat, text, truncated: false };
 }
 
 /**

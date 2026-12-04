@@ -9,7 +9,7 @@ export interface GateResult {
 }
 
 /** Every check runs as in CI, and Python checks write no bytecode (`__pycache__`) into the worktree. */
-const GATE_ENV = { CI: '1', PYTHONDONTWRITEBYTECODE: '1' };
+export const GATE_ENV: Readonly<Record<string, string>> = { CI: '1', PYTHONDONTWRITEBYTECODE: '1' };
 
 /** Runs the node's check commands in order inside `cwd`; stops at the first failure. */
 export async function runGate(

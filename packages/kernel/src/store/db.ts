@@ -195,6 +195,14 @@ export const MIGRATIONS: readonly string[] = [
     created_at TEXT NOT NULL, answered_at TEXT);
   CREATE INDEX idx_asks_task ON channel_asks(task_id);
   `,
+  `
+  ALTER TABLE nodes ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';
+  CREATE TABLE reviews (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, reviewed_node TEXT NOT NULL, review_node TEXT NOT NULL,
+    round INTEGER NOT NULL, author_vendor TEXT NOT NULL, author_model TEXT, reviewer_vendor TEXT NOT NULL, reviewer_model TEXT,
+    commit_sha TEXT NOT NULL, outcome TEXT NOT NULL, findings_json TEXT NOT NULL, added_files_json TEXT NOT NULL, error TEXT,
+    created_at TEXT NOT NULL);
+  CREATE INDEX idx_reviews_task ON reviews(task_id);
+  `,
 ];
 
 export function openDb(file: string): Db {

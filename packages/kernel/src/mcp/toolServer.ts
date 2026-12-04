@@ -9,7 +9,8 @@ import type { PlanSpec } from '../graph/plan.js';
 import type { MemoryWriteArgs } from '../memory/service.js';
 import type { EntryType } from '../memory/types.js';
 
-export type Toolset = 'planner' | 'worker';
+/** Each kind of node has a fixed toolset in a run: the master plans, workers work, review nodes review (D11). */
+export type Toolset = 'planner' | 'worker' | 'reviewer';
 /** ok:false is returned to the model as an MCP error result carrying the text. */
 export interface ToolReply { ok: boolean; text: string }
 export interface ToolHandlers {
@@ -35,6 +36,8 @@ export interface ToolHandlers {
   registryLookup(nodeId: string, a: { query: string }): Promise<ToolReply>;
   /** Asks the node that owns something a one-off question; a copy of the owner's session answers it. */
   channelAsk(nodeId: string, a: { to: string; question: string }): Promise<ToolReply>;
+  /** Reviewer only: the review node's verdict on the work it reviews (its reasoning first, then verdict and findings). */
+  reviewSubmit(nodeId: string, a: unknown): Promise<ToolReply>;
   /** Claude hook (`/hook/<token>`): the body is untrusted JSON; the reply is the hook's JSON output ({} for nothing to say). */
   hook(nodeId: string, body: unknown): Promise<Record<string, unknown>>;
 }
@@ -67,6 +70,17 @@ const planNode = z.object({
 const planShape = { nodes: z.array(planNode), notes: z.string().optional() };
 
 const askHumanShape = { question: z.string() };
+const reviewShape = {
+  reasoning: z.string().describe('Your reasoning about the work, written before you decide: what you checked and what you found.'),
+  verdict: z.enum(['pass', 'changes']).describe('"changes" when you raise at least one red flag, otherwise "pass".'),
+  findings: z.array(z.object({
+    title: z.string().describe('The problem in a few words.'),
+    detail: z.string().describe('What is wrong and why it matters.'),
+    severity: z.enum(['red', 'comment']).describe('"red" only for a defect you prove with a failing command; anything else is a comment.'),
+    command: z.string().optional().describe('Red flags: the evidence, one of the done checks, optionally followed by plain arguments (for example a test file), without shell operators. The kernel runs it in the worktree; it must fail.'),
+    file: z.string().optional(), line: z.number().int().optional(),
+  })).optional().describe('At most 30 findings; leave it empty when there are none.'),
+};
 const reportShape = {
   satisfied: z.boolean().describe('True when the goal is fully met.'),
   looping: z.boolean().describe('True if you are repeating yourself without new results.'),
@@ -119,10 +133,12 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
       inputSchema: { outcome: z.enum(['done', 'failed']), summary: z.string() },
     }, (a) => run(() => h.taskFinish(nodeId, a)));
   }
-  server.registerTool('ask_human', {
-    description: 'Ask the user a question when you are blocked by missing information. If the reply says "Your question was sent to the user", end your turn; you will be resumed with the answer. Otherwise the reply contains the answer.',
-    inputSchema: askHumanShape,
-  }, (a) => run(() => h.askHuman(nodeId, a)));
+  if (toolset === 'reviewer') {
+    server.registerTool('review_submit', {
+      description: 'Submit your review of the work: your reasoning first, then the verdict and the findings. Call it exactly once, then end your turn. A red flag needs a command as evidence; the kernel runs it, and a red flag whose command is missing, not allowed, passes or times out becomes a comment.',
+      inputSchema: reviewShape,
+    }, (a) => run(() => h.reviewSubmit(nodeId, a)));
+  }
   server.registerTool('permission', {
     description: 'Used by the CLI to ask the kernel whether a tool call may run. Not for you to call.',
     inputSchema: { tool_name: z.string(), input: z.record(z.string(), z.unknown()), tool_use_id: z.string().optional() },
@@ -135,6 +151,12 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
     description: 'Read one shared-memory entry in full by its id (for example c1, d2, f3).',
     inputSchema: { id: z.string() },
   }, (a) => run(() => h.memoryGet(nodeId, a)));
+  // A reviewer asks nobody, writes nothing to the shared memory and reports only its verdict.
+  if (toolset === 'reviewer') return server;
+  server.registerTool('ask_human', {
+    description: 'Ask the user a question when you are blocked by missing information. If the reply says "Your question was sent to the user", end your turn; you will be resumed with the answer. Otherwise the reply contains the answer.',
+    inputSchema: askHumanShape,
+  }, (a) => run(() => h.askHuman(nodeId, a)));
   server.registerTool('memory_write', {
     description: 'Record a fact, note or interface decision that other nodes of this task need. Entries you write are marked as not verified by the user and are shared only within this task. Never write that the user said or confirmed something: only the user can confirm. A decision needs a topic and a signature; to replace one of your own entries pass its id in supersedes, to propose that an entry of another node be dropped use invalidates (the user decides). Never include secrets such as API keys.',
     inputSchema: {

@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
-  GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, finishMerge,
-  headCommit, inspectRepo, mergeBranch, mergeInProgress, removeWorktree,
+  GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, diffText, finishMerge,
+  headCommit, inspectRepo, mergeBranch, mergeInProgress, removeUntracked, removeWorktree, restoreFiles, worktreeStatus,
 } from '../../src/git/git.js';
 import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
 
@@ -436,6 +436,66 @@ describe('identity fallback', () => {
     fs.writeFileSync(path.join(r.dir, 'f.txt'), 'f');
     expect((await commitAll(r.dir, 'no identity')).commit).toMatch(/^[0-9a-f]{40}$/);
     expect(g(r.dir, 'log', '-1', '--format=%an <%ae>')).toBe('Trellis <trellis@localhost>');
+  });
+});
+
+describe('review helpers', () => {
+  const put = (dir: string, files: Record<string, string>): void => {
+    for (const [rel, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), content);
+    }
+  };
+
+  test('worktreeStatus, restoreFiles, removeUntracked and diffText on a real repository', async () => {
+    const r = await makeTempRepo();
+    put(r.dir, { 'src/a b.txt': 'one\n', 'src/中文.txt': 'zh\n', 'gone.txt': 'g\n', 'staged.txt': 's\n' });
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'files');
+    const base = await headCommit(r.dir);
+    expect(await worktreeStatus(r.dir)).toEqual({ modified: [], deleted: [], untracked: [] });
+
+    // Modified (also staged), deleted, new files (one staged, one in a new directory, one in a build artefact directory).
+    put(r.dir, { 'src/a b.txt': 'changed\n', 'staged.txt': 'staged change\n', 'new dir/t 1.test.js': 'x', 'src/new.txt': 'n',
+      'added.txt': 'a', 'node_modules/pkg/index.js': 'm' });
+    fs.rmSync(path.join(r.dir, 'gone.txt'));
+    g(r.dir, 'add', 'staged.txt', 'added.txt');
+    const st = await worktreeStatus(r.dir);
+    expect(st).toEqual({
+      modified: ['src/a b.txt', 'staged.txt'], deleted: ['gone.txt'],
+      untracked: ['added.txt', 'new dir/t 1.test.js', 'node_modules/', 'src/new.txt'],
+    });
+
+    await restoreFiles(r.dir, [...st.modified, ...st.deleted]);
+    expect(fs.readFileSync(path.join(r.dir, 'src/a b.txt'), 'utf8')).toBe('one\n');
+    expect(fs.readFileSync(path.join(r.dir, 'staged.txt'), 'utf8')).toBe('s\n');
+    expect(fs.existsSync(path.join(r.dir, 'gone.txt'))).toBe(true);
+    await restoreFiles(r.dir, []);
+
+    await removeUntracked(r.dir, ['added.txt', 'new dir/t 1.test.js', 'src/new.txt']);
+    expect(await worktreeStatus(r.dir)).toEqual({ modified: [], deleted: [], untracked: ['node_modules/'] });
+    expect(fs.existsSync(path.join(r.dir, 'new dir'))).toBe(false); // emptied by the removal: gone too
+    expect(fs.existsSync(path.join(r.dir, 'src', '中文.txt'))).toBe(true);
+    await expect(removeUntracked(r.dir, ['../outside.txt'])).rejects.toThrow(/outside/);
+    await removeUntracked(r.dir, ['not-there.txt']);
+
+    // diffText: the full stat and the text, capped.
+    fs.rmSync(path.join(r.dir, 'node_modules'), { recursive: true });
+    put(r.dir,{ 'src/中文.txt': 'zh 改\n', 'big.txt': 'line\n'.repeat(2000) });
+    g(r.dir, 'add', '-A');
+    g(r.dir, 'commit', '-m', 'more');
+    const head = await headCommit(r.dir);
+    const d = await diffText(r.dir, base, head, 100_000);
+    expect(d.stat).toContain('src/中文.txt');
+    expect(d.stat).toContain('big.txt');
+    expect(d.stat).toMatch(/2 files changed/);
+    expect(d.text).toContain('+zh 改');
+    expect(d.truncated).toBe(false);
+    const capped = await diffText(r.dir, base, head, 500);
+    expect(capped.text).toHaveLength(500);
+    expect(capped.truncated).toBe(true);
+    expect(capped.stat).toBe(d.stat);
+    expect(await diffText(r.dir, head, head, 500)).toEqual({ stat: '', text: '', truncated: false });
   });
 });
 
