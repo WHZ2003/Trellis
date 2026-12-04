@@ -20,6 +20,10 @@
 // separated) and SessionStart (matcher `compact`) POST the hook input as JSON; a reply of
 // `{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}` reaches the model, and `{}` means nothing to
 // add. `--append-system-prompt-file <path>` adds the file's text to the system prompt. Both come before the variadic lists.
+// Session fork (Plan 5, verified 2026-12-03 on Claude Code 2.1.325, Windows): `--resume <id> --fork-session` starts a new session
+// (new session_id in system/init) that knows the original's history, in any working directory; the original is unchanged (its
+// history does not list the fork's question), also while a persistent process runs a long turn on it. It leaves a new session in
+// the CLI's own records, which this system never reads. haiku: about $0.009 per fork.
 import type { AdapterContext, CommandSpec, TurnRequest } from '../../core/types.js';
 import type { ProcSpec } from '../../proc/sessionProcess.js';
 
@@ -34,7 +38,10 @@ function claudeArgs(req: Omit<TurnRequest, 'prompt'>, ctx: AdapterContext): { ar
   const mode = req.autonomy === 'full' ? 'bypassPermissions' : req.autonomy === 'read' ? 'default' : 'acceptEdits';
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--permission-mode', mode];
-  if (req.resumeSessionId) args.push('--resume', req.resumeSessionId);
+  if (req.resumeSessionId) {
+    args.push('--resume', req.resumeSessionId);
+    if (req.forkSession) args.push('--fork-session');
+  }
   if (req.model) args.push('--model', req.model);
   if (req.mcp) {
     args.push('--mcp-config', JSON.stringify({ mcpServers: { [req.mcp.name]: { type: 'http', url: req.mcp.url } } }));

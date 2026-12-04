@@ -14,6 +14,9 @@
 //   FAKE_START_EXIT_FROM  on the n-th turn/start request, write "boom" to stderr and exit 1 without answering
 //   FAKE_EXIT_IN_TURN  after turn/started, write "boom" to stderr and exit 1
 //   FAKE_IGNORE_INTERRUPT  answer turn/interrupt with {} but keep the turn running
+//   FAKE_FORK_FILE     append {method:'thread/fork', ...params} of each thread/fork, and {method:'turn/start', threadId} of each
+//                      turn/start, to this file; thread/fork answers {thread:{id:'fork-1'}}
+//   FAKE_FORK_FAIL     answer thread/fork with an error (the text of the variable)
 //   FAKE_LOG           append {"pid","line"} to this file for every stdin line
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -137,7 +140,13 @@ function onRequest(msg) {
         approvalPolicy: params.approvalPolicy, approvalsReviewer: 'user', sandbox: { type: 'workspaceWrite' } } });
       return;
     }
+    case 'thread/fork':
+      if (env.FAKE_FORK_FILE) fs.appendFileSync(env.FAKE_FORK_FILE, JSON.stringify({ method, ...params }) + '\n');
+      if (env.FAKE_FORK_FAIL) { error(env.FAKE_FORK_FAIL); return; }
+      out({ id, result: { thread: { id: 'fork-1', turns: [] }, model: 'fake-model', cwd: params.cwd } });
+      return;
     case 'turn/start':
+      if (env.FAKE_FORK_FILE) fs.appendFileSync(env.FAKE_FORK_FILE, JSON.stringify({ method, threadId: params.threadId }) + '\n');
       starts += 1;
       if (starts >= startExitFrom) { process.stderr.write('boom', () => process.exit(1)); return; }
       if (starts >= startFailFrom) { error('turn refused'); return; }

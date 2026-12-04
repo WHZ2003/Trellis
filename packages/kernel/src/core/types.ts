@@ -31,6 +31,8 @@ export type AgentEvent =
 
 export interface TurnRequest {
   prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;
+  /** Claude only: with `resumeSessionId`, run on a copy of that session (`--fork-session`); the original is left unchanged. */
+  forkSession?: boolean;
   /** Kernel-internal: the node's MCP tool endpoint, extra allow-listed shell commands, and no CLI-native sub-agents. */
   mcp?: McpEndpoint; allowCommands?: string[]; noSubagents?: boolean;
   /** Claude only: the MCP tool (`mcp__<server>__<tool>`) that answers the CLI's permission prompts. */
