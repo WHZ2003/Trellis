@@ -4,8 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
-  GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, diffText, finishMerge, ignoredEntries,
-  headCommit, inspectRepo, mergeBranch, mergeInProgress, removeUntracked, removeWorktree, restoreFiles, worktreeStatus,
+  GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, diffText, dropUnfinishedOperations,
+  finishMerge, ignoredEntries, headCommit, inspectRepo, mergeBranch, mergeInProgress, removeUntracked, removeWorktree, restoreFiles,
+  unfinishedOperations, worktreeStatus,
 } from '../../src/git/git.js';
 import { checkPolicy } from '../../src/gate/policy.js';
 import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
@@ -523,6 +524,30 @@ describe('review helpers', () => {
     expect(await ignoredEntries(r.dir)).toEqual([]);
     put(r.dir, { '.env': 'x', 'build/a/b.js': 'x', 'src/run.log': 'x', 'src/keep.txt': 'x' });
     expect(await ignoredEntries(r.dir)).toEqual(['.env', 'build/', 'src/run.log']);
+  });
+
+  test('unfinishedOperations reports a stopped revert and sequence, and dropUnfinishedOperations ends them without moving HEAD', async () => {
+    const r = await makeTempRepo();
+    const git = (...args: string[]) => g(r.dir, '-c', 'commit.gpgsign=false', ...args);
+    const tryGit = (...args: string[]): void => { try { git(...args); } catch { /* the conflict stops it: wanted */ } };
+    expect(await unfinishedOperations(r.dir)).toEqual([]);
+    put(r.dir, { 'f.txt': 'one\n' });
+    git('add', '-A');
+    git('commit', '-q', '-m', 'one');
+    const first = await headCommit(r.dir);
+    put(r.dir, { 'f.txt': 'two\n' });
+    git('commit', '-q', '-am', 'two');
+    put(r.dir, { 'f.txt': 'three\n' });
+    git('commit', '-q', '-am', 'three');
+    const head = await headCommit(r.dir);
+    // Reverting two commits that touch the same lines stops on a conflict: a revert head and a sequence in progress.
+    tryGit('revert', '--no-edit', `${first}..HEAD~1`, 'HEAD');
+    const ops = await unfinishedOperations(r.dir);
+    expect(ops).toContain('revert');
+    expect(ops).toContain('sequencer');
+    await dropUnfinishedOperations(r.dir);
+    expect(await unfinishedOperations(r.dir)).toEqual([]);
+    expect(await headCommit(r.dir)).toBe(head);
   });
 });
 

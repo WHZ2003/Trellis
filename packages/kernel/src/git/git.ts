@@ -152,6 +152,38 @@ export async function resetHeadTo(dir: string, ref: string | null, commit: strin
   await gitOk(dir, ['reset', '-q', '--mixed', commit], `reset to ${commit}`);
 }
 
+/** A git operation that can be left unfinished in a worktree (a multi-commit cherry-pick or revert is `sequencer`). */
+export type GitOperation = 'merge' | 'cherry-pick' | 'revert' | 'rebase' | 'am' | 'sequencer';
+const OPERATION_HEADS: readonly [string, GitOperation][] = [['MERGE_HEAD', 'merge'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert']];
+
+/** The git operations left unfinished in `dir`'s worktree (a stopped merge, cherry-pick, revert, rebase or am), [] when none. */
+export async function unfinishedOperations(dir: string): Promise<GitOperation[]> {
+  const out: GitOperation[] = [];
+  for (const [ref, op] of OPERATION_HEADS) {
+    if ((await git(dir, ['rev-parse', '-q', '--verify', ref])).code === 0) out.push(op);
+  }
+  const [rebaseMerge, rebaseApply, sequencer] = (await gitOk(dir,
+    ['rev-parse', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply', '--git-path', 'sequencer'], 'find the operation state'))
+    .split(/\r?\n/).map((p) => path.resolve(dir, p.trim()));
+  if (rebaseMerge && fs.existsSync(rebaseMerge)) out.push('rebase');
+  if (rebaseApply && fs.existsSync(rebaseApply)) out.push(fs.existsSync(path.join(rebaseApply, 'applying')) ? 'am' : 'rebase');
+  if (sequencer && fs.existsSync(sequencer)) out.push('sequencer');
+  return out;
+}
+
+/**
+ * Ends the operations `unfinishedOperations` reports without moving HEAD or touching the working tree: a rebase or am is
+ * quit, a cherry-pick or revert sequence is quit, and the merge, cherry-pick and revert heads are deleted. The index may
+ * still hold the operation's changes; a reset (`resetHeadTo`) puts it back.
+ */
+export async function dropUnfinishedOperations(dir: string): Promise<void> {
+  const ops = await unfinishedOperations(dir);
+  if (ops.includes('rebase')) await git(dir, ['rebase', '--quit']);
+  if (ops.includes('am')) await git(dir, ['am', '--quit']);
+  if (ops.includes('sequencer')) await git(dir, ['cherry-pick', '--quit']);
+  for (const [ref, op] of OPERATION_HEADS) if (ops.includes(op)) await git(dir, ['update-ref', '-d', ref]);
+}
+
 /** Directories that only hold generated files: caches, installed dependencies, virtual environments. */
 const ARTEFACT_DIRS = new Set(['__pycache__', 'node_modules', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.venv', 'venv']);
 const BYTECODE = /\.py[co]$/;

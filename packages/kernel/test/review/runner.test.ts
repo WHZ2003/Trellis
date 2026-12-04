@@ -392,6 +392,56 @@ describe('ReviewRunner', () => {
     }
   }, T);
 
+  test('a reviewer that leaves a merge, cherry-pick or rebase unfinished: it is dropped, the worktree put back, the review discarded', async () => {
+    /** A branch from base with one commit: `file` set to `text`. */
+    const side = async (name: string, file: string, text: string): Promise<void> => {
+      const wt = tempWorktreePath(repoDir, `side ${name}`);
+      await addWorktree(repoDir, wt, { branch: name, base });
+      write(wt, file, text);
+      await commitAll(wt, name);
+    };
+    await side('side-clean', 'side.txt', 'from the side branch\n');
+    await side('side-conflict', 'lib.cjs', 'exports.add = (a, b) => a * b;\n');
+    const tryGit = (cwd: string, ...args: string[]): void => { try { git(cwd, ...args); } catch { /* a conflict stops it: wanted */ } };
+    const actions: Array<[string, (cwd: string) => void]> = [
+      ['merge', (cwd) => { git(cwd, 'merge', '-q', '--no-commit', '--no-ff', 'side-clean'); }],
+      ['conflict', (cwd) => { tryGit(cwd, 'merge', '-q', 'side-conflict'); }],
+      ['pick', (cwd) => { tryGit(cwd, 'cherry-pick', 'side-conflict'); }],
+      ['rebase', (cwd) => { tryGit(cwd, 'rebase', '-q', 'side-conflict'); }],
+    ];
+    const inProgress = (cwd: string): string[] => {
+      const out: string[] = [];
+      for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+        try { git(cwd, 'rev-parse', '-q', '--verify', ref); out.push(ref); } catch { /* absent */ }
+      }
+      for (const dir of ['rebase-merge', 'rebase-apply', 'sequencer']) {
+        if (fs.existsSync(path.resolve(cwd, git(cwd, 'rev-parse', '--git-path', dir)))) out.push(dir);
+      }
+      return out;
+    };
+    for (const [name, act] of actions) {
+      const { w, commit } = await mkWork({ key: `k-${name}` });
+      const home = git(w.cwd, 'symbolic-ref', 'HEAD');
+      let left: string[] = [];
+      const r = rig(async (input, runner) => {
+        act(input.node.cwd);
+        left = inProgress(input.node.cwd);
+        await runner.submit(input.node.id, PASS);
+        return {};
+      });
+      const res = await r.runner.review(w, commit, go());
+      expect(left.length, `${name}: the reviewer's action left something in progress`).toBeGreaterThan(0);
+      expect(res, name).toEqual({ status: 'error', error: "the reviewer changed the node's git history; the review was discarded" });
+      expect(inProgress(w.cwd), name).toEqual([]);
+      expect(git(w.cwd, 'symbolic-ref', 'HEAD'), name).toBe(home);
+      expect(git(w.cwd, 'rev-parse', home), name).toBe(commit);
+      expect(read(w.cwd, 'lib.cjs'), name).toBe(BUGGY);
+      expect(exists(w.cwd, 'side.txt'), name).toBe(false);
+      expect(await worktreeStatus(w.cwd), name).toEqual({ modified: [], deleted: [], untracked: [] });
+      expect(r.notices, name).toEqual([expect.stringMatching(/changed the git history of node/i)]);
+    }
+  }, T);
+
   test("a stop after the reviewer committed puts the node's branch back too", async () => {
     const { w, commit } = await mkWork();
     const home = git(w.cwd, 'symbolic-ref', 'HEAD');

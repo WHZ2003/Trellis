@@ -3,7 +3,8 @@ import type { McpEndpoint, NodeRecord, NodeStatus, ReviewFinding, TurnOutcome, V
 import { GATE_ENV } from '../gate/doneGate.js';
 import { runCheck, type CheckResult } from '../gate/runCheck.js';
 import {
-  diffText, headCommit, headRef, ignoredEntries, isBuildArtefact, removeUntracked, resetHeadTo, restoreFiles, worktreeStatus,
+  diffText, dropUnfinishedOperations, headCommit, headRef, ignoredEntries, isBuildArtefact, removeUntracked, resetHeadTo,
+  restoreFiles, unfinishedOperations, worktreeStatus,
 } from '../git/git.js';
 import { PAUSE, type TurnExecutor, type TurnInput } from '../graph/nodeRunner.js';
 import { briefTouchText, tag } from '../graph/prompts.js';
@@ -282,7 +283,7 @@ export class ReviewRunner {
     const { commit, baseline } = spot;
     if (await this.putBack(spot)) {
       const added = await this.tidy(w.cwd, baseline, true);
-      this.h.notice(`Review node ${keyOf(r)} changed the git history of node ${keyOf(w)} (a commit, checkout or reset). Trellis put the worktree back at ${commit.slice(0, 8)} and discarded the review.`);
+      this.h.notice(`Review node ${keyOf(r)} changed the git history of node ${keyOf(w)} (a commit, checkout or reset, or a merge, cherry-pick or rebase left unfinished). Trellis put the worktree back at ${commit.slice(0, 8)} and discarded the review.`);
       this.record(w, r, commit, roundNo, 'error', [], added, HISTORY_CHANGED);
       return { status: 'error', error: HISTORY_CHANGED };
     }
@@ -370,12 +371,18 @@ export class ReviewRunner {
   }
 
   /**
-   * True when the worktree's HEAD no longer stands where the review started (another commit, or off w's branch): it is put
-   * back there, on `home` at the commit under review, with the working tree left for `tidy` to undo.
+   * True when the worktree's HEAD no longer stands where the review started (another commit, or off w's branch), or a git
+   * operation is left unfinished there (a merge, cherry-pick, revert, rebase or am: the node's next commit would otherwise
+   * record it, a merge with a parent the reviewer chose). The operation is dropped and HEAD put back, on `home` at the
+   * commit under review, with the working tree left for `tidy` to undo. Throws when an operation could not be ended.
    */
   private async putBack(spot: Spot): Promise<boolean> {
-    if ((await headRef(spot.cwd)) === spot.home && (await headCommit(spot.cwd)) === spot.commit) return false;
+    const ops = await unfinishedOperations(spot.cwd);
+    if (ops.length === 0 && (await headRef(spot.cwd)) === spot.home && (await headCommit(spot.cwd)) === spot.commit) return false;
+    if (ops.length > 0) await dropUnfinishedOperations(spot.cwd);
     await resetHeadTo(spot.cwd, spot.home, spot.commit);
+    const left = await unfinishedOperations(spot.cwd);
+    if (left.length > 0) throw new Error(`could not end the unfinished ${left.join(', ')} left in the worktree`);
     return true;
   }
 
