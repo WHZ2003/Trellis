@@ -1,0 +1,156 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { NodeRecord, NodeStatus } from '../../src/core/types.js';
+import type { ControlAction, ControlReply } from '../../src/graph/control.js';
+import { chatAnswer, chatMessage, FINISH_WITHDRAWN, renderChatNote, tag } from '../../src/graph/prompts.js';
+import { StepIn, type StepInHost } from '../../src/graph/stepIn.js';
+import type { ChildReport } from '../../src/graph/summary.js';
+import { openDb, type Db } from '../../src/store/db.js';
+import { countMetrics, createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
+
+let tmp: string;
+let db: Db;
+let taskId: string;
+
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stepin-'));
+  db = openDb(path.join(tmp, 'ga.db'));
+  taskId = createTask(db, { title: 't', description: 'd', repoPath: tmp, mode: 'graph' }).id;
+});
+afterEach(() => { db.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+const PATH: Record<string, NodeStatus[]> = {
+  running: ['approved', 'queued', 'running'],
+  paused: ['approved', 'queued', 'running', 'paused'],
+  waiting_input: ['approved', 'queued', 'running', 'waiting_input'],
+};
+
+/** A node of the task with its own worktree, moved to `status`. */
+function node(parentId: string | null, key: string, depth: number, status: keyof typeof PATH): NodeRecord {
+  const n = createNode(db, { taskId, parentId, role: 'worker', vendor: 'claude', model: null, brief: `brief ${key}`, cwd: tmp, key, title: `Title ${key}`, depth });
+  for (const s of PATH[status]!) transitionNode(db, n.id, s);
+  return getNode(db, n.id)!;
+}
+
+/** A run whose parents, busy parents and child runs the test sets; it records the runs started. */
+interface Fake {
+  host: StepInHost;
+  parents: Set<string>;
+  busy: Set<string>;
+  reports: Map<string, ChildReport[]>;
+  launched: { nodeId: string; prompt: string; resume: boolean }[];
+  notices: string[];
+}
+
+function fake(): Fake {
+  const f: Omit<Fake, 'host'> = { parents: new Set(), busy: new Set(), reports: new Map(), launched: [], notices: [] };
+  const host: StepInHost = {
+    db, taskId, flow: null, handlers: null, ws: null, models: {},
+    isParent: (id) => f.parents.has(id),
+    parentBusy: (id) => f.busy.has(id),
+    finishing: () => false,
+    reportsFor: (id) => f.reports.get(id),
+    inFlight: () => false,
+    pauseRun: () => undefined,
+    dropMerge: () => 'none',
+    launch: (n, first) => { f.launched.push({ nodeId: n.id, ...first }); return true; },
+    interject: () => 'no_turn',
+    takeUndelivered: () => [],
+    release: async () => undefined,
+    quarantineMemory: () => undefined,
+    notice: (t) => { f.notices.push(t); },
+  };
+  return { ...f, host };
+}
+
+const say = async (steps: StepIn, a: ControlAction): Promise<ControlReply> => {
+  let reply: ControlReply | undefined;
+  await steps.receive(a, (r) => { reply = r; });
+  return reply!;
+};
+
+describe('StepIn per parent', () => {
+  it("the user's exchange with a child is noted for that child's parent only", async () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    const k = node(m.id, 'k', 1, 'running'); // a parent below the master
+    f.parents.add(m.id).add(k.id);
+    const g = node(k.id, 'g', 2, 'paused'); // k's child: the master's grandchild
+    const h = node(k.id, 'h', 2, 'waiting_input');
+    const a = node(m.id, 'a', 1, 'paused');
+    const steps = new StepIn(f.host);
+
+    expect(await say(steps, { kind: 'message', nodeId: g.id, text: 'hello g' })).toEqual({ ok: true, text: 'Node g continues with your message.' });
+    expect(steps.chatNoteFor(k.id)).toBe(renderChatNote([chatMessage('g', 'hello g')]));
+    expect(steps.chatNoteFor(m.id)).toBeUndefined();
+
+    expect(await say(steps, { kind: 'message', nodeId: a.id, text: 'hello a' })).toEqual({ ok: true, text: 'Node a continues with your message.' });
+    expect(steps.chatNoteFor(m.id)).toBe(renderChatNote([chatMessage('a', 'hello a')]));
+
+    // The user's answer to h's question: h continues with it, and k hears of the exchange.
+    steps.heard({ kind: 'human', nodeId: h.id, apply: () => ({ text: tag('user', 'yes'), note: chatAnswer('h', 'Proceed?', 'yes') }) });
+    expect(f.launched.map((l) => [l.nodeId, l.prompt])).toEqual([
+      [g.id, `brief g\n\n${tag('user', 'hello g')}`], [a.id, `brief a\n\n${tag('user', 'hello a')}`], [h.id, `brief h\n\n${tag('user', 'yes')}`],
+    ]);
+    expect(steps.chatNoteFor(k.id)).toBe(renderChatNote([chatMessage('g', 'hello g'), chatAnswer('h', 'Proceed?', 'yes')]));
+    expect(steps.chatNoteFor(m.id)).toBe(renderChatNote([chatMessage('a', 'hello a')]));
+
+    steps.chatSent(k.id);
+    expect(steps.chatNoteFor(k.id)).toBeUndefined();
+    expect(steps.chatNoteFor(m.id)).toBe(renderChatNote([chatMessage('a', 'hello a')]));
+  });
+
+  it("a decision on a parent's request lands in that parent's mail", () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    const k = node(m.id, 'k', 1, 'waiting_input'); // a parent below the master
+    f.parents.add(m.id).add(k.id);
+    const steps = new StepIn(f.host);
+
+    steps.heard({ kind: 'human', nodeId: k.id, apply: () => ({ text: 'k: your plan is approved' }) });
+    expect(steps.mailFor(k.id)).toEqual({ prompt: 'k: your plan is approved', fromUser: false });
+    expect(steps.mailFor(m.id)).toBeNull();
+    expect(f.launched).toEqual([]); // a parent hears it at its next turn; it is not continued like a child
+    expect(getNode(db, k.id)!.status).toBe('waiting_input');
+
+    steps.heard({ kind: 'human', nodeId: m.id, apply: () => ({ text: 'm: your rerun is approved' }) });
+    steps.finishSetAside(m.id);
+    expect(steps.mailFor(m.id)).toEqual({ prompt: `${tag('kernel', FINISH_WITHDRAWN)}\n\nm: your rerun is approved`, fromUser: false });
+    expect(steps.mailFor(k.id)).toEqual({ prompt: 'k: your plan is approved', fromUser: false });
+
+    steps.mailSent(k.id);
+    expect(steps.mailFor(k.id)).toBeNull();
+    expect(steps.mailFor(m.id)).not.toBeNull();
+    steps.mailSent(m.id);
+    expect(steps.mailFor(m.id)).toBeNull();
+  });
+
+  it("the user's message to any parent waits in that parent's mail; its other controls are refused", async () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    const k = node(m.id, 'k', 1, 'running');
+    f.parents.add(m.id).add(k.id);
+    f.busy.add(k.id);
+    const steps = new StepIn(f.host);
+
+    expect(await say(steps, { kind: 'message', nodeId: k.id, text: 'focus on the API' }))
+      .toEqual({ ok: true, text: 'Node k gets your message when its current turn ends.' });
+    expect(steps.mailFor(k.id)).toEqual({ prompt: tag('user', 'focus on the API'), fromUser: true });
+    expect(steps.mailFor(m.id)).toBeNull();
+    const toK = renderChatNote([chatMessage('k', 'focus on the API')]); // k's own parent hears of the exchange
+    expect(steps.chatNoteFor(m.id)).toBe(toK);
+    expect(steps.chatNoteFor(k.id)).toBeUndefined();
+    expect(await say(steps, { kind: 'message', nodeId: m.id, text: 'hurry' })).toEqual({ ok: true, text: 'The master is woken with your message.' });
+    expect(steps.mailFor(m.id)).toEqual({ prompt: tag('user', 'hurry'), fromUser: true });
+    expect(countMetrics(db, taskId).human_nudge).toBe(2);
+
+    expect(await say(steps, { kind: 'pause', nodeId: m.id }))
+      .toEqual({ ok: false, text: "the master can't be paused; cancel the task or message it instead" });
+    expect((await say(steps, { kind: 'pause', nodeId: k.id })).ok).toBe(false);
+    expect((await say(steps, { kind: 'revert', nodeId: k.id })).ok).toBe(false);
+    expect(f.launched).toEqual([]);
+    expect(steps.chatNoteFor(m.id)).toBe(toK); // the master has no parent to hear of the user's word to it
+  });
+});

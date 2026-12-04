@@ -164,10 +164,22 @@ class GraphRun implements StepInHost {
   }
   get db(): Db { return this.input.db; }
   get models(): Partial<Record<Vendor, string>> { return this.input.models; }
-  get finishing(): boolean { return (this.parents.get(this.masterId)?.finish ?? null) !== null; }
-  get masterBusy(): boolean { return this.coordinators.get(this.masterId)?.busy ?? false; }
-  /** Reports the master has not heard yet. */
-  get reports(): ChildReport[] { return this.root.reports; }
+  /** A parent node is one with a coordinator: the master, once the run is set up. */
+  isParent(nodeId: string): boolean { return this.coordinators.has(nodeId); }
+  parentBusy(nodeId: string): boolean { return this.coordinators.get(nodeId)?.busy ?? false; }
+  /** The node or a parent above it has a finish request: the master's covers every node of the task. */
+  finishing(nodeId: string): boolean {
+    for (let id: string | null = nodeId; id !== null; id = getNode(this.db, id)?.parentId ?? null) {
+      if (this.parents.get(id)?.finish) return true;
+    }
+    return false;
+  }
+  reportsFor(parentId: string): ChildReport[] | undefined { return this.coordinators.get(parentId)?.reports; }
+  /** Nothing merges into a parent while its turn is in flight, nor into one without a coordinator. */
+  private parentIdle(parentId: string): boolean {
+    const c = this.coordinators.get(parentId);
+    return c !== undefined && !c.busy;
+  }
   /** The master's coordinator (the root parent's); exists once the run is set up. */
   private get root(): Coordinator { return this.coordinators.get(this.masterId)!; }
   inFlight(nodeId: string): boolean { return this.runs.has(nodeId); }
@@ -416,26 +428,22 @@ class GraphRun implements StepInHost {
   }
 
   /**
-   * After each event, while the master is idle: merge passed children; a conflict is handed to the master for one
-   * turn (the merge waits in its worktree). Then start reopened and ready nodes, and wake the master if it is idle (its
-   * coordinator decides with what).
+   * After each event: merge passed children into each idle parent; a conflict is handed to its parent for one turn
+   * (the merge waits in that parent's worktree). Then start reopened and ready nodes, and wake the master if it is idle
+   * (its coordinator decides with what).
    */
   private async step(): Promise<Ending | null> {
     this.registry!.releaseEnded();
-    const root = this.root;
-    if (!root.busy) {
-      const conflict = await this.merges!.drain();
-      if (conflict) {
-        const ending = root.conflict(conflict.key, conflict.files);
-        if (ending) return ending;
-      }
+    for (const c of await this.merges!.drain((id) => this.parentIdle(id))) {
+      const ending = this.coordinators.get(c.parentId)!.conflict(c.key, c.files);
+      if (ending) return ending;
     }
     this.registry!.releaseEnded(); // a merge that just finished made its child `done`: its ownership ends before the next nodes claim theirs
     if (!this.ac.signal.aborted) {
       for (const [id, message] of this.reopenQueue.splice(0)) this.reopen(id, message);
       for (const id of readyToStart(this.schedNodes(), this.limits.maxParallel)) await this.startNode(id);
     }
-    return root.wake();
+    return this.root.wake();
   }
 
   /**
@@ -473,21 +481,17 @@ class GraphRun implements StepInHost {
       .then((outcome) => this.queue.push({ kind: 'parent', nodeId, outcome })));
   }
 
-  /**
-   * What a coordinator uses of this run. The user's mail and chat note are the master's only: no other parent has
-   * a coordinator yet.
-   */
+  /** What a coordinator uses of this run: each parent has its own mail and chat note from the user. */
   private coordinatorHost(): CoordinatorHost {
-    const isRoot = (id: string): boolean => id === this.masterId;
     return {
       db: this.db, taskId: this.taskId, limits: this.limits, human: this.input.human, signal: this.ac.signal,
       startTurn: (id, prompt) => this.startTurn(id, prompt),
       schedNodes: () => this.schedNodes(),
-      mail: (id) => (isRoot(id) ? this.steps.masterMail : null),
-      mailSent: (id) => { if (isRoot(id)) this.steps.mailSent(); },
-      finishSetAside: (id) => { if (isRoot(id)) this.steps.finishSetAside(); },
-      chatNote: (id) => (isRoot(id) ? this.steps.chatNote : undefined),
-      chatSent: (id) => { if (isRoot(id)) this.steps.chatSent(); },
+      mail: (id) => this.steps.mailFor(id),
+      mailSent: (id) => this.steps.mailSent(id),
+      finishSetAside: (id) => this.steps.finishSetAside(id),
+      chatNote: (id) => this.steps.chatNoteFor(id),
+      chatSent: (id) => this.steps.chatSent(id),
       requestPending: (id) => this.flow?.pending(id) ?? false,
       childPaused: (parentId) => this.childPaused(parentId),
       stopped: () => this.stopReason !== null,

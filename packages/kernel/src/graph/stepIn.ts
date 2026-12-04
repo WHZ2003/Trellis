@@ -18,17 +18,18 @@ import type { TaskWorkspace } from './workspace.js';
 export interface StepInHost {
   readonly db: Db;
   readonly taskId: string;
-  readonly masterId: string;
   readonly flow: HumanFlow | null;
   readonly handlers: HandlerContext | null;
   readonly ws: TaskWorkspace | null;
   readonly models: Partial<Record<Vendor, string>>;
-  /** Reports the master has not heard yet. */
-  readonly reports: ChildReport[];
-  /** The master has finished the task: nothing more may start. */
-  readonly finishing: boolean;
-  /** The master's turn is in flight. */
-  readonly masterBusy: boolean;
+  /** The node plans and coordinates children of its own (the master, or a node that delegates): it has turns, not runs. */
+  isParent(nodeId: string): boolean;
+  /** The parent's turn is in flight. */
+  parentBusy(nodeId: string): boolean;
+  /** The node, or a parent above it, has finished (the master's finish is the whole task's): nothing more may start there. */
+  finishing(nodeId: string): boolean;
+  /** The reports the parent has not heard yet; undefined for a node that is not a parent. */
+  reportsFor(parentId: string): ChildReport[] | undefined;
   /** The child's run (turn or checks) is in flight: its result has not been handled by the loop yet. */
   inFlight(nodeId: string): boolean;
   /** Stops the child's run in flight (an abort with reason PAUSE): it settles `paused` unless it got further first. */
@@ -75,20 +76,21 @@ export function endReviewNodes(db: Db, nodeId: string): void {
 
 /**
  * What the user says to nodes, and how it reaches them (§7.5, R9, R10): the user's step-in controls, the answers and
- * decisions on nodes' requests, and the record of the user's exchanges with children that the master gets at its
- * next wake-up. Words for the master always reach it as its next turn, once its turn in flight (never cut short) has
- * ended, whatever the barrier (R10). A child in the middle of a turn gets the user's message in that very turn (D3:
- * `interject`); otherwise words for a child reach it when it continues its session. A control for a child whose run
- * is in flight (and a message that could not go into its turn) waits until the loop has handled that run's result
- * (stopping the run first, except for resume), and is then applied to the node as it is at that moment.
+ * decisions on nodes' requests, and the record of the user's exchanges with a node that the node's own parent gets at
+ * its next wake-up. Words for a parent (the master, or a node that delegates) always reach it as its next turn, once
+ * its turn in flight (never cut short) has ended, whatever the barrier (R10). A child in the middle of a turn gets the
+ * user's message in that very turn (D3: `interject`); otherwise words for a child reach it when it continues its
+ * session. A control for a child whose run is in flight (and a message that could not go into its turn) waits until
+ * the loop has handled that run's result (stopping the run first, except for resume), and is then applied to the node
+ * as it is at that moment.
  */
 export class StepIn {
-  /** For the master's next turn: the user's messages and the user's decisions on its requests. */
-  private readonly inbox: { text: string; user: boolean }[] = [];
-  /** R11: the master's task_finish was set aside for this mail; the mail says so. */
-  private finishWithdrawn = false;
-  /** The user's exchanges with children since the master's last wake-up. */
-  private readonly chat: string[] = [];
+  /** For each parent's next turn (by parent id): the user's messages and the user's decisions on its requests. */
+  private readonly inbox = new Map<string, { text: string; user: boolean }[]>();
+  /** R11: the parents whose finish was set aside for their mail; the mail says so. */
+  private readonly finishWithdrawn = new Set<string>();
+  /** The user's exchanges with each parent's children since that parent's last wake-up, by parent id. */
+  private readonly chat = new Map<string, string[]>();
   /** Answers for children whose run was in flight when they came: delivered when the run settles. */
   private readonly held = new Map<string, string>();
   /**
@@ -103,24 +105,28 @@ export class StepIn {
 
   constructor(private readonly run: StepInHost) {}
 
-  /** The master's next turn, when the user has something for it: the prompt, and whether the user wrote any of it. */
-  get masterMail(): { prompt: string; fromUser: boolean } | null {
-    if (this.inbox.length === 0) return null;
-    const note = this.finishWithdrawn ? tag('kernel', FINISH_WITHDRAWN) : undefined;
-    return { prompt: joined(note, ...this.inbox.map((m) => m.text)), fromUser: this.inbox.some((m) => m.user) };
+  /** The parent's next turn, when the user has something for it: the prompt, and whether the user wrote any of it. */
+  mailFor(parentId: string): { prompt: string; fromUser: boolean } | null {
+    const inbox = this.inbox.get(parentId) ?? [];
+    if (inbox.length === 0) return null;
+    const note = this.finishWithdrawn.has(parentId) ? tag('kernel', FINISH_WITHDRAWN) : undefined;
+    return { prompt: joined(note, ...inbox.map((m) => m.text)), fromUser: inbox.some((m) => m.user) };
   }
-  /** The master's turn with its mail has started. */
-  mailSent(): void {
-    this.inbox.length = 0;
-    this.finishWithdrawn = false;
+  /** The parent's turn with its mail has started. */
+  mailSent(parentId: string): void {
+    this.inbox.delete(parentId);
+    this.finishWithdrawn.delete(parentId);
   }
-  /** R11: the master's task_finish was set aside because this mail came first; the mail starts with a note saying so. */
-  finishSetAside(): void { this.finishWithdrawn = true; }
+  /** R11: the parent's finish was set aside because its mail came first; the mail starts with a note saying so. */
+  finishSetAside(parentId: string): void { this.finishWithdrawn.add(parentId); }
 
-  /** The note on the user's exchanges with children for the master's next wake-up, if there were any. */
-  get chatNote(): string | undefined { return this.chat.length > 0 ? renderChatNote(this.chat) : undefined; }
-  /** The wake-up with the note has started. */
-  chatSent(): void { this.chat.length = 0; }
+  /** The note on the user's exchanges with the parent's children for its next wake-up, if there were any. */
+  chatNoteFor(parentId: string): string | undefined {
+    const chat = this.chat.get(parentId) ?? [];
+    return chat.length > 0 ? renderChatNote(chat) : undefined;
+  }
+  /** The parent's wake-up with the note has started. */
+  chatSent(parentId: string): void { this.chat.delete(parentId); }
 
   /** R9: the child's question is open, or its answer waits to be delivered: its turn's end does not lead to its gate. */
   awaitsAnswer(nodeId: string): boolean {
@@ -133,9 +139,9 @@ export class StepIn {
   }
 
   /**
-   * A request of a node was settled (R9): the master hears the decision at its next turn; a child continues its
+   * A request of a node was settled (R9): a parent hears the decision at its next turn; a child continues its
    * session with the answer, once its run in flight (if any) has settled. A child that failed or was stopped
-   * meanwhile gets nothing: its requests were withdrawn.
+   * meanwhile gets nothing: its requests were withdrawn. The exchange is noted for the asking node's own parent.
    */
   heard(ev: HumanEvent): void {
     let d: Delivery | null;
@@ -149,12 +155,12 @@ export class StepIn {
       d = { text: tag('kernel', `The user's reply to your request could not be processed (${why}). Make the request again if you still need it.`) };
     }
     if (!d) return;
-    if (d.note) this.chat.push(d.note);
-    if (ev.nodeId === this.run.masterId) {
-      this.inbox.push({ text: d.text, user: false });
+    const node = getNode(this.run.db, ev.nodeId)!;
+    if (d.note) this.noteFor(node, d.note);
+    if (this.run.isParent(node.id)) {
+      this.mail(node.id, { text: d.text, user: false });
       return;
     }
-    const node = getNode(this.run.db, ev.nodeId)!;
     if (this.run.inFlight(node.id)) this.held.set(node.id, joined(this.held.get(node.id), d.text));
     else if (node.status === 'waiting_input' || node.status === 'paused') this.continueChild(node, d.text);
   }
@@ -162,7 +168,7 @@ export class StepIn {
   /**
    * A child's run settled and the loop handled its result. The user's messages that went into its turn but never
    * reached it (D3) lead its next continuation when it is paused or waits for an answer; otherwise the user is told
-   * they were not delivered, and so is the master. A failed or canceled child's open requests are withdrawn; the
+   * they were not delivered, and so is its parent. A failed or canceled child's open requests are withdrawn; the
    * controls that waited for the run are applied, in order, to the node as it is now; a child left waiting whose
    * answer came meanwhile continues.
    */
@@ -215,8 +221,8 @@ export class StepIn {
     const a = q.action;
     const node = getNode(run.db, a.nodeId);
     if (!node || node.taskId !== run.taskId) return answer(refuse(`no node ${a.nodeId} in this task`));
-    if (run.finishing) return answer(refuse('the task is finishing'));
-    if (node.id === run.masterId) return answer(this.toMaster(q));
+    if (run.finishing(node.id)) return answer(refuse('the task is finishing'));
+    if (run.isParent(node.id)) return answer(this.toParent(node, q));
     if (node.kind === 'review') return answer(this.toReview(node, q));
     if (supersededIds(listNodes(run.db, run.taskId)).has(node.id)) return answer(refuse(`node ${label(node)} has a newer version; use that one`));
     if (run.inFlight(node.id)) {
@@ -239,7 +245,7 @@ export class StepIn {
     if (this.waiting.has(node.id) || (run.flow?.pending(node.id, 'question') ?? false)) return null;
     if (run.interject(node.id, texts.map((t) => tag('user', t)).join('\n\n')) !== 'sent') return null;
     const key = label(node);
-    for (const text of texts) this.chat.push(chatMessage(key, text));
+    for (const text of texts) this.noteFor(node, chatMessage(key, text));
     return ok(`Node ${key} got your message during its current turn.`);
   }
 
@@ -278,19 +284,30 @@ export class StepIn {
     return ok(`Node ${label(node)} got your message during its current review.`);
   }
 
-  /** A message waits for the master's turn in flight to end, or wakes the idle master at once (R10: no cut short). */
-  private toMaster(q: Queued): ControlReply {
+  /**
+   * A message for a parent (the master, or a node that delegates) waits for its turn in flight to end, or wakes the
+   * idle parent at once (R10: no cut short); its own parent, if it has one, hears of it. Every other control is
+   * refused: a parent has turns, not a run.
+   */
+  private toParent(node: NodeRecord, q: Queued): ControlReply {
     const { run } = this;
     const a = q.action;
+    const root = node.parentId === null;
+    const key = label(node);
     if (a.kind !== 'message') {
       const verb = { pause: 'paused', resume: 'resumed', rerun: 'rerun', revert: 'reverted' }[a.kind];
-      return refuse(`the master can't be ${verb}; cancel the task or message it instead`);
+      // Task 8 settles what the user may do to a node that delegates, and its wording.
+      return refuse(root ? `the master can't be ${verb}; cancel the task or message it instead`
+        : `node ${key} leads sub-nodes and can't be ${verb}; message it instead`);
     }
     for (const text of q.texts) {
-      this.inbox.push({ text: tag('user', text), user: true });
-      recordMetric(run.db, { taskId: run.taskId, nodeId: run.masterId, kind: 'human_nudge' });
+      this.mail(node.id, { text: tag('user', text), user: true });
+      if (!root) this.noteFor(node, chatMessage(key, text));
+      recordMetric(run.db, { taskId: run.taskId, nodeId: node.id, kind: 'human_nudge' });
     }
-    return ok(run.masterBusy ? 'The master gets your message when its current turn ends.' : 'The master is woken with your message.');
+    const busy = run.parentBusy(node.id);
+    if (root) return ok(busy ? 'The master gets your message when its current turn ends.' : 'The master is woken with your message.');
+    return ok(busy ? `Node ${key} gets your message when its current turn ends.` : `Node ${key} is woken with your message.`);
   }
 
   private toChild(node: NodeRecord, q: Queued, parked: boolean): Promise<ControlReply> | ControlReply {
@@ -308,7 +325,7 @@ export class StepIn {
   private between(node: NodeRecord): string | null {
     const key = label(node);
     if (node.status === 'verifying') return `node ${key} passed its checks and is being merged`;
-    // Out of its run yet `running`: the master reopened it in its turn in flight.
+    // Out of its run yet `running`: its parent reopened it in its turn in flight.
     if (node.status === 'running') return `node ${key} continues after the master's turn; try again then`;
     if (NOT_STARTED.has(node.status)) return `node ${key} has not started yet`;
     return null;
@@ -343,12 +360,12 @@ export class StepIn {
         : node.cwd === '' ? `node ${key} never got a worktree; use rerun` : null);
     if (why) return refuse(why);
     const question = run.flow?.answer(node.id, texts.join('\n\n')) ?? null;
-    if (question === null) for (const text of texts) this.chat.push(chatMessage(key, text));
-    else this.chat.push(chatAnswer(key, question, texts.join('\n\n')));
+    if (question === null) for (const text of texts) this.noteFor(node, chatMessage(key, text));
+    else this.noteFor(node, chatAnswer(key, question, texts.join('\n\n')));
     const reopen = node.status === 'done' || node.status === 'failed';
     let current = node;
     if (reopen) {
-      // The reports the master has not heard yet stay: what was merged was merged (R10).
+      // The reports its parent has not heard yet stay: what was merged was merged (R10).
       current = updateNode(run.db, node.id, { gateAttempts: 0, error: null });
       recordMetric(run.db, { taskId: run.taskId, nodeId: node.id, kind: 'reopen' });
     }
@@ -358,7 +375,7 @@ export class StepIn {
 
   /**
    * A new version of the child with the user's edits (no approval needed): a new branch from the parent's current
-   * commit, like the master's node_rerun. A paused or waiting old version ends `canceled`.
+   * commit, like a parent's node_rerun. A paused or waiting old version ends `canceled`.
    */
   private rerun(node: NodeRecord, edits: RerunEdits): ControlReply {
     const { run } = this;
@@ -381,12 +398,12 @@ export class StepIn {
       vendor, model, note: edits.note, doneCommands: edits.doneCommands, from: 'user', role: edits.role, brief: edits.brief,
     }, false);
     const changed = Object.keys(edits).filter((k) => k !== 'note');
-    this.chat.push(`The user reran ${key} as version ${next.version}${changed.length > 0 ? ` (changed: ${changed.join(', ')})` : ''}.`);
+    this.noteFor(node, `The user reran ${key} as version ${next.version}${changed.length > 0 ? ` (changed: ${changed.join(', ')})` : ''}.`);
     return ok(`Node ${key} runs again as version ${next.version}.`);
   }
 
   /**
-   * Discards an unmerged child's work: it ends `canceled`, its worktree and branch are removed, the master is told.
+   * Discards an unmerged child's work: it ends `canceled`, its worktree and branch are removed, its parent is told.
    * A child waiting for its merge is taken out of the merge queue first; one whose merge conflict is being resolved
    * cannot be reverted.
    */
@@ -404,7 +421,7 @@ export class StepIn {
     const reverted = this.stop(node, REVERTED);
     await run.release(node.id); // D2: its session ends with it, and before its worktree goes
     const problems = await run.ws!.discard(node.id, node.branch);
-    this.forgetReports(node.id);
+    this.forgetReports(node);
     const all = listNodes(run.db, run.taskId);
     const doomed = new Set([node.id]);
     for (let grew = true; grew;) {
@@ -412,8 +429,8 @@ export class StepIn {
       for (const n of all) if (n.parentId !== null && doomed.has(n.parentId) && !doomed.has(n.id)) { doomed.add(n.id); grew = true; }
     }
     run.quarantineMemory([...doomed]);
-    run.reports.push(buildChildReport({ node: reverted, changedFiles: [], gate: null, error: REVERTED, status: 'canceled' }));
-    this.chat.push(`The user reverted ${key}: its worktree and branch were removed and its work discarded.`);
+    this.reportsOfParent(node)?.push(buildChildReport({ node: reverted, changedFiles: [], gate: null, error: REVERTED, status: 'canceled' }));
+    this.noteFor(node, `The user reverted ${key}: its worktree and branch were removed and its work discarded.`);
     return ok(problems.length === 0 ? `Node ${key} is reverted: its worktree and branch are removed.`
       : `Node ${key} is reverted, but Trellis could not remove ${problems.join(' or ')}.`);
   }
@@ -439,12 +456,12 @@ export class StepIn {
 
   /**
    * The user's messages (`tagged`) went into the child's turn but never reached it: its run stopped (`status`) first.
-   * The user is told, and the master hears it with the chat.
+   * The user is told, and the child's parent hears it with the chat.
    */
   private notDelivered(node: NodeRecord, status: string, tagged: string[]): void {
     const key = label(node);
     this.run.notice(`Your message to node ${key} was not delivered because its run stopped (${status}).`);
-    this.chat.push(chatUndelivered(key, status, tagged));
+    this.noteFor(node, chatUndelivered(key, status, tagged));
   }
 
   /** Ends a child out of its run (paused, waiting, failed, or waiting for its merge) as `canceled`, with its requests. */
@@ -464,9 +481,29 @@ export class StepIn {
     return stopped;
   }
 
-  /** Drops what the master has not heard yet about a reverted node: its canceled report replaces it. */
-  private forgetReports(nodeId: string): void {
-    const { reports } = this.run;
-    for (let i = reports.length - 1; i >= 0; i--) if (reports[i]!.nodeId === nodeId) reports.splice(i, 1);
+  /** Drops what its parent has not heard yet about a reverted node: its canceled report replaces it. */
+  private forgetReports(node: NodeRecord): void {
+    const reports = this.reportsOfParent(node) ?? [];
+    for (let i = reports.length - 1; i >= 0; i--) if (reports[i]!.nodeId === node.id) reports.splice(i, 1);
+  }
+
+  /** The reports the node's parent has not heard yet; undefined for the master, which has no parent. */
+  private reportsOfParent(node: NodeRecord): ChildReport[] | undefined {
+    return node.parentId === null ? undefined : this.run.reportsFor(node.parentId);
+  }
+
+  /** For the parent's next turn. */
+  private mail(parentId: string, m: { text: string; user: boolean }): void {
+    const inbox = this.inbox.get(parentId);
+    if (inbox) inbox.push(m);
+    else this.inbox.set(parentId, [m]);
+  }
+
+  /** A line on the user's exchange with `node`, for the next wake-up of the node's own parent (§7.5); the master has none. */
+  private noteFor(node: NodeRecord, line: string): void {
+    if (node.parentId === null) return;
+    const chat = this.chat.get(node.parentId);
+    if (chat) chat.push(line);
+    else this.chat.set(node.parentId, [line]);
   }
 }

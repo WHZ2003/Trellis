@@ -50,15 +50,21 @@ export async function mergeChild(ctx: MergeContext, parent: NodeRecord, child: N
   return r;
 }
 
+/** A child's merge into its parent's worktree conflicted: the merge is left in progress there for the parent. */
+export interface MergeConflict { parentId: string; key: string; files: string[] }
+
 /**
- * Children that passed their gate, merged into their parent one at a time while the parent has no turn running.
- * A conflict stays in progress in the parent's worktree for the parent to resolve in a turn of its own; the queue
- * waits until that merge is completed, or abandoned when the run ends. Every merge ends with the child `done`
- * (summary written) or `failed`, and its report handed to `settled`.
+ * Children that passed their gate, merged into their parent one at a time while that parent has no turn running.
+ * Each parent has its own queue. A conflict stays in progress in the parent's worktree for the parent to resolve in
+ * a turn of its own; that parent's queue waits until the merge is completed, or abandoned when the run ends, while
+ * the queues of other parents go on. Every merge ends with the child `done` (summary written) or `failed`, and its
+ * report handed to `settled`.
  */
 export class ChildMerges {
-  private readonly queue: PassedRun[] = [];
-  private conflict: PassedRun | null = null;
+  /** Children waiting for their merge, by parent id, in the order they passed. */
+  private readonly queues = new Map<string, PassedRun[]>();
+  /** The merge each parent is resolving (left in progress in its worktree), by parent id. */
+  private readonly conflicts = new Map<string, PassedRun>();
   /** Parents whose unfinished merge could not be aborted: nothing more is merged into them. */
   private readonly unfinished = new Set<string>();
 
@@ -66,20 +72,70 @@ export class ChildMerges {
     private readonly settled: (child: NodeRecord, report: ChildReport) => Promise<void>) {}
 
   push(run: PassedRun): void {
-    this.queue.push(run);
+    const parentId = getNode(this.ctx.db, run.nodeId)!.parentId!;
+    const queue = this.queues.get(parentId);
+    if (queue) queue.push(run);
+    else this.queues.set(parentId, [run]);
   }
 
   /**
-   * Call only while the parent is idle. Completes the conflict the parent was resolving (commit when no markers
-   * remain, else abort), then merges queued children until none is left (null) or one conflicts: that merge
-   * stays in progress and is returned.
+   * Merges into each parent that `idle` says has no turn running; a parent that has one is left as it is. For each:
+   * completes the conflict it was resolving (commit when no markers remain, else abort), then merges its queued
+   * children until none is left or one conflicts: that merge stays in progress and is returned, at most one per parent.
    */
-  async drain(): Promise<{ key: string; files: string[] } | null> {
-    if (this.conflict) {
-      const { nodeId, result } = this.conflict;
-      this.conflict = null;
-      const child = getNode(this.ctx.db, nodeId)!;
-      const parent = getNode(this.ctx.db, child.parentId!)!;
+  async drain(idle: (parentId: string) => boolean): Promise<MergeConflict[]> {
+    const found: MergeConflict[] = [];
+    for (const parentId of new Set([...this.conflicts.keys(), ...this.queues.keys()])) {
+      if (!idle(parentId)) continue;
+      const conflict = await this.drainParent(parentId);
+      if (conflict) found.push({ parentId, ...conflict });
+    }
+    return found;
+  }
+
+  /**
+   * Takes a child out before its merge (the user reverted it): `dropped` when it was waiting in a queue, `merging`
+   * while its merge conflict is in progress (it stays), `none` when it is not here.
+   */
+  withdraw(nodeId: string): 'dropped' | 'merging' | 'none' {
+    for (const run of this.conflicts.values()) if (run.nodeId === nodeId) return 'merging';
+    for (const [parentId, queue] of this.queues) {
+      const i = queue.findIndex((r) => r.nodeId === nodeId);
+      if (i < 0) continue;
+      queue.splice(i, 1);
+      if (queue.length === 0) this.queues.delete(parentId);
+      return 'dropped';
+    }
+    return 'none';
+  }
+
+  /**
+   * The run is ending: every merge still waiting for its parent's resolution is aborted, leaving the parents'
+   * worktrees clean. Throws once all were tried, naming the worktrees whose merge could not be aborted.
+   */
+  async abandon(): Promise<void> {
+    const errors: string[] = [];
+    for (const parentId of [...this.conflicts.keys()]) {
+      this.conflicts.delete(parentId);
+      try {
+        await this.abortUnfinished(getNode(this.ctx.db, parentId)!);
+      } catch (e) {
+        errors.push(errText(e));
+      }
+    }
+    if (errors.length > 0) throw new Error(errors.join('; '));
+  }
+
+  /**
+   * One idle parent: completes the conflict it was resolving, then merges its queue until it is empty (null) or a
+   * merge conflicts (returned; it waits in the parent's worktree).
+   */
+  private async drainParent(parentId: string): Promise<{ key: string; files: string[] } | null> {
+    const pending = this.conflicts.get(parentId);
+    if (pending) {
+      this.conflicts.delete(parentId);
+      const child = getNode(this.ctx.db, pending.nodeId)!;
+      const parent = getNode(this.ctx.db, parentId)!;
       let error: string | null = null;
       try {
         const done = await finishMerge(parent.cwd, mergeMessage(child));
@@ -94,33 +150,16 @@ export class ChildMerges {
           error += `; ${errText(e)}`;
         }
       }
-      await this.settle(child, result, error);
+      await this.settle(child, pending.result, error);
     }
-    for (let run = this.queue.shift(); run; run = this.queue.shift()) {
+    const queue = this.queues.get(parentId);
+    if (!queue) return null;
+    for (let run = queue.shift(); run; run = queue.shift()) {
       const conflict = await this.merge(run);
       if (conflict) return conflict;
     }
+    if (queue.length === 0 && this.queues.get(parentId) === queue) this.queues.delete(parentId);
     return null;
-  }
-
-  /**
-   * Takes a child out before its merge (the user reverted it): `dropped` when it was waiting in the queue, `merging`
-   * while its merge conflict is in progress (it stays), `none` when it is not here.
-   */
-  withdraw(nodeId: string): 'dropped' | 'merging' | 'none' {
-    if (this.conflict?.nodeId === nodeId) return 'merging';
-    const i = this.queue.findIndex((r) => r.nodeId === nodeId);
-    if (i < 0) return 'none';
-    this.queue.splice(i, 1);
-    return 'dropped';
-  }
-
-  /** The run is ending: a merge still waiting for its resolution is aborted, leaving the parent's worktree clean. */
-  async abandon(): Promise<void> {
-    if (!this.conflict) return;
-    const parent = getNode(this.ctx.db, getNode(this.ctx.db, this.conflict.nodeId)!.parentId!)!;
-    this.conflict = null;
-    await this.abortUnfinished(parent);
   }
 
   /** Aborts the merge in progress in the parent's worktree, if any. A failed abort is remembered for that parent. */
@@ -146,7 +185,7 @@ export class ChildMerges {
         const merged = this.unfinished.has(parent.id) ? refuseUnfinished(this.ctx, child) : await mergeChild(this.ctx, parent, child);
         if (!merged.ok && 'refused' in merged) error = merged.refused;
         else if (!merged.ok) {
-          this.conflict = run;
+          this.conflicts.set(parent.id, run);
           return { key: label(child), files: merged.conflicts };
         }
       } catch (e) {
