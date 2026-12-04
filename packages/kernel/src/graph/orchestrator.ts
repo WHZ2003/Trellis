@@ -319,15 +319,15 @@ class GraphRun implements StepInHost {
   }
 
   /**
-   * Renews the status lease of the master, of every child with a run in flight and of the review nodes inside those
-   * runs (a review runs within the run of the node it reviews). The master counts while the run is live, not only while
-   * it has a turn: it works as long as the kernel waits for its children. A node that stops being renewed (the kernel
-   * died or hung) reads as lost once its lease runs out.
+   * Renews the status lease of every node of the task that is not over, work and review nodes alike, while this run is
+   * live: not only those with a run in flight. The master works as long as the kernel waits for its children, and a child
+   * that passed stays `verifying` (working) until its merge, which waits while the master has a turn; its leases must
+   * keep protecting its paths meanwhile. A node that stops being renewed (the kernel died or hung) reads as lost once its
+   * lease runs out.
    */
   private heartbeat(): void {
     try {
-      const nodes = listNodes(this.db, this.taskId).filter((n) => !isTerminal(n.status) && (n.id === this.masterId
-        || this.runs.has(n.id) || (n.kind === 'review' && n.parentId !== null && this.runs.has(n.parentId))));
+      const nodes = listNodes(this.db, this.taskId).filter((n) => !isTerminal(n.status));
       beat(this.db, nodes, this.now());
     } catch { /* a failing heartbeat must not break the run; the lease just runs out */ }
   }

@@ -6,7 +6,7 @@ import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.j
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
 import type { ToolHandlers } from '../../src/mcp/toolServer.js';
-import { getCard, LEASE_MS, liveLeases, statusRecord } from '../../src/registry/store.js';
+import { getCard, LEASE_MS, liveLeases, lookup, statusRecord } from '../../src/registry/store.js';
 import { taskSnapshot } from '../../src/server/snapshot.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { countMetrics, getNode, listNodes } from '../../src/store/repo.js';
@@ -53,7 +53,7 @@ function harness(master: Script, child: Script, over: Partial<Omit<GraphRunInput
     turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal,
     onNotice: (t) => notices.push(t), ...rest,
   };
-  return { input, notices };
+  return { input, notices, host };
 }
 
 const planThenFinish = (plan: PlanSpec, atWake?: (i: TurnInput, tools: ToolHandlers) => Promise<void>): Script => async (i, tools) => {
@@ -200,4 +200,35 @@ test("the heartbeat keeps a running node's lease alive and a stopped kernel's no
   expect((await probe(10)).lostAfter).toBe(false);
   db.exec('DELETE FROM registry_status'); // a fresh run in the same database
   expect((await probe(3_600_000)).lostAfter).toBe(true);
+}, T);
+
+test('a child that passed and waits for its merge through a long master turn stays alive and its leases keep counting', async () => {
+  const plan: PlanSpec = { nodes: [spec('a'), spec('c', { owns: { paths: ['src/c/**'], interfaces: ['c-api'] } })] };
+  let clock = Date.parse('2030-01-01T00:00:00Z');
+  let wakes = 0;
+  let seen: { status: string; lost: boolean; leases: string[]; lookup: string[] } | null = null;
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, plan);
+    else if (isWake(i.prompt) && ++wakes === 1) {
+      // c passes during this turn; its merge waits until the master is idle again.
+      const cId = idOf(i.node.taskId, 'c');
+      await until(() => getNode(db, cId)!.status === 'verifying' && !h.host.registered().has(cId));
+      clock += LEASE_MS * 2; // ten minutes pass
+      await until(() => (statusRecord(db, getNode(db, cId)!, clock).heartbeatAt ?? '') >= new Date(clock).toISOString(), 3_000);
+      const c = getNode(db, cId)!;
+      seen = {
+        status: c.status, lost: statusRecord(db, c, clock).lost,
+        leases: liveLeases(db, c.taskId, clock).filter((l) => l.nodeId === cId).map((l) => `${l.kind}:${l.pattern}`),
+        lookup: lookup(db, c.taskId, 'c-api', clock, false).hits.map((x) => `${x.key}:${x.match}`),
+      };
+    } else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'done' });
+    return {};
+  }, async (i) => {
+    if (i.node.key === 'c') await until(() => wakes >= 1);
+    return writeOwn(i);
+  }, { now: () => clock, limits: { heartbeatMs: 10, barrier: false } });
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('done');
+  expect(seen).toEqual({ status: 'verifying', lost: false, leases: ['interface:c-api', 'path:src/c/**'], lookup: ['c:interface'] });
+  expect(getNode(db, idOf(r.taskId, 'c'))!.status).toBe('done');
 }, T);
