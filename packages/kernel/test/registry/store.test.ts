@@ -6,7 +6,7 @@ import { NODE_STATUSES, type NodeRecord, type NodeStatus } from '../../src/core/
 import { createNode, createTask } from '../../src/store/repo.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import {
-  LEASE_MS, a2aState, beat, buildCard, getCard, grantLeases, liveLeases, listOverlaps, lookup, putCard, releaseLeases,
+  LEASE_MS, a2aState, beat, buildCard, getCard, grantLeases, liveLeases, lineage, listOverlaps, lookup, putCard, releaseLeases,
   statusRecord,
 } from '../../src/registry/store.js';
 import type { Owns } from '../../src/registry/types.js';
@@ -194,4 +194,38 @@ test('lookup never finds a review node: it owns nothing and answers no questions
   expect(lookup(db, taskId, 'auth-review', T0, false)).toEqual({ hits: [], ambiguous: false });
   expect(lookup(db, taskId, 'reviews login sessions code', T0, false).hits.map((h) => h.nodeId)).toEqual([a.id]);
   expect(lookup(db, taskId, 'auth', T0, false).hits.map((h) => h.nodeId)).toEqual([a.id]);
+});
+
+test("a sub-node's leases inside its delegating parent's area are no overlap", () => {
+  const parent = run(mk('parent', { paths: ['src/**'], interfaces: ['api'] }));
+  const kid = run(mk('kid', { paths: ['src/x/**'], interfaces: ['api'] }, { parentId: parent.id }));
+  const grand = run(mk('grand', { paths: ['src/x/y/**'], interfaces: [] }, { parentId: kid.id }));
+  const cousin = run(mk('cousin', { paths: ['src/x/z/**'], interfaces: [] }));
+  expect(lineage(db, kid.id)).toEqual({ ancestors: new Set([parent.id]), descendants: new Set([grand.id]) });
+  for (const n of [parent, kid, grand]) { expect(grantLeases(db, n, T0, false)).toEqual([]); beat(db, [n], T0); }
+  // an unrelated node inside the same area is still an overlap (with the parent and with the sub-node)
+  const ov = grantLeases(db, cousin, T0, false);
+  expect(ov.map((o) => o.nodeA).sort()).toEqual([kid.id, parent.id].sort());
+});
+
+test('lookup by interface returns the deepest holder when an ancestor holds it too', () => {
+  const parent = run(mk('parent', { paths: ['src/**'], interfaces: ['api'] }));
+  const kid = run(mk('kid', { paths: ['src/x/**'], interfaces: ['api'] }, { parentId: parent.id }));
+  for (const n of [parent, kid]) { grantLeases(db, n, T0, false); beat(db, [n], T0); }
+  const i = lookup(db, taskId, 'api', T0, false);
+  expect(i.hits.map((h) => h.nodeId)).toEqual([kid.id]);
+  expect(i.ambiguous).toBe(false);
+  const p = lookup(db, taskId, 'src/x/a.ts', T0, false);
+  expect(p.hits.map((h) => h.nodeId)).toEqual([kid.id]);
+  expect(p.ambiguous).toBe(false);
+  // a file only the parent's area covers still finds the parent
+  expect(lookup(db, taskId, 'src/other.ts', T0, false).hits.map((h) => h.nodeId)).toEqual([parent.id]);
+});
+
+test('lookup stays ambiguous between unrelated holders', () => {
+  const a = run(mk('a', { paths: ['src/**'], interfaces: ['api'] }));
+  const b = run(mk('b', { paths: ['src/**'], interfaces: ['api'] }));
+  for (const n of [a, b]) { grantLeases(db, n, T0, false); beat(db, [n], T0); }
+  expect(lookup(db, taskId, 'api', T0, false)).toMatchObject({ ambiguous: true });
+  expect(lookup(db, taskId, 'src/a.ts', T0, false)).toMatchObject({ ambiguous: true });
 });

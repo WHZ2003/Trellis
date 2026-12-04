@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -87,4 +88,29 @@ test('policyFor passes a read-only node or one with no base commit', async () =>
   const n = mk('p', []);
   expect(await reg.policyFor(n)).toBeNull();
   expect(await reg.policyFor({ ...n, readOnly: true, baseCommit: 'abc' })).toBeNull();
+});
+
+test("the policy check does not treat ancestors' or descendants' leases as foreign", async () => {
+  const git = (...a: string[]): string => execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+  fs.writeFileSync(path.join(dir, 'README.md'), 'x');
+  git('add', '-A'); git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  const reg = registry();
+  const parent = mk('parent', ['src/**']);
+  const kid = createNode(db, { taskId, parentId: parent.id, role: 'general-engineer', vendor: 'claude', model: null, brief: 'b', cwd: dir,
+    key: 'kid', title: 'kid', owns: { paths: ['src/x/**'], interfaces: [] } });
+  const other = mk('other', ['lib/**']);
+  for (const n of [parent, getNode(db, kid.id)!, other]) { db.prepare("UPDATE nodes SET status = 'running' WHERE id = ?").run(n.id); reg.claim(getNode(db, n.id)!); }
+  fs.mkdirSync(path.join(dir, 'src', 'x'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'lib'));
+  fs.writeFileSync(path.join(dir, 'src', 'a.ts'), '1');
+  fs.writeFileSync(path.join(dir, 'src', 'x', 'b.ts'), '1');
+  db.prepare('UPDATE nodes SET base_commit = ? WHERE id IN (?, ?)').run(base, parent.id, kid.id);
+  // the parent touching its sub-node's area, and the sub-node touching its parent's: neither is foreign
+  expect(await reg.policyFor(getNode(db, parent.id)!)).toBeNull();
+  expect(await reg.policyFor(getNode(db, kid.id)!)).toBeNull();
+  // a file in an unrelated node's area still is
+  fs.writeFileSync(path.join(dir, 'lib', 'c.ts'), '1');
+  expect(await reg.policyFor(getNode(db, kid.id)!)).toContain('lib/c.ts: owned by node "other"');
 });

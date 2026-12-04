@@ -2,7 +2,7 @@ import type { NodeRecord } from '../core/types.js';
 import { isTerminal } from '../core/stateMachine.js';
 import { checkPolicy, renderPolicyEvidence } from '../gate/policy.js';
 import { changedFilesSince } from '../git/git.js';
-import { beat, grantLeases, liveLeases, releaseLeases } from '../registry/store.js';
+import { beat, grantLeases, lineage, liveLeases, releaseLeases } from '../registry/store.js';
 import { roleOrDefault } from '../roles/store.js';
 import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
@@ -91,11 +91,12 @@ export class RunRegistry {
     const files = await changedFilesSince(node.cwd, node.baseCommit);
     const { role } = roleOrDefault(this.db, node.role);
     const leases = liveLeases(this.db, node.taskId, this.now()).filter((l) => l.kind === 'path');
+    const { ancestors, descendants } = lineage(this.db, node.id);
     const keyOf = new Map(listNodes(this.db, node.taskId).map((n) => [n.id, n.key ?? n.id.slice(0, 8)]));
     const violations = checkPolicy({
       files, writablePaths: role.writablePaths, roleName: role.name, caseInsensitive: this.caseInsensitive,
       ownPaths: leases.filter((l) => l.nodeId === node.id).map((l) => l.pattern),
-      foreign: leases.filter((l) => l.nodeId !== node.id).map((l) => ({ key: keyOf.get(l.nodeId) ?? l.nodeId, pattern: l.pattern })),
+      foreign: leases.filter((l) => l.nodeId !== node.id && !ancestors.has(l.nodeId) && !descendants.has(l.nodeId)).map((l) => ({ key: keyOf.get(l.nodeId) ?? l.nodeId, pattern: l.pattern })),
     });
     return violations.length === 0 ? null : renderPolicyEvidence(violations, role.name, role.writablePaths);
   }

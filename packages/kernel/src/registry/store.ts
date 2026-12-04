@@ -71,6 +71,25 @@ const toLease = (r: LeaseRow): Lease => ({ id: r.id, taskId: r.task_id, nodeId: 
 const supersededOf = (nodes: NodeRecord[]): Set<string> =>
   new Set(nodes.flatMap((n) => (n.supersedes ? [n.supersedes] : [])));
 
+/** A node's ancestors and descendants (never the node itself), from the parent links of the task's nodes. */
+export function lineage(db: Db, nodeId: string): { ancestors: Set<string>; descendants: Set<string> } {
+  const row = db.prepare('SELECT task_id FROM nodes WHERE id = ?').get(nodeId) as { task_id: string } | undefined;
+  const ancestors = new Set<string>();
+  const descendants = new Set<string>();
+  if (!row) return { ancestors, descendants };
+  const parentOf = new Map(listNodes(db, row.task_id).map((n) => [n.id, n.parentId]));
+  for (let p = parentOf.get(nodeId) ?? null; p !== null && !ancestors.has(p); p = parentOf.get(p) ?? null) ancestors.add(p);
+  for (const id of parentOf.keys()) {
+    if (id === nodeId) continue;
+    const seen = new Set<string>();
+    for (let p = parentOf.get(id) ?? null; p !== null && !seen.has(p); p = parentOf.get(p) ?? null) {
+      if (p === nodeId) { descendants.add(id); break; }
+      seen.add(p);
+    }
+  }
+  return { ancestors, descendants };
+}
+
 /** Unreleased leases whose holder is not lost and not superseded. */
 function liveFrom(db: Db, taskId: string, nodes: NodeRecord[], nowMs: number): Lease[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -106,7 +125,10 @@ export function grantLeases(db: Db, node: NodeRecord, nowMs: number, caseInsensi
     ins.run(node.taskId, node.id, kind, pattern, at);
   }
   const own = (db.prepare('SELECT * FROM ownership_leases WHERE node_id = ? AND released_at IS NULL ORDER BY id').all(node.id) as LeaseRow[]).map(toLease);
-  const others = liveFrom(db, node.taskId, nodes, nowMs).filter((l) => l.nodeId !== node.id);
+  // A delegating node and its sub-nodes share an area on purpose: only unrelated nodes can overlap.
+  const { ancestors, descendants } = lineage(db, node.id);
+  const others = liveFrom(db, node.taskId, nodes, nowMs)
+    .filter((l) => l.nodeId !== node.id && !ancestors.has(l.nodeId) && !descendants.has(l.nodeId));
   const seen = db.prepare('SELECT 1 FROM ownership_overlaps WHERE (lease_a = ? AND lease_b = ?) OR (lease_a = ? AND lease_b = ?)');
   const insO = db.prepare('INSERT INTO ownership_overlaps (task_id, lease_a, lease_b, created_at) VALUES (?, ?, ?, ?)');
   const found: Overlap[] = [];
@@ -165,6 +187,13 @@ export function lookup(db: Db, taskId: string, query: string, nowMs: number, cas
   if (byKey.length > 0) return result([hit(byKey[0]!, 'key', 1)]);
 
   const live = liveFrom(db, taskId, nodes, nowMs);
+  // When a holder's ancestor holds it too, the ancestor handed that area down: only the deepest holder answers.
+  const deepest = (hs: LookupHit[]): LookupHit[] => {
+    if (hs.length < 2) return hs;
+    const strictAncestors = new Set<string>();
+    for (const h of hs) for (const a of lineage(db, h.nodeId).ancestors) strictAncestors.add(a);
+    return hs.filter((h) => !strictAncestors.has(h.nodeId));
+  };
   const distinct = (ls: Lease[], match: 'interface' | 'path'): LookupHit[] => {
     const seen = new Set<string>();
     const out: LookupHit[] = [];
@@ -172,7 +201,7 @@ export function lookup(db: Db, taskId: string, query: string, nowMs: number, cas
       const n = byId.get(l.nodeId);
       if (n && !seen.has(n.id)) { seen.add(n.id); out.push(hit(n, match, 1)); }
     }
-    return out;
+    return deepest(out);
   };
   const lq = q.toLowerCase();
   const ifaceLive = distinct(live.filter((l) => l.kind === 'interface' && l.pattern.toLowerCase() === lq), 'interface');
