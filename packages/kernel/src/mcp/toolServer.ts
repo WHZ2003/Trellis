@@ -29,6 +29,8 @@ export interface ToolHandlers {
   memorySearch(nodeId: string, a: { query: string; type?: EntryType; limit?: number }): Promise<ToolReply>;
   memoryGet(nodeId: string, a: { id: string }): Promise<ToolReply>;
   memoryWrite(nodeId: string, a: MemoryWriteArgs): Promise<ToolReply>;
+  /** Planner only: the parent of a decision's owner confirms a provisional decision, with evidence. */
+  decisionConfirm(nodeId: string, a: { id: string; evidence: string; codeRefs?: { file: string; symbol: string }[] }): Promise<ToolReply>;
   /** Finds the node that owns what `query` names (a node key, an interface tag, a repository file path or words). */
   registryLookup(nodeId: string, a: { query: string }): Promise<ToolReply>;
   /** Claude hook (`/hook/<token>`): the body is untrusted JSON; the reply is the hook's JSON output ({} for nothing to say). */
@@ -103,6 +105,13 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
         doneCommands: z.array(z.string()).optional().describe('Check commands for the new version, replacing the old ones.'),
       },
     }, (a) => run(() => h.nodeRerun(nodeId, a)));
+    server.registerTool('decision_confirm', {
+      description: "Confirm a provisional decision (one that came from a question between nodes and is marked 'provisional') of one of your child nodes after you checked it against the code. Evidence is required: say what you checked. The decision becomes an agent decision; it is still not verified by the user. Only the parent of the decision's owner can confirm it.",
+      inputSchema: {
+        id: z.string().describe('Id of the provisional decision, for example d3.'), evidence: z.string().describe('What you checked, 1 to 2000 characters.'),
+        codeRefs: z.array(z.object({ file: z.string(), symbol: z.string() })).optional().describe('Code that implements it; the decision is rechecked when it changes.'),
+      },
+    }, (a) => run(() => h.decisionConfirm(nodeId, a)));
     server.registerTool('task_finish', {
       description: 'End the whole task with an outcome and a summary for the user. Call it only when the work is complete or cannot be completed.',
       inputSchema: { outcome: z.enum(['done', 'failed']), summary: z.string() },

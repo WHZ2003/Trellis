@@ -49,7 +49,7 @@ test('trustLabel and renderEntry carry id and trust', () => {
   expect(trustLabel(agent(1))).toBe('(written by node n2, not verified by the user)');
   expect(trustLabel(agent(1, { source: { by: 'agent', nodeId: null, nodeKey: null, cli: null, sessionId: null, userWords: null } })))
     .toBe('(written by node unknown, not verified by the user)');
-  expect(trustLabel(agent(1, { trust: 'provisional' }))).toBe('(provisional, not verified by the user)');
+  expect(trustLabel(agent(1, { trust: 'provisional' }))).toBe('(provisional: from a question between nodes, not confirmed)');
   const c = renderEntry(entry(3, { triggers: { paths: ['a/**'], symbols: ['foo'], keywords: [] } }));
   expect(c).toContain('c3');
   expect(c).toContain('(verified by the user)');

@@ -7,18 +7,18 @@ import type { InterjectResult } from '../adapters/session.js';
 import { tag } from '../graph/prompts.js';
 import type { ToolReply } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
-import { appendEvent, getNode, recordMetric } from '../store/repo.js';
+import { appendEvent, getNode, listNodes, recordMetric } from '../store/repo.js';
 import { CURATOR_BUDGET_MS, proposeMerges } from './curator.js';
 import { endTaskMemory, markStale, quarantineNodes, recheckProjectEntries } from './lifecycle.js';
 import {
-  correctionMatcher, looksSecret, signatureHash, toRepoPath, touchFromEvent, touchFromText, touchFromTool, type Touch,
+  codeTokens, correctionMatcher, looksSecret, signatureHash, toRepoPath, touchFromEvent, touchFromText, touchFromTool, type Touch,
 } from './match.js';
 import {
   INJECT_MAX_CHARS, INJECT_MAX_ENTRIES, renderBriefMemory, renderCore, renderEntry, renderInjection, trustLabel,
 } from './render.js';
 import { conflictText, selectCore, selectForBrief, selectForTouch, seenKey, stillInjectable, type MemoryScope } from './select.js';
 import {
-  createProposal, getEntry, insertEntry, insertVersion, listEntries, recordRead, MemoryTrustError, type NewEntry,
+  createProposal, getEntry, insertEntry, insertVersion, listEntries, promoteEntry, recordRead, MemoryTrustError, type NewEntry,
 } from './store.js';
 import type { CodeRef, Drafter, EntryType, MatchKind, MemoryEntry, ReadVia, Triggers } from './types.js';
 
@@ -54,8 +54,22 @@ export interface MemoryRun {
   takePending(nodeId: string): string | null;
   /** Resolves when all queued observe work has finished (a test seam). */
   idle(): Promise<void>;
-  readonly tools: MemoryToolHandlers;
-  childMerged(nodeId: string, changedFiles: string[]): void;
+  readonly tools: MemoryToolHandlers & {
+    /** `decision_confirm`: the owner's parent turns a provisional decision into an agent decision, with evidence. */
+    confirm(nodeId: string, a: { id: string; evidence: string; codeRefs?: { file: string; symbol: string }[] }): Promise<ToolReply>;
+  };
+  /**
+   * Stores the answer of a forked session as a provisional decision of `ownerNodeId` (scope graph), after the same
+   * limit, secret and conflict checks as memory_write. `heldBy` is the user correction it conflicts with (the entry is
+   * stored as needs_recheck for the user to decide).
+   */
+  writeProvisional(ownerNodeId: string, d: { topic: string; signature: string; body: string; rationale: string }):
+    { entry: MemoryEntry; heldBy?: string } | { error: string };
+  /**
+   * A child merged as done: re-checks code refs of the changed files and promotes the child's provisional decisions
+   * whose signature function is defined in a changed file (read from the parent's worktree).
+   */
+  childMerged(nodeId: string, changedFiles: string[], doneCommands?: string[]): void;
   quarantine(nodeIds: string[]): void;
   /**
    * The task has ended: archives its graph entries (and, when interactive, opens the promote proposal), then, only for an
@@ -138,6 +152,36 @@ async function sigHashOf(cwd: string, rel: string, symbol: string): Promise<stri
   } catch {
     return undefined;
   }
+}
+
+const MAX_CONFIRM_EVIDENCE = 2000;
+
+/** The first identifier of a signature that is followed (after optional spaces) by `(`, `=`, `:` or `<`. */
+function signatureSymbol(signature: string): string | null {
+  return /(?<![\w$])([A-Za-z_$][\w$]*)\s*[(=:<]/.exec(signature)?.[1] ?? null;
+}
+
+function readTextSync(file: string): string | null {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(MAX_REF_BYTES);
+      return buf.subarray(0, fs.readSync(fd, buf, 0, MAX_REF_BYTES, 0)).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The shared length checks of a decision's topic, signature and rationale; an error text or null. */
+function decisionProblem(topic: string, signature: string, rationale: string): string | null {
+  if (topic === '' || signature === '') return 'a decision needs a topic and a signature';
+  if (topic.length > LIMITS.topic) return `topic must be at most ${LIMITS.topic} characters`;
+  if (signature.length > LIMITS.signature) return `signature must be at most ${LIMITS.signature} characters`;
+  if (rationale.length > LIMITS.rationale) return `rationale must be at most ${LIMITS.rationale} characters`;
+  return null;
 }
 
 /** Starts the shared-memory service of one run. Writes the core block file at once; every other call is lazy. */
@@ -361,6 +405,138 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     },
   };
 
+  /** Validates a list of code refs against the node's worktree and pins their signature hashes. */
+  async function parseCodeRefs(node: NodeRecord, refsIn: unknown): Promise<{ refs: CodeRef[] } | { error: string }> {
+    const list = refsIn ?? [];
+    if (!Array.isArray(list)) return { error: 'codeRefs must be a list' };
+    if (list.length > LIMITS.items) return { error: `codeRefs has more than ${LIMITS.items} items` };
+    const refs: CodeRef[] = [];
+    for (const [i, r] of (list as { file?: unknown; symbol?: unknown }[]).entries()) {
+      if (typeof r !== 'object' || r === null || typeof r.file !== 'string' || typeof r.symbol !== 'string'
+        || r.symbol.trim() === '') return { error: `codeRefs[${i}] needs a file and a symbol` };
+      if (r.file.length > LIMITS.item || r.symbol.length > LIMITS.item) return { error: `codeRefs[${i}] has a value longer than ${LIMITS.item} characters` };
+      const rel = toRepoPath(r.file, roots(node));
+      if (rel === null) return { error: `codeRefs[${i}].file is outside the repository` };
+      const ref: CodeRef = { file: rel, symbol: r.symbol.trim() };
+      const sig = await sigHashOf(node.cwd, rel, ref.symbol);
+      if (sig) ref.sigHash = sig;
+      refs.push(ref);
+    }
+    return { refs };
+  }
+
+  /**
+   * D4: text that mentions what a user-verified correction calls wrong (without the right one) is held for the user;
+   * a correction whose code refs need a recheck still holds (it speaks for the user until the user decides).
+   */
+  function findConflict(f: Parameters<typeof conflictText>[0]): MemoryEntry | undefined {
+    const fields = conflictText(f);
+    for (const c of listAllVisible(db, taskId, { types: ['correction'], statuses: ['active', 'needs_recheck'], trusts: ['user_verified'] })) {
+      if (c.correction && correctionMatcher(c.correction)(fields)) return c;
+    }
+    return undefined;
+  }
+
+  /** The current (not superseded) node of this task with this key. */
+  function currentNodeByKey(key: string): NodeRecord | undefined {
+    const nodes = listNodes(db, taskId);
+    const old = new Set(nodes.flatMap((n) => (n.supersedes ? [n.supersedes] : [])));
+    return nodes.find((n) => !old.has(n.id) && n.key === key);
+  }
+
+  function writeProvisional(ownerNodeId: string, d: { topic: string; signature: string; body: string; rationale: string }):
+    { entry: MemoryEntry; heldBy?: string } | { error: string } {
+    try {
+      const node = getNode(db, ownerNodeId);
+      if (!node) return { error: `unknown node ${ownerNodeId}` };
+      if (typeof d !== 'object' || d === null) return { error: 'a provisional decision needs arguments' };
+      const topic = typeof d.topic === 'string' ? d.topic.trim() : '';
+      const signature = typeof d.signature === 'string' ? d.signature.trim() : '';
+      const body = typeof d.body === 'string' ? d.body : '';
+      const rationale = typeof d.rationale === 'string' ? d.rationale : '';
+      const problem = decisionProblem(topic, signature, rationale);
+      if (problem) return { error: problem };
+      if (body.length > LIMITS.body) return { error: `body must be at most ${LIMITS.body} characters` };
+      if ([topic, signature, body, rationale].some((t) => looksSecret(t))) {
+        return { error: 'the decision looks like it contains a secret (an API key or token); it was not stored' };
+      }
+      const owner = keyOf(node);
+      const symbols = codeTokens(signature).filter((t) => t.length <= LIMITS.item).slice(0, LIMITS.items);
+      const conflict = findConflict({ title: topic, body, topic, signature, rationale, keywords: [], symbols });
+      const entry = insertEntry(db, {
+        type: 'decision', scope: 'graph', taskId, title: topic, body, triggers: { paths: [], symbols, keywords: [] }, codeRefs: [],
+        status: conflict ? 'needs_recheck' : 'active', provisional: true, decision: { topic, signature, rationale, owner },
+        source: { nodeId: node.id, nodeKey: owner, cli: node.vendor, sessionId: node.sessionId, userWords: null },
+      }, 'agent');
+      recordMetric(db, { taskId, nodeId: node.id, kind: 'memory_write', detail: { entryId: entry.id, type: entry.type } });
+      if (conflict) {
+        createProposal(db, { kind: 'conflict', taskId, entryIds: [conflict.id, entry.id], detail: { correctionId: conflict.id, agentEntryId: entry.id } });
+        return { entry, heldBy: conflict.id };
+      }
+      return { entry };
+    } catch (e) {
+      return { error: `could not store the provisional decision: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+
+  async function confirm(nodeId: string, a: { id: string; evidence: string; codeRefs?: { file: string; symbol: string }[] }): Promise<ToolReply> {
+    try {
+      const node = getNode(db, nodeId);
+      if (!node) return fail(`unknown node ${nodeId}`);
+      if (typeof a !== 'object' || a === null) return fail('decision_confirm needs arguments');
+      const id = typeof a.id === 'string' ? a.id.trim() : '';
+      const entry = id ? getEntry(db, id) : undefined;
+      if (!entry || !visible(entry, taskId)) return fail(`no memory entry ${id}`);
+      if (entry.type !== 'decision' || entry.trust !== 'provisional' || !entry.decision) {
+        return fail(`entry ${entry.id} is not a provisional decision; only provisional decisions are confirmed this way`);
+      }
+      if (entry.status !== 'active' && entry.status !== 'needs_recheck') return fail(`entry ${entry.id} is ${entry.status} and cannot be confirmed`);
+      const evidence = typeof a.evidence === 'string' ? a.evidence.trim() : '';
+      if (evidence === '' || evidence.length > MAX_CONFIRM_EVIDENCE) return fail(`evidence must be 1 to ${MAX_CONFIRM_EVIDENCE} characters: say what you checked`);
+      const owner = currentNodeByKey(entry.decision.owner);
+      if (!owner || owner.parentId !== node.id) {
+        return fail(`only the parent of the owner (${entry.decision.owner}) can confirm decision ${entry.id}`);
+      }
+      const refs = await parseCodeRefs(node, a.codeRefs);
+      if ('error' in refs) return fail(refs.error);
+      if ([evidence, ...refs.refs.flatMap((r) => [r.file, r.symbol])].some((t) => looksSecret(t))) {
+        return fail('the evidence looks like it contains a secret (an API key or token); remove it and confirm again');
+      }
+      const decision = { ...entry.decision, rationale: `${entry.decision.rationale}\n\nConfirmed by ${keyOf(node)}: ${evidence}` };
+      const next = promoteEntry(db, entry.id, 'agent', { decision, codeRefs: refs.refs.length > 0 ? refs.refs : entry.codeRefs }, 'kernel');
+      return { ok: true, text: `Confirmed ${next.id} as version ${next.version}. It is now an agent decision, still not verified by the user.` };
+    } catch (e) {
+      return fail(`decision_confirm failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** The merged owner defines the function a provisional decision names: the decision becomes an agent decision. */
+  function promoteMerged(node: NodeRecord, parent: NodeRecord, changedFiles: string[], doneCommands: string[]): void {
+    const key = keyOf(node);
+    const live = listAllVisible(db, taskId, { types: ['decision'], statuses: ['active'], trusts: ['provisional'] })
+      .filter((e) => e.scope === 'graph' && e.decision?.owner === key);
+    if (live.length === 0) return;
+    const files = [...new Set(changedFiles.map((f) => toRepoPath(f, [parent.cwd, repoPath])).filter((f): f is string => f !== null))];
+    const texts = new Map<string, string | null>();
+    for (const e of live) {
+      const symbol = signatureSymbol(e.decision!.signature);
+      if (!symbol) continue;
+      for (const file of files) {
+        if (!texts.has(file)) texts.set(file, readTextSync(path.resolve(parent.cwd, file)));
+        const text = texts.get(file);
+        const sigHash = text ? signatureHash(text, symbol) : null;
+        if (!sigHash) continue;
+        const cmds = doneCommands.length > 0 ? ` (${doneCommands.join('; ')})` : '';
+        const evidence = `Evidence: owner ${key} passed its done checks${cmds} and defines ${symbol} in ${file}.`;
+        promoteEntry(db, e.id, 'agent', {
+          codeRefs: [{ file, symbol, sigHash }],
+          decision: { ...e.decision!, rationale: `${e.decision!.rationale}\n\n${evidence}` },
+        }, 'kernel');
+        break;
+      }
+    }
+  }
+
   async function write(nodeId: string, a: MemoryWriteArgs): Promise<ToolReply> {
     const node = getNode(db, nodeId);
     if (!node) return fail(`unknown node ${nodeId}`);
@@ -376,29 +552,15 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     if (!symbols.ok) return fail(symbols.error);
     const keywords = strings('keywords', a.keywords);
     if (!keywords.ok) return fail(keywords.error);
-    const refsIn = a.codeRefs ?? [];
-    if (!Array.isArray(refsIn)) return fail('codeRefs must be a list');
-    if (refsIn.length > LIMITS.items) return fail(`codeRefs has more than ${LIMITS.items} items`);
-    const codeRefs: CodeRef[] = [];
-    for (const [i, r] of refsIn.entries()) {
-      if (typeof r !== 'object' || r === null || typeof r.file !== 'string' || typeof r.symbol !== 'string'
-        || r.symbol.trim() === '') return fail(`codeRefs[${i}] needs a file and a symbol`);
-      if (r.file.length > LIMITS.item || r.symbol.length > LIMITS.item) return fail(`codeRefs[${i}] has a value longer than ${LIMITS.item} characters`);
-      const rel = toRepoPath(r.file, roots(node));
-      if (rel === null) return fail(`codeRefs[${i}].file is outside the repository`);
-      const ref: CodeRef = { file: rel, symbol: r.symbol.trim() };
-      const sig = await sigHashOf(node.cwd, rel, ref.symbol);
-      if (sig) ref.sigHash = sig;
-      codeRefs.push(ref);
-    }
+    const refs = await parseCodeRefs(node, a.codeRefs);
+    if ('error' in refs) return fail(refs.error);
+    const codeRefs = refs.refs;
     const topic = typeof a.topic === 'string' ? a.topic.trim() : '';
     const signature = typeof a.signature === 'string' ? a.signature.trim() : '';
     const rationale = typeof a.rationale === 'string' ? a.rationale : '';
     if (a.type === 'decision') {
-      if (topic === '' || signature === '') return fail('a decision needs a topic and a signature');
-      if (topic.length > LIMITS.topic) return fail(`topic must be at most ${LIMITS.topic} characters`);
-      if (signature.length > LIMITS.signature) return fail(`signature must be at most ${LIMITS.signature} characters`);
-      if (rationale.length > LIMITS.rationale) return fail(`rationale must be at most ${LIMITS.rationale} characters`);
+      const problem = decisionProblem(topic, signature, rationale);
+      if (problem) return fail(problem);
     }
     const inv = a.invalidates;
     if (inv !== undefined && (typeof inv !== 'object' || inv === null || typeof inv.id !== 'string' || typeof inv.reason !== 'string'
@@ -435,13 +597,7 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     };
     const decision = a.type === 'decision' ? { topic, signature, rationale, owner: writer } : undefined;
 
-    // D4: text that mentions what a user-verified correction calls wrong (without the right one) is held for the user;
-    // a correction whose code refs need a recheck still holds (it speaks for the user until the user decides).
-    let conflict: MemoryEntry | undefined;
-    const fields = conflictText({ title, body, topic, signature, rationale, keywords: triggers.keywords, symbols: triggers.symbols });
-    for (const c of listAllVisible(db, taskId, { types: ['correction'], statuses: ['active', 'needs_recheck'], trusts: ['user_verified'] })) {
-      if (c.correction && correctionMatcher(c.correction)(fields)) { conflict = c; break; }
-    }
+    const conflict = findConflict({ title, body, topic, signature, rationale, keywords: triggers.keywords, symbols: triggers.symbols });
     const status = conflict ? 'needs_recheck' as const : 'active' as const;
 
     let entry: MemoryEntry;
@@ -473,7 +629,7 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
   }
 
   return {
-    coreText, coreFile, startSection, hook, takePending, tools,
+    coreText, coreFile, startSection, hook, takePending, tools: { ...tools, confirm }, writeProvisional,
     observe(nodeId, e) {
       queued++;
       const prev = chains.get(nodeId) ?? Promise.resolve();
@@ -483,11 +639,16 @@ export function startMemoryRun(deps: MemoryRunDeps): MemoryRun {
     async idle() {
       while (queued > 0) await Promise.all([...chains.values()]);
     },
-    childMerged(nodeId, changedFiles) {
+    childMerged(nodeId, changedFiles, doneCommands = []) {
       try {
         const node = getNode(db, nodeId);
         const parent = node?.parentId ? getNode(db, node.parentId) : undefined;
-        if (!parent) return;
+        if (!node || !parent) return;
+        try {
+          promoteMerged(node, parent, changedFiles, doneCommands);
+        } catch (e) {
+          deps.notice(`Trellis could not promote provisional decisions after a merge: ${e instanceof Error ? e.message : String(e)}`);
+        }
         const { stale, restored } = markStale(db, taskId, changedFiles, parent.cwd);
         if (stale.length > 0) deps.notice(`shared memory ${stale.join(', ')} may be out of date after a merge and is marked for recheck`);
         if (restored.length > 0) deps.notice(`shared memory ${restored.join(', ')} holds again after a merge`);

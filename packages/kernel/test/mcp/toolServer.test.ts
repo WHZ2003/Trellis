@@ -17,7 +17,7 @@ function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }, hookTh
     planSubmit: rec('planSubmit'), nodeAdd: rec('nodeAdd'), nodeMessage: rec('nodeMessage'), nodeRerun: rec('nodeRerun'),
     taskFinish: rec('taskFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
     permission: async (nodeId, a, signal) => { calls.push(['permission', nodeId, a]); signals.push(signal); return reply; },
-    memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'), registryLookup: rec('registryLookup'),
+    memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'), registryLookup: rec('registryLookup'), decisionConfirm: rec('decisionConfirm'),
     hook: async (nodeId, body) => { calls.push(['hook', nodeId, body]); if (hookThrows) throw new Error('boom'); return { echoed: body as never }; },
   };
   return { handlers, calls, signals };
@@ -43,7 +43,7 @@ describe('toolServer', () => {
     const host = await start(recordingHandlers().handlers);
     const p = await connect(host.register('n1', 'planner')); const w = await connect(host.register('n2', 'worker'));
     expect((await p.listTools()).tools.map((t) => t.name).sort()).toEqual(
-      ['ask_human', 'memory_get', 'memory_search', 'memory_write', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'registry_lookup', 'report_progress', 'task_finish']);
+      ['ask_human', 'decision_confirm', 'memory_get', 'memory_search', 'memory_write', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'registry_lookup', 'report_progress', 'task_finish']);
     expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'memory_get', 'memory_search', 'memory_write', 'permission', 'registry_lookup', 'report_progress']);
   });
 
@@ -68,10 +68,12 @@ describe('toolServer', () => {
     await client.callTool({ name: 'node_message', arguments: { key: 'a', message: 'hi' } });
     await client.callTool({ name: 'node_rerun', arguments: { key: 'a', vendor: 'claude' } });
     await client.callTool({ name: 'node_rerun', arguments: { key: 'b', doneCommands: ['npm test'] } });
+    await client.callTool({ name: 'decision_confirm', arguments: { id: 'd1', evidence: 'checked' } });
     await client.callTool({ name: 'task_finish', arguments: { outcome: 'done', summary: 's' } });
     expect(calls).toContainEqual(['nodeMessage', 'n1', { key: 'a', message: 'hi' }]);
     expect(calls).toContainEqual(['nodeRerun', 'n1', { key: 'a', vendor: 'claude' }]);
     expect(calls).toContainEqual(['nodeRerun', 'n1', { key: 'b', doneCommands: ['npm test'] }]);
+    expect(calls).toContainEqual(['decisionConfirm', 'n1', { id: 'd1', evidence: 'checked' }]);
     expect(calls).toContainEqual(['taskFinish', 'n1', { outcome: 'done', summary: 's' }]);
   });
 

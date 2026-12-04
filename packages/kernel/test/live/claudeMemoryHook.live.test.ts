@@ -17,7 +17,7 @@ test('claude reads a file and acts on memory injected through the PreToolUse hoo
   const bodies: Record<string, unknown>[] = [];
   const handlers: ToolHandlers = {
     planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok, permission: ok,
-    memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, reportProgress: ok,
+    memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, decisionConfirm: ok, reportProgress: ok,
     hook: async (_nodeId, body) => {
       const b = body as Record<string, unknown>;
       bodies.push(b);

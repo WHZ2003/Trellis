@@ -20,7 +20,7 @@ export function estimateTokens(text: string): number {
 /** The trust label every rendered entry carries, so a reader can tell user-confirmed entries from agent notes. */
 export function trustLabel(e: MemoryEntry): string {
   if (e.trust === 'user_verified') return '(verified by the user)';
-  if (e.trust === 'provisional') return '(provisional, not verified by the user)';
+  if (e.trust === 'provisional') return '(provisional: from a question between nodes, not confirmed)';
   return `(written by node ${e.source.nodeKey ?? 'unknown'}, not verified by the user)`;
 }
 

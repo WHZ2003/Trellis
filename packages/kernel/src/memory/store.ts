@@ -27,6 +27,8 @@ export interface NewEntry {
   source: Omit<EntrySource, 'by'>;
   supersedes?: string[];
   status?: 'active' | 'needs_recheck';
+  /** Kernel code paths only (a provisional decision from a forked answer); every other agent entry is 'agent'. */
+  provisional?: boolean;
 }
 export type EntryPatch = Partial<Pick<NewEntry, 'title' | 'body' | 'correction' | 'decision' | 'triggers' | 'codeRefs' | 'scope' | 'validFrom'>>
   & { status?: EntryStatus; supersedes?: string[] };
@@ -84,7 +86,7 @@ export function insertEntry(db: Db, e: NewEntry, by: 'user' | 'agent'): MemoryEn
   return inTransaction(db, () => {
     const entry: MemoryEntry = {
       id: nextId(db, e.type), version: 1, type: e.type, scope: e.scope, taskId: e.taskId,
-      trust: by === 'user' ? 'user_verified' : 'agent', status: e.status ?? 'active', title: e.title, body: e.body,
+      trust: by === 'user' ? 'user_verified' : e.provisional ? 'provisional' : 'agent', status: e.status ?? 'active', title: e.title, body: e.body,
       triggers: e.triggers ?? { ...EMPTY_TRIGGERS }, codeRefs: e.codeRefs ?? [], pinned: false, validFrom: e.validFrom ?? null,
       source: { ...e.source, by }, supersedes: e.supersedes ?? [], createdAt: now(),
     };
@@ -98,16 +100,26 @@ export function insertEntry(db: Db, e: NewEntry, by: 'user' | 'agent'): MemoryEn
 
 /**
  * Writes a new version of an entry; older versions stay readable. 'user' makes the version user_verified, 'kernel' keeps
- * the trust unchanged (scope promotion), and 'agent' throws MemoryTrustError if the entry is user_verified.
+ * the trust unchanged (scope promotion), and 'agent' throws MemoryTrustError if the entry is user_verified. An agent's
+ * new version of a provisional entry is an agent entry (its owner has now said it themselves).
  */
 export function insertVersion(db: Db, id: string, patch: EntryPatch, by: 'user' | 'agent' | 'kernel'): MemoryEntry {
+  return writeVersion(db, id, patch, by, undefined);
+}
+
+/** A new version whose trust becomes `trust` (provisional to agent or user_verified); same refusals as insertVersion. */
+export function promoteEntry(db: Db, id: string, trust: 'agent' | 'user_verified', patch: EntryPatch, by: 'user' | 'agent' | 'kernel'): MemoryEntry {
+  return writeVersion(db, id, patch, by, trust);
+}
+
+function writeVersion(db: Db, id: string, patch: EntryPatch, by: 'user' | 'agent' | 'kernel', forced: Trust | undefined): MemoryEntry {
   return inTransaction(db, () => {
     const prev = getEntry(db, id);
     if (!prev) throw new Error(`memory entry not found: ${id}`);
     if (by === 'agent' && prev.trust === 'user_verified') throw new MemoryTrustError(`entry ${id} is user-verified; an agent cannot change it`);
+    const trust: Trust = forced ?? (by === 'user' ? 'user_verified' : by === 'agent' && prev.trust === 'provisional' ? 'agent' : prev.trust);
     const next: MemoryEntry = {
-      ...prev, ...patch, version: prev.version + 1, createdAt: now(),
-      trust: by === 'user' ? 'user_verified' : prev.trust,
+      ...prev, ...patch, version: prev.version + 1, createdAt: now(), trust,
       triggers: patch.triggers ?? prev.triggers, codeRefs: patch.codeRefs ?? prev.codeRefs,
       validFrom: patch.validFrom === undefined ? prev.validFrom : patch.validFrom,
       supersedes: patch.supersedes ?? prev.supersedes, status: patch.status ?? prev.status,

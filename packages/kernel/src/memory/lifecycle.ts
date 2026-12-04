@@ -4,7 +4,7 @@ import type { Db } from '../store/db.js';
 import { listNodes } from '../store/repo.js';
 import { checkCodeRefSync, looksSecret, pathKey, repinCodeRefs } from './match.js';
 import {
-  createProposal, getEntry, getProposal, insertEntry, insertVersion, listEntries, resolveProposal, setPinned, setStatus,
+  createProposal, getEntry, getProposal, insertEntry, insertVersion, listEntries, promoteEntry, resolveProposal, setPinned, setStatus,
   type EntryFilter, type EntryPatch,
 } from './store.js';
 import type { CodeRef, MemoryEntry, MemoryProposal } from './types.js';
@@ -100,7 +100,8 @@ export interface EntryEdit { title?: string; body?: string; wrong?: string; righ
 export type ProposalAction =
   | { action: 'reject' }
   | { action: 'accept'; entryIds?: string[]; resolution?: 'keep_correction' | 'use_agent'; fields?: EntryEdit };
-export type EntryAction = { action: 'archive' | 'restore' | 'pin' | 'unpin' } | { action: 'edit'; fields: EntryEdit };
+/** confirm and reject apply to a provisional decision only. */
+export type EntryAction = { action: 'archive' | 'restore' | 'pin' | 'unpin' | 'confirm' | 'reject' } | { action: 'edit'; fields: EntryEdit };
 
 function checkText(label: string, text: unknown, max: number, nonEmpty: boolean): void {
   if (typeof text !== 'string') throw new MemoryValidationError(`${label} must be text`);
@@ -237,6 +238,7 @@ function pinRoot(db: Db, e: MemoryEntry, repoPath: string): string {
  * that a stale entry the user vouches for is injectable again; other entries keep their refs, which still hold.
  * restore: a quarantined, archived or needs_recheck entry gets a new version (by the kernel, trust unchanged), status
  * active (else it throws).
+ * confirm: a provisional decision becomes user_verified (active); reject: it is archived. Any other entry is refused.
  * edit: writes a new user_verified version; a needs_recheck entry becomes active, any other status is kept (an edit does
  * not revive an archived or quarantined entry).
  */
@@ -250,6 +252,13 @@ export function entryAction(db: Db, id: string, a: EntryAction, o: { repoPath: s
       case 'restore':
         if (e.status !== 'quarantined' && e.status !== 'archived' && e.status !== 'needs_recheck') throw new MemoryValidationError(`entry ${id} is ${e.status}; it cannot be restored`);
         return insertVersion(db, id, { codeRefs: refs(), status: 'active' }, 'kernel');
+      case 'confirm':
+      case 'reject': {
+        if (e.type !== 'decision' || e.trust !== 'provisional') throw new MemoryValidationError(`entry ${id} is not a provisional decision; only those can be confirmed or rejected`);
+        if (e.status !== 'active' && e.status !== 'needs_recheck') throw new MemoryValidationError(`entry ${id} is ${e.status}; it cannot be confirmed or rejected`);
+        if (a.action === 'reject') { setStatus(db, [id], 'archived'); break; }
+        return promoteEntry(db, id, 'user_verified', { status: 'active' }, 'user');
+      }
       case 'pin': setPinned(db, id, true); break;
       case 'unpin': setPinned(db, id, false); break;
       case 'edit': {

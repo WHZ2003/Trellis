@@ -699,7 +699,7 @@ class GraphRun implements StepInHost {
   private async childMerged(child: NodeRecord, report: ChildReport): Promise<void> {
     const closed = this.release(child.id);
     this.reports.push(report);
-    if (report.status === 'done') this.memory?.childMerged(child.id, report.changedFiles);
+    if (report.status === 'done') this.memory?.childMerged(child.id, report.changedFiles, child.doneCommands);
     if (report.status === 'done' && child.readOnly) {
       await closed;
       await this.ws!.drop(child.id);

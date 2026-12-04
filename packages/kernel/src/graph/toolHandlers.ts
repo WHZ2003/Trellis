@@ -119,6 +119,7 @@ function baseHandlers(ctx: HandlerContext): ToolHandlers {
     memorySearch: async (nodeId, a) => ctx.memory ? ctx.memory.tools.search(nodeId, a) : NO_MEMORY,
     memoryGet: async (nodeId, a) => ctx.memory ? ctx.memory.tools.get(nodeId, a) : NO_MEMORY,
     memoryWrite: async (nodeId, a) => ctx.memory ? ctx.memory.tools.write(nodeId, a) : NO_MEMORY,
+    decisionConfirm: async (nodeId, a) => ctx.memory ? ctx.memory.tools.confirm(nodeId, a) : NO_MEMORY,
     registryLookup: async (nodeId, a) => registryLookup(ctx, a),
     hook: async (nodeId, body) => ctx.memory ? ctx.memory.hook(nodeId, body) : {},
   };
@@ -154,7 +155,7 @@ ${pending}` };
     taskFinish: wrap(h.taskFinish), askHuman: wrap(h.askHuman), reportProgress: wrap(h.reportProgress),
     permission: h.permission,
     memorySearch: wrap(h.memorySearch), memoryGet: wrap(h.memoryGet), memoryWrite: wrap(h.memoryWrite),
-    registryLookup: wrap(h.registryLookup),
+    registryLookup: wrap(h.registryLookup), decisionConfirm: wrap(h.decisionConfirm),
     hook: h.hook,
   };
 }
