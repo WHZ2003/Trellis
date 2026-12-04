@@ -50,7 +50,7 @@ function fake(): Fake {
     db, taskId, flow: null, handlers: null, ws: null, models: {},
     isParent: (id) => f.parents.has(id),
     parentBusy: (id) => f.busy.has(id),
-    finishing: () => false,
+    finishing: () => null,
     reportsFor: (id) => f.reports.get(id),
     report: (child, r) => { f.reports.get(child.parentId!)?.push(r); },
     inFlight: () => false,
@@ -61,6 +61,7 @@ function fake(): Fake {
     takeUndelivered: () => [],
     release: async () => undefined,
     quarantineMemory: () => undefined,
+    endSubtree: async () => [],
     notice: (t) => { f.notices.push(t); },
   };
   return { ...f, host };
@@ -128,7 +129,7 @@ describe('StepIn per parent', () => {
     expect(steps.mailFor(m.id)).toBeNull();
   });
 
-  it("the user's message to any parent waits in that parent's mail; its other controls are refused", async () => {
+  it("the user's message to any parent waits in that parent's mail; pause and resume are refused", async () => {
     const f = fake();
     const m = node(null, 'master', 0, 'running');
     const k = node(m.id, 'k', 1, 'running');
@@ -149,8 +150,9 @@ describe('StepIn per parent', () => {
 
     expect(await say(steps, { kind: 'pause', nodeId: m.id }))
       .toEqual({ ok: false, text: "the master can't be paused; cancel the task or message it instead" });
-    expect((await say(steps, { kind: 'pause', nodeId: k.id })).ok).toBe(false);
-    expect((await say(steps, { kind: 'revert', nodeId: k.id })).ok).toBe(false);
+    const leads = { ok: false, text: 'Node k leads sub-nodes: pause them instead, or revert it.' };
+    expect(await say(steps, { kind: 'pause', nodeId: k.id })).toEqual(leads);
+    expect(await say(steps, { kind: 'resume', nodeId: k.id })).toEqual(leads);
     expect(f.launched).toEqual([]);
     expect(steps.chatNoteFor(m.id)).toBe(toK); // the master has no parent to hear of the user's word to it
   });
@@ -176,6 +178,11 @@ describe('StepIn per parent', () => {
     expect(steps.mailFor(k.id)).toBeNull();
     expect(steps.chatNoteFor(k.id)).toBeUndefined();
     expect(f.notices).toEqual(['Your message to node k was not delivered because it ended (failed).']);
+    // Leading no sub-plan now, k gets no note on its children any more, not even once it leads again (reopened).
+    f.parents.delete(k.id);
+    steps.heard({ kind: 'human', nodeId: g.id, apply: () => ({ text: tag('user', 'yes'), note: chatAnswer('g', 'Proceed?', 'yes') }) });
+    f.parents.add(k.id);
+    expect(steps.chatNoteFor(k.id)).toBeUndefined();
     // Mail with none of the user's own words goes without a notice.
     steps.heard({ kind: 'human', nodeId: m.id, apply: () => ({ text: 'm: approved' }) });
     steps.parentEnded(m.id);

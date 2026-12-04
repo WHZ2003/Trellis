@@ -31,7 +31,7 @@ import { RunRegistry } from './runRegistry.js';
 import { endReviewNodes, StepIn, type StepInHost } from './stepIn.js';
 import { buildChildReport, cappedList, failureLines, type ChildReport } from './summary.js';
 import { Coordinator, type CoordinatorHost, type ParentEnding } from './coordinator.js';
-import { Leads } from './leads.js';
+import { leadFailed, Leads } from './leads.js';
 import { Parents } from './parents.js';
 import { askPermission, createToolHandlers, supersededIds, type HandlerContext } from './toolHandlers.js';
 import { WaitGraph } from './waits.js';
@@ -177,12 +177,13 @@ class GraphRun implements StepInHost {
   /** A parent node is one with a coordinator: the master once the run is set up, a delegating node until it ends. */
   isParent(nodeId: string): boolean { return this.coordinators.has(nodeId); }
   parentBusy(nodeId: string): boolean { return this.coordinators.get(nodeId)?.busy ?? false; }
-  /** The node or a parent above it has a finish request: the master's covers every node of the task. */
-  finishing(nodeId: string): boolean {
-    for (let id: string | null = nodeId; id !== null; id = getNode(this.db, id)?.parentId ?? null) {
-      if (this.parents.get(id)?.finish) return true;
+  /** The outermost of the node and the parents above it with a finish request: the master's covers the whole task. */
+  finishing(nodeId: string): NodeRecord | null {
+    let found: NodeRecord | null = null;
+    for (let n = getNode(this.db, nodeId); n; n = n.parentId === null ? undefined : getNode(this.db, n.parentId)) {
+      if (this.parents.get(n.id)?.finish) found = n;
     }
-    return false;
+    return found;
   }
   reportsFor(parentId: string): ChildReport[] | undefined { return this.coordinators.get(parentId)?.reports; }
   /** Nothing merges into a parent while its turn is in flight, nor into one without a coordinator. */
@@ -196,6 +197,7 @@ class GraphRun implements StepInHost {
   interject(nodeId: string, text: string): InterjectResult { return this.turns.executor.interject?.(nodeId, text) ?? 'no_turn'; }
   takeUndelivered(nodeId: string): string[] { return this.turns.executor.takeUndelivered?.(nodeId) ?? []; }
   quarantineMemory(nodeIds: string[]): void { this.memory?.quarantine(nodeIds); }
+  endSubtree(nodeId: string, error: string): Promise<NodeRecord[]> { return this.leads.endSubtree(nodeId, error); }
   private get limits(): GraphLimits { return this.input.limits; }
   private now(): number { return this.input.now?.() ?? Date.now(); }
   /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
@@ -325,6 +327,7 @@ class GraphRun implements StepInHost {
       claim: (n) => this.registry!.claim(n), startRun: (n, first, ac, own) => this.startRun(n, first, ac, own),
       report: (c, r) => this.report(c, r), release: (id) => this.release(id), notice: (t) => this.notice(t),
       inFlight: (id) => this.runs.has(id) || this.parentTurns.has(id),
+      settled: async (ids) => { await Promise.all(ids.flatMap((id) => [this.runs.get(id), this.parentTurns.get(id)])); },
     });
     for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, master.id, s);
     this.registry!.heartbeat();
@@ -437,7 +440,9 @@ class GraphRun implements StepInHost {
           ...lines }));
     }
     await this.steps.settled(nodeId, result);
-    if ((result.status === 'failed' || result.status === 'canceled') && this.coordinators.has(nodeId)) await this.leads.endLead(nodeId);
+    if ((result.status === 'failed' || result.status === 'canceled') && this.coordinators.has(nodeId)) {
+      await this.leads.endLead(nodeId, result.status === 'failed' ? leadFailed(node) : `node ${label(node)} was canceled`);
+    }
   }
 
   /**
@@ -500,7 +505,9 @@ class GraphRun implements StepInHost {
    * Scheduler view of the task, built from processed events only: a node whose run has settled but whose event
    * the loop has not handled yet still counts as running (the runner already wrote its terminal status), and
    * nodes created during their parent's turn in flight are hidden until it ends. D7: a delegating node holds a slot only
-   * while its turn or its gate runs, not while it waits for its sub-nodes; a review node never holds one.
+   * while its turn or its gate runs, or its first turn waits to start, not while it waits for its sub-nodes; a review node
+   * never holds one. Only starts of queued nodes wait for a free slot: a delegating node's wake-ups and its gate start
+   * regardless, so the slots in use may exceed maxParallel for a while.
    */
   private schedNodes(): SchedNode[] {
     const nodes = listNodes(this.db, this.taskId);
@@ -509,7 +516,8 @@ class GraphRun implements StepInHost {
     return nodes.filter((n) => !this.parents.isFresh(n.id)).map((n) => ({
       id: n.id, parentId: n.parentId, status: this.runs.has(n.id) ? 'running' : n.status, superseded: superseded.has(n.id),
       dependsOn: edges.filter((e) => e.kind === 'depends_on' && e.from === n.id).map((e) => e.to), kind: n.kind,
-      ...(n.parentId !== null && this.coordinators.has(n.id) ? { holdsSlot: this.parentTurns.has(n.id) || this.runs.has(n.id) }
+      ...(n.parentId !== null && this.coordinators.has(n.id)
+        ? { holdsSlot: this.parentTurns.has(n.id) || this.runs.has(n.id) || this.leads.firstTurnPending(n.id) }
         : n.kind === 'review' ? { holdsSlot: false } : {}),
     }));
   }
@@ -670,7 +678,8 @@ class GraphRun implements StepInHost {
    */
   launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean {
     if (this.runs.has(node.id) || this.coordinators.has(node.id)) {
-      this.notice(`Trellis internal error: node ${node.key ?? node.id} already has a run; no second run was started`);
+      const why = this.coordinators.has(node.id) ? 'leads a sub-plan' : 'already has a run';
+      this.notice(`Trellis internal error: node ${node.key ?? node.id} ${why}; no second run was started`);
       return false;
     }
     if (node.mayDelegate) {
@@ -728,7 +737,7 @@ class GraphRun implements StepInHost {
       await this.ws!.drop(child.id);
     }
     this.steps.merged(getNode(this.db, child.id)!);
-    if (this.coordinators.has(child.id)) await this.leads.endLead(child.id);
+    if (this.coordinators.has(child.id)) await this.leads.endLead(child.id, report.status === 'done' ? `node ${label(child)} finished` : leadFailed(child));
   }
 
   private async conclude(ending: Ending): Promise<GraphRunResult> {

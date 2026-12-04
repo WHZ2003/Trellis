@@ -675,15 +675,17 @@ function askDeferred(ctx: HandlerContext, flow: HumanFlow, nodeId: string, quest
 
 /**
  * In the loop: the answer for the node's next turn. A parent (the master, or a node that leads a sub-plan) hears it as
- * a decision; a child that leads none gets it tagged as the user's, and the exchange goes to its parent's next wake-up.
+ * a decision; a child that leads none gets it tagged as the user's. The exchange goes to the next wake-up of the node's
+ * own parent (D9): the master has none.
  */
 function settleAnswer(ctx: HandlerContext, nodeId: string, question: string, o: Outcome<string>): Delivery {
   if (!('value' in o)) {
     return { text: tag('kernel', `${'error' in o ? `Your question could not be put to the user: ${o.error}.` : 'Your question expired without an answer.'} ${DECIDE}`) };
   }
-  if (ctx.parents.get(nodeId)) return { text: renderDecision(`You asked the user: ${question}\nTheir answer:`, o.value) };
-  const key = getNode(ctx.db, nodeId)?.key ?? nodeId;
-  return { text: tag('user', o.value), note: chatAnswer(key, question, o.value) };
+  const ps = ctx.parents.get(nodeId);
+  if (ps?.root) return { text: renderDecision(`You asked the user: ${question}\nTheir answer:`, o.value) };
+  const note = chatAnswer(getNode(ctx.db, nodeId)?.key ?? nodeId, question, o.value);
+  return ps ? { text: renderDecision(`You asked the user: ${question}\nTheir answer:`, o.value), note } : { text: tag('user', o.value), note };
 }
 
 /** The round of the caller's own parent state, else of its nearest ancestor that has one (the root as a last resort). */

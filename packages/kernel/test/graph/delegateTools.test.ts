@@ -236,7 +236,7 @@ describe('delegate tools', () => {
     expect(asked).toHaveLength(1);
   });
 
-  it("a delegating node's answered question reaches it like the master's: a kernel-tagged decision, no note for its parent", async () => {
+  it("a delegating node's answered question reaches it like the master's, as a kernel-tagged decision, and is noted for its own parent (D9); the master's adds no note", async () => {
     const ch = createUiHumanChannel(db);
     const events: HumanEvent[] = [];
     const flow = new HumanFlow(db, taskId, new AbortController().signal, (e) => events.push(e));
@@ -245,11 +245,16 @@ describe('delegate tools', () => {
     const w = node(master.id, 'w', 1);
     expect(await h.askHuman(k.node.id, { question: 'Which DB?' })).toEqual(QUESTION_SENT);
     expect(await h.askHuman(w.id, { question: 'Which port?' })).toEqual(QUESTION_SENT);
+    expect(await h.askHuman(master.id, { question: 'Ship it?' })).toEqual(QUESTION_SENT);
     ch.respond((await openOf('question', k.node.id)).id, { answer: 'sqlite' });
     ch.respond((await openOf('question', w.id)).id, { answer: '8080' });
-    await until(() => (events.length === 2 ? true : undefined));
+    ch.respond((await openOf('question', master.id)).id, { answer: 'yes' });
+    await until(() => (events.length === 3 ? true : undefined));
     const got = new Map(events.map((e) => [e.nodeId, e.apply()]));
-    expect(got.get(k.node.id)).toEqual({ text: renderDecision('You asked the user: Which DB?\nTheir answer:', 'sqlite') });
+    expect(got.get(k.node.id)).toEqual({
+      text: renderDecision('You asked the user: Which DB?\nTheir answer:', 'sqlite'), note: chatAnswer('k', 'Which DB?', 'sqlite'),
+    });
     expect(got.get(w.id)).toEqual({ text: tag('user', '8080'), note: chatAnswer('w', 'Which port?', '8080') });
+    expect(got.get(master.id)).toEqual({ text: renderDecision('You asked the user: Ship it?\nTheir answer:', 'yes') });
   });
 });

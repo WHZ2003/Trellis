@@ -3,6 +3,7 @@ import { isTerminal } from '../core/stateMachine.js';
 import type { NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
+import { lineage } from '../registry/store.js';
 import { getRole } from '../roles/store.js';
 import { getNode, listNodes, recordMetric, transitionNode, updateNode } from '../store/repo.js';
 import { refuse, type ControlAction, type ControlReply, type RerunEdits } from './control.js';
@@ -26,8 +27,11 @@ export interface StepInHost {
   isParent(nodeId: string): boolean;
   /** The parent's turn is in flight. */
   parentBusy(nodeId: string): boolean;
-  /** The node, or a parent above it, has finished (the master's finish is the whole task's): nothing more may start there. */
-  finishing(nodeId: string): boolean;
+  /**
+   * The outermost of the node and the parents above it that has finished, or null: nothing more may start below it (the
+   * master's finish is the whole task's).
+   */
+  finishing(nodeId: string): NodeRecord | null;
   /** The reports the parent has not heard yet; undefined for a node that is not a parent. */
   reportsFor(parentId: string): ChildReport[] | undefined;
   /** Hands a child's report to its parent's next wake-up (none when that parent has ended). */
@@ -48,6 +52,13 @@ export interface StepInHost {
   release(nodeId: string): Promise<void>;
   /** The shared-memory entries these nodes wrote are quarantined (a reverted node and its descendants). Never throws. */
   quarantineMemory(nodeIds: string[]): void;
+  /**
+   * D9: the user reverts or reruns the node (already ended `canceled`). If it leads a sub-plan, that ends: its open
+   * descendants end `canceled` with `error`, every turn and run among them stops, and the coordinators of those that lead
+   * go, with their requests and merges. Resolves once every run and turn in its subtree has settled and every session in
+   * it is closed (their worktrees may go then); returns the descendants it canceled.
+   */
+  endSubtree(nodeId: string, error: string): Promise<NodeRecord[]>;
   notice(text: string): void;
 }
 
@@ -244,9 +255,16 @@ export class StepIn {
     const a = q.action;
     const node = getNode(run.db, a.nodeId);
     if (!node || node.taskId !== run.taskId) return answer(refuse(`no node ${a.nodeId} in this task`));
-    if (run.finishing(node.id)) return answer(refuse('the task is finishing'));
-    if (run.isParent(node.id)) return answer(this.toParent(node, q));
+    const finishing = run.finishing(node.id);
+    if (finishing) return answer(refuse(finishing.parentId === null ? 'the task is finishing' : `node ${label(finishing)} is finishing`));
+    if (run.isParent(node.id)) return answer(await this.toParent(node, q));
     if (node.kind === 'review') return answer(this.toReview(node, q));
+    // The part of a node that led a sub-plan and ended is over: nothing below it may go on until it leads again.
+    const parent = node.parentId === null ? undefined : getNode(run.db, node.parentId);
+    if (parent && parent.parentId !== null && !run.isParent(parent.id)) {
+      const by = label(parent);
+      return answer(refuse(`node ${label(node)} belongs to node ${by}, which leads no sub-plan now; act on ${by} instead`));
+    }
     if (supersededIds(listNodes(run.db, run.taskId)).has(node.id)) return answer(refuse(`node ${label(node)} has a newer version; use that one`));
     if (run.inFlight(node.id)) {
       const interjected = a.kind === 'message' ? this.interject(node, q.texts) : null;
@@ -309,20 +327,22 @@ export class StepIn {
 
   /**
    * A message for a parent (the master, or a node that delegates) waits for its turn in flight to end, or wakes the
-   * idle parent at once (R10: no cut short); its own parent, if it has one, hears of it. Every other control is
-   * refused: a parent has turns, not a run.
+   * idle parent at once (R10: no cut short); its own parent, if it has one, hears of it. A parent has turns, not a run:
+   * it cannot be paused or resumed. The master takes nothing else; a node that delegates is reverted or rerun with its
+   * whole subtree (D9).
    */
-  private toParent(node: NodeRecord, q: Queued): ControlReply {
+  private async toParent(node: NodeRecord, q: Queued): Promise<ControlReply> {
     const { run } = this;
     const a = q.action;
     const root = node.parentId === null;
     const key = label(node);
-    if (a.kind !== 'message') {
+    if (root && a.kind !== 'message') {
       const verb = { pause: 'paused', resume: 'resumed', rerun: 'rerun', revert: 'reverted' }[a.kind];
-      // Task 8 settles what the user may do to a node that delegates, and its wording.
-      return refuse(root ? `the master can't be ${verb}; cancel the task or message it instead`
-        : `node ${key} leads sub-nodes and can't be ${verb}; message it instead`);
+      return refuse(`the master can't be ${verb}; cancel the task or message it instead`);
     }
+    if (a.kind === 'pause' || a.kind === 'resume') return refuse(`Node ${key} leads sub-nodes: pause them instead, or revert it.`);
+    if (a.kind === 'rerun') return this.rerun(node, a.edits);
+    if (a.kind === 'revert') return this.revert(node);
     for (const text of q.texts) {
       this.mail(node.id, { text: tag('user', text), user: true });
       if (!root) this.noteFor(node, chatMessage(key, text));
@@ -398,12 +418,15 @@ export class StepIn {
 
   /**
    * A new version of the child with the user's edits (no approval needed): a new branch from the parent's current
-   * commit, like a parent's node_rerun. A paused or waiting old version ends `canceled`.
+   * commit, like a parent's node_rerun. A paused or waiting old version ends `canceled`. A node that leads a sub-plan
+   * starts afresh and plans again (D9): the old version keeps its own worktree and branch, but what is still open below
+   * it is canceled as a revert cancels it, its work discarded and its memory quarantined.
    */
-  private rerun(node: NodeRecord, edits: RerunEdits): ControlReply {
+  private async rerun(node: NodeRecord, edits: RerunEdits): Promise<ControlReply> {
     const { run } = this;
     const key = label(node);
-    const why = this.between(node);
+    const leads = run.isParent(node.id);
+    const why = leads ? null : this.between(node);
     if (why) return refuse(why);
     if (edits.role !== undefined && !getRole(this.run.db, edits.role)) return refuse(`role "${edits.role}" does not exist`);
     if (edits.doneCommands !== undefined) {
@@ -413,8 +436,9 @@ export class StepIn {
     let old = node;
     if (!isTerminal(node.status)) {
       old = this.stop(node, 'replaced by a new version');
-      void run.release(node.id); // D2: the old version has ended
+      if (!leads) void run.release(node.id); // D2: the old version has ended (one that leads: with its subtree, next)
     }
+    if (leads) await this.discard(await run.endSubtree(node.id, REVERTED));
     const vendor = edits.vendor ?? old.vendor;
     const model = edits.model ?? (edits.vendor !== undefined && edits.vendor !== old.vendor ? run.models[edits.vendor] ?? null : old.model);
     const next = rerunChild(run.handlers!, old, {
@@ -428,34 +452,48 @@ export class StepIn {
   /**
    * Discards an unmerged child's work: it ends `canceled`, its worktree and branch are removed, its parent is told.
    * A child waiting for its merge is taken out of the merge queue first; one whose merge conflict is being resolved
-   * cannot be reverted.
+   * cannot be reverted. A node that leads (or led) a sub-plan is reverted with its whole subtree (D9): what is open below
+   * it is canceled first, every turn and run in it stops, and every node in it loses its worktree, branch and memory.
    */
   private async revert(node: NodeRecord): Promise<ControlReply> {
     const { run } = this;
     const key = label(node);
-    if (node.status === 'done') return refuse('already merged; use rerun');
-    if (node.status === 'canceled') return refuse(`node ${key} is already canceled`);
-    if (node.status === 'verifying') {
-      if (run.dropMerge(node.id) === 'merging') return refuse('a merge of this node is in progress');
-    } else {
-      const why = this.between(node);
-      if (why) return refuse(why);
+    if (!run.isParent(node.id)) {
+      if (node.status === 'done') return refuse('already merged; use rerun');
+      if (node.status === 'canceled') return refuse(`node ${key} is already canceled`);
+      if (node.status === 'verifying') {
+        if (run.dropMerge(node.id) === 'merging') return refuse('a merge of this node is in progress');
+      } else {
+        const why = this.between(node);
+        if (why) return refuse(why);
+      }
     }
     const reverted = this.stop(node, REVERTED);
-    await run.release(node.id); // D2: its session ends with it, and before its worktree goes
-    const problems = await run.ws!.discard(node.id, node.branch);
+    await run.endSubtree(node.id, REVERTED); // D2: its sessions end with it, and before its worktrees go
+    const below = lineage(run.db, node.id).descendants;
+    const doomed = [reverted, ...listNodes(run.db, run.taskId).filter((n) => below.has(n.id))];
+    const problems = await this.discard(doomed);
     this.forgetReports(node);
-    const all = listNodes(run.db, run.taskId);
-    const doomed = new Set([node.id]);
-    for (let grew = true; grew;) {
-      grew = false;
-      for (const n of all) if (n.parentId !== null && doomed.has(n.parentId) && !doomed.has(n.id)) { doomed.add(n.id); grew = true; }
-    }
-    run.quarantineMemory([...doomed]);
     run.report(reverted, buildChildReport({ node: reverted, changedFiles: [], gate: null, error: REVERTED, status: 'canceled' }));
-    this.noteFor(node, `The user reverted ${key}: its worktree and branch were removed and its work discarded.`);
-    return ok(problems.length === 0 ? `Node ${key} is reverted: its worktree and branch are removed.`
-      : `Node ${key} is reverted, but Trellis could not remove ${problems.join(' or ')}.`);
+    if (!doomed.some((n) => n.id !== node.id && n.kind !== 'review')) {
+      this.noteFor(node, `The user reverted ${key}: its worktree and branch were removed and its work discarded.`);
+      return ok(problems.length === 0 ? `Node ${key} is reverted: its worktree and branch are removed.`
+        : `Node ${key} is reverted, but Trellis could not remove ${problems.join(' or ')}.`);
+    }
+    this.noteFor(node, `The user reverted ${key} and the nodes below it: their worktrees and branches were removed and their work discarded.`);
+    return ok(problems.length === 0 ? `Node ${key} and the nodes below it are reverted: their worktrees and branches are removed.`
+      : `Node ${key} and the nodes below it are reverted, but Trellis could not remove ${problems.join(' or ')}.`);
+  }
+
+  /**
+   * The user discarded these nodes' work (their sessions are closed): their worktrees and branches are removed and the
+   * memory they wrote is quarantined. Returns what could not be removed.
+   */
+  private async discard(nodes: NodeRecord[]): Promise<string[]> {
+    const problems: string[] = [];
+    for (const n of nodes) problems.push(...await this.run.ws!.discard(n.id, n.branch));
+    this.run.quarantineMemory(nodes.map((n) => n.id));
+    return problems;
   }
 
   /**
@@ -525,9 +563,12 @@ export class StepIn {
     else this.inbox.set(parentId, [m]);
   }
 
-  /** A line on the user's exchange with `node`, for the next wake-up of the node's own parent (§7.5); the master has none. */
+  /**
+   * A line on the user's exchange with `node`, for the next wake-up of the node's own parent (§7.5); the master has none,
+   * and a parent that leads no sub-plan now (it ended) hears nothing more: a late line must not reach it if it is reopened.
+   */
   private noteFor(node: NodeRecord, line: string): void {
-    if (node.parentId === null) return;
+    if (node.parentId === null || !this.run.isParent(node.parentId)) return;
     const chat = this.chat.get(node.parentId);
     if (chat) chat.push(line);
     else this.chat.set(node.parentId, [line]);
