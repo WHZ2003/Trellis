@@ -4,6 +4,7 @@ import type { Api } from '../api/client';
 import { RespondOutcome } from '../requests/RequestCard';
 import { locked, useRespond } from '../requests/useRespond';
 import { S } from '../strings';
+import { useRoles } from '../roles/useRoles';
 import { parsePlanDetail } from './planGraph';
 
 const VENDORS: Vendor[] = ['claude', 'codex'];
@@ -15,13 +16,18 @@ interface Row {
   doneCommands: string;
   /** A number is the uid of another row (so a rename follows); a string is a key outside the plan, kept as it is. */
   dependsOn: (number | string)[]; readOnly: boolean; vendor: Vendor | ''; model: string; role: string;
+  /** Comma-separated owned path globs and interface tags. */
+  ownsPaths: string; ownsInterfaces: string;
 }
 
 const toRow = (n: PlanNodeSpec, uid: number, uids: Map<string, number>): Row => ({
   uid, origKey: n.key, key: n.key, title: n.title, goal: n.goal, deliverables: n.deliverables, resources: n.resources ?? '',
   boundaries: n.boundaries ?? '', doneCommands: (n.doneCommands ?? []).join('\n'), dependsOn: (n.dependsOn ?? []).map((k) => uids.get(k) ?? k),
   readOnly: n.readOnly === true, vendor: n.vendor ?? '', model: n.model ?? '', role: n.role ?? '',
+  ownsPaths: (n.owns?.paths ?? []).join(', '), ownsInterfaces: (n.owns?.interfaces ?? []).join(', '),
 });
+
+const commaList = (text: string): string[] => text.split(',').map((x) => x.trim()).filter((x) => x !== '');
 
 /** The row back as a plan node: blank optional fields are left out, command lines are trimmed and empty ones dropped. */
 function toSpec(r: Row, rows: Row[]): PlanNodeSpec {
@@ -39,6 +45,9 @@ function toSpec(r: Row, rows: Row[]): PlanNodeSpec {
   if (r.vendor !== '') spec.vendor = r.vendor;
   if (r.model.trim() !== '') spec.model = r.model.trim();
   if (r.role.trim() !== '') spec.role = r.role.trim();
+  const paths = commaList(r.ownsPaths);
+  const interfaces = commaList(r.ownsInterfaces);
+  if (paths.length > 0 || interfaces.length > 0) spec.owns = { ...(paths.length > 0 ? { paths } : {}), ...(interfaces.length > 0 ? { interfaces } : {}) };
   return spec;
 }
 
@@ -59,7 +68,7 @@ function splitErrors(errors: string[], keys: Set<string>): { byKey: Map<string, 
 
 const blankRow = (uid: number): Row => ({
   uid, origKey: null, key: '', title: '', goal: '', deliverables: '', resources: '', boundaries: '', doneCommands: '', dependsOn: [],
-  readOnly: false, vendor: '', model: '', role: '',
+  readOnly: false, vendor: '', model: '', role: '', ownsPaths: '', ownsInterfaces: '',
 });
 
 /**
@@ -67,7 +76,7 @@ const blankRow = (uid: number): Row => ({
  * (start with the edited plan, send the master written feedback, or ask for a whole new plan). Give it a `key` of the
  * request id: a plan that comes back with validation errors is a new request and starts from its own plan.
  */
-export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanRequestView; disabled?: boolean }) {
+export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api, 'roles'>>; request: HumanRequestView; disabled?: boolean }) {
   const { api, request } = props;
   const detail = useMemo(() => parsePlanDetail(request.detail), [request.detail]);
   const nextUid = useRef(0);
@@ -79,6 +88,7 @@ export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanReq
     return specs.map((n, i) => toRow(n, first[i]!, uids));
   });
   const [feedback, setFeedback] = useState('');
+  const library = useRoles(props.api as Pick<Api, 'roles'>).data?.roles ?? [];
   const { state, submit } = useRespond(api, request.id);
   const off = locked(state) || props.disabled === true; // disabled: this service does not run the task
   const update = (uid: number, patch: Partial<Row>): void => setRows((rs) => rs.map((r) => (r.uid === uid ? { ...r, ...patch } : r)));
@@ -118,12 +128,12 @@ export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanReq
             <tr>
               <th scope="col">#</th>
               {[col.key, col.title, col.goal, col.deliverables, col.resources, col.boundaries, col.doneCommands, col.dependsOn,
-                col.readOnly, col.vendor, col.model, col.role].map((h) => <th key={h} scope="col">{h}</th>)}
+                col.readOnly, col.vendor, col.model, col.role, col.ownsPaths, col.ownsInterfaces].map((h) => <th key={h} scope="col">{h}</th>)}
               <th scope="col"><span className="sr-only">{S.plan.addRow}</span></th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <tr><td colSpan={14} className="muted">{S.plan.emptyPlan}</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={16} className="muted">{S.plan.emptyPlan}</td></tr>}
             {rows.map((r, i) => {
               const n = i + 1;
               const errs = r.origKey === null ? undefined : byKey.get(r.origKey);
@@ -159,7 +169,15 @@ export function PlanReview(props: { api: Pick<Api, 'respond'>; request: HumanReq
                     </select>
                   </td>
                   <td><input type="text" aria-label={cell(col.model, n)} value={r.model} disabled={off} onChange={(e) => update(r.uid, { model: e.target.value })} /></td>
-                  <td><input type="text" aria-label={cell(col.role, n)} value={r.role} disabled={off} onChange={(e) => update(r.uid, { role: e.target.value })} /></td>
+                  <td>
+                    <select aria-label={cell(col.role, n)} value={r.role} disabled={off} onChange={(e) => update(r.uid, { role: e.target.value })}>
+                      <option value="">{S.plan.roleDefault}</option>
+                      {r.role !== '' && !library.some((x) => x.name === r.role) && <option value={r.role}>{S.plan.roleUnknown(r.role)}</option>}
+                      {library.map((x) => <option key={x.name} value={x.name}>{x.title}</option>)}
+                    </select>
+                  </td>
+                  <td><input type="text" aria-label={cell(col.ownsPaths, n)} value={r.ownsPaths} disabled={off} onChange={(e) => update(r.uid, { ownsPaths: e.target.value })} /></td>
+                  <td><input type="text" aria-label={cell(col.ownsInterfaces, n)} value={r.ownsInterfaces} disabled={off} onChange={(e) => update(r.uid, { ownsInterfaces: e.target.value })} /></td>
                   <td><button type="button" className="btn btn-danger" disabled={off} onClick={() => remove(r)}>{S.plan.deleteRow(n)}</button></td>
                 </tr>
               );

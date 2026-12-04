@@ -1,6 +1,6 @@
 import type {
   CardDraft, ControlReply, DiffView, EntryAction, EventsPage, GraphMetricsJson, HumanResponse, MemoryCard, MemoryEntry,
-  MemoryProposal, MemoryRead, NewTaskRequest, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskSnapshot, TaskSummary,
+  MemoryProposal, MemoryRead, NewTaskRequest, Role, RoleView, Route, ReviewPairStats, Vendor, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskSnapshot, TaskSummary,
 } from '@trellis/api';
 
 /** A non-2xx reply; `message` is the service's `error` text when it sent one. */
@@ -47,7 +47,7 @@ export function watchUnauthorized<T extends object>(api: T, onUnauthorized: () =
  * token; same-origin fetches send the cookie by themselves.
  */
 export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {
-  async function call<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<T> {
+  async function call<T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', body?: unknown): Promise<T> {
     const init: RequestInit = { method, credentials: 'same-origin' };
     if (body !== undefined) {
       init.headers = { 'Content-Type': 'application/json' };
@@ -104,6 +104,12 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
       call<MemoryEntry>(`/api/memory/entries/${seg(entryId)}/actions`, 'POST', action),
     listProposals: (status?: string) =>
       call<ProposalView[]>(`/api/memory/proposals${status === undefined ? '' : `?status=${seg(status)}`}`),
+    roles: () => call<{ roles: RoleView[]; routes: Route[] }>('/api/roles'),
+    saveRole: (name: string, body: Omit<Role, 'name'>) => call<RoleView>(`/api/roles/${seg(name)}`, 'PUT', body),
+    deleteRole: (name: string) => call<{ result: 'deleted' | 'reset' }>(`/api/roles/${seg(name)}`, 'DELETE'),
+    setRoute: (role: string, body: { vendor: Vendor; model: string | null }) => call<Route>(`/api/routes/${seg(role)}`, 'PUT', body),
+    deleteRoute: async (role: string): Promise<void> => { await call<unknown>(`/api/routes/${seg(role)}`, 'DELETE'); },
+    reviewStats: () => call<{ pairs: ReviewPairStats[] }>('/api/reviews/stats'),
     resolveProposal: (proposalId: string, action: ProposalAction) =>
       call<MemoryProposal>(`/api/memory/proposals/${seg(proposalId)}`, 'POST', action),
   };

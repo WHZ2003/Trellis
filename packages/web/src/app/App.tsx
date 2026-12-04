@@ -4,6 +4,7 @@ import { createApi, watchUnauthorized, type Api } from '../api/client';
 import { useChanges } from '../api/useChanges';
 import { MemoryPage } from '../memory/MemoryPage';
 import { NodePanel } from '../panel/NodePanel';
+import { RolesPage } from '../roles/RolesPage';
 import { RequestCard } from '../requests/RequestCard';
 import { S } from '../strings';
 import { NewTaskForm } from './NewTaskForm';
@@ -11,11 +12,12 @@ import { TaskList } from './TaskList';
 import { TaskView } from './TaskView';
 import { TopBar } from './TopBar';
 
-type Route = { page: 'list' } | { page: 'new' } | { page: 'task'; id: string } | { page: 'memory'; taskId: string | null };
+type Route = { page: 'list' } | { page: 'new' } | { page: 'task'; id: string } | { page: 'memory'; taskId: string | null } | { page: 'roles' };
 
-/** `#/new`, `#/task/<id>`, `#/memory` (`?task=<id>` scopes it to a task); anything else is the list. The hash keeps a reload on the same page. */
+/** `#/new`, `#/task/<id>`, `#/roles`, `#/memory` (`?task=<id>` scopes it to a task); anything else is the list. The hash keeps a reload on the same page. */
 export function parseHash(hash: string): Route {
   if (hash === '#/new') return { page: 'new' };
+  if (hash === '#/roles') return { page: 'roles' };
   if (hash === '#/memory' || hash.startsWith('#/memory?')) {
     const raw = hash.slice('#/memory'.length + 1);
     const task = new URLSearchParams(raw).get('task');
@@ -60,10 +62,13 @@ export function App(props: { api?: Api }) {
         ) : route.page === 'memory' ? (
           <MemoryPage api={api} taskId={route.taskId}
             onBack={() => go(route.taskId === null ? '#/' : `#/task/${encodeURIComponent(route.taskId)}`)} />
+        ) : route.page === 'roles' ? (
+          <RolesPage api={api} onBack={() => go('#/')} />
         ) : (
           <>
             <TopBar title={S.appName} onBack={route.page === 'new' ? () => go('#/') : undefined}
               memoryHref={route.page === 'list' ? '#/memory' : undefined}
+              rolesHref={route.page === 'list' ? '#/roles' : undefined}
               onNewTask={route.page === 'list' ? () => go('#/new') : undefined} />
             <main className="page">
               {route.page === 'new'

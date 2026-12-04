@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
-import type { DiffView, EventsPage, HumanRequestView, NodeView, TaskSnapshot } from '@trellis/api';
+import type { RoleView, Route, DiffView, EventsPage, HumanRequestView, NodeView, TaskSnapshot } from '@trellis/api';
 import { ChangeBusProvider, createChangeBus } from '../src/api/changeBus';
 import { TaskView } from '../src/app/TaskView';
 import { resolveSelection } from '../src/app/selection';
@@ -31,6 +31,13 @@ const snapshot = (nodes: NodeView[], over: Partial<TaskSnapshot> = {}, status: '
 const emptyPage = async (_nodeId: string, _after?: number, _limit?: number, _before?: number): Promise<EventsPage> => ({ events: [], nextAfter: null });
 const api = (diff: DiffView = { text: '', truncated: false }) => ({
   getEvents: vi.fn(emptyPage), getDiff: vi.fn(async () => diff), getNodeMemory: vi.fn(async () => ({ reads: [], written: [], cards: [] })),
+  roles: vi.fn(async (): Promise<{ roles: RoleView[]; routes: Route[] }> => ({
+    roles: [
+      { name: 'general-engineer', title: '通用工程师', description: '', writablePaths: [], maxAutonomy: 'full' as const, doneCommands: [], review: { enabled: true, vendor: 'other' as const, role: 'reviewer' }, builtin: true, customized: false },
+      { name: 'reviewer', title: '审查者', description: '', writablePaths: [], maxAutonomy: 'edits' as const, doneCommands: [], review: { enabled: false, vendor: 'other' as const, role: 'reviewer' }, builtin: true, customized: false },
+    ],
+    routes: [],
+  })),
   rememberMessage: vi.fn(), saveCard: vi.fn(), ignoreCard: vi.fn(), nodeAction: vi.fn(async () => ({ ok: true, text: 'ok' })),
 });
 const noPin = { pinnedId: null, onPin: () => {}, onUnpin: () => {} };
@@ -41,10 +48,7 @@ test('header shows name, vendor mark, status, editable role, model choices and a
   expect(screen.getByText('写测试')).toBeTruthy();
   expect(screen.getByText(S.vendor.codex)).toBeTruthy();
   expect(screen.getAllByText(S.node.status.running).length).toBeGreaterThan(0);
-  const role = screen.getByLabelText(S.panel.role) as HTMLInputElement;
-  expect(role.value).toBe('worker');
-  fireEvent.change(role, { target: { value: 'reviewer' } });
-  expect(role.value).toBe('reviewer');
+  expect((screen.getByLabelText(S.panel.role) as HTMLSelectElement).value).toBe('worker');
   const model = screen.getByLabelText(S.panel.model) as HTMLInputElement;
   expect(model.value).toBe('gpt-5');
   const listId = model.getAttribute('list')!;
@@ -52,6 +56,19 @@ test('header shows name, vendor mark, status, editable role, model choices and a
   const account = screen.getByLabelText(S.panel.account) as HTMLSelectElement;
   expect(account.disabled).toBe(true);
   expect(screen.getByText(S.panel.accountHint)).toBeTruthy();
+});
+
+test("the node panel's role is a select of library roles that keeps an unknown current role", async () => {
+  render(<NodePanel api={api()} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} />);
+  const role = screen.getByLabelText(S.panel.role) as HTMLSelectElement;
+  expect(role.tagName).toBe('SELECT');
+  await screen.findByRole('option', { name: '审查者' });
+  expect(Array.from(role.options).map((o) => [o.value, o.textContent])).toEqual([
+    ['worker', S.panel.roleDeleted('worker')], ['general-engineer', '通用工程师'], ['reviewer', '审查者'],
+  ]);
+  expect(role.value).toBe('worker');
+  fireEvent.change(role, { target: { value: 'reviewer' } });
+  expect(role.value).toBe('reviewer');
 });
 
 test('Codex gets free text only; Claude gets the aliases', () => {

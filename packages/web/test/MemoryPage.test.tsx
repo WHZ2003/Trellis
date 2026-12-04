@@ -247,3 +247,7 @@ test('parseHash reads #/memory and #/memory?task=abc', () => {
   expect(parseHash('#/memory?task=abc')).toEqual({ page: 'memory', taskId: 'abc' });
   expect(parseHash('#/memory?task=a%2Fb')).toEqual({ page: 'memory', taskId: 'a/b' });
 });
+
+test('parseHash reads #/roles', () => {
+  expect(parseHash('#/roles')).toEqual({ page: 'roles' });
+});

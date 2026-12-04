@@ -19,7 +19,7 @@ const isInt = (raw: string, min: number, max: number): boolean => {
 /** The same rules as the command line's graph mode; returns the request, or the first problem found. */
 function build(f: {
   title: string; text: string; master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
-  autonomy: 'edits' | 'full'; maxParallel: string; gateFixMax: string;
+  autonomy: 'edits' | 'full'; maxParallel: string; gateFixMax: string; review: boolean;
 }): { request: NewTaskRequest } | { error: string } {
   if (f.text.trim() === '') return { error: S.newTask.errTextRequired };
   if (f.vendors.length === 0) return { error: S.newTask.errVendorsRequired };
@@ -36,6 +36,7 @@ function build(f: {
     maxParallel: Number(f.maxParallel), gateFixMax: Number(f.gateFixMax),
   };
   if (f.title.trim() !== '') request.title = f.title.trim();
+  if (!f.review) request.review = false;
   if (Object.keys(models).length > 0) request.models = models;
   return { request };
 }
@@ -49,6 +50,7 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
   const [autonomy, setAutonomy] = useState<'edits' | 'full'>('edits');
   const [maxParallel, setMaxParallel] = useState('2');
   const [gateFixMax, setGateFixMax] = useState('2');
+  const [review, setReview] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -58,7 +60,7 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    const built = build({ title, text, master, vendors, models, autonomy, maxParallel, gateFixMax });
+    const built = build({ title, text, master, vendors, models, autonomy, maxParallel, gateFixMax, review });
     if ('error' in built) { setError(built.error); return; }
     setError(null);
     setBusy(true);
@@ -121,6 +123,11 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
           <input type="number" min={0} max={5} value={gateFixMax} onChange={(e) => setGateFixMax(e.target.value)} />
         </label>
       </div>
+      <label className="check">
+        <input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} />
+        {S.newTask.review}
+      </label>
+      <p className="muted">{S.newTask.reviewHint}</p>
       {error !== null && <p className="notice notice-error" role="alert">{error}</p>}
       <div className="form-actions">
         {props.onCancel && <button type="button" className="btn" onClick={props.onCancel}>{S.newTask.cancel}</button>}

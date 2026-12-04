@@ -5,7 +5,7 @@ import { S } from '../strings';
 
 /** The bar over every page; `children` is the slot for page-specific items (status, cost, actions). */
 export function TopBar(props: {
-  title: string; onBack?: () => void; backLabel?: string; onNewTask?: () => void; memoryHref?: string; children?: ReactNode;
+  title: string; onBack?: () => void; backLabel?: string; onNewTask?: () => void; memoryHref?: string; rolesHref?: string; children?: ReactNode;
 }) {
   const backLabel = props.backLabel ?? S.topBar.back;
   return (
@@ -18,6 +18,7 @@ export function TopBar(props: {
       <h1 className="topbar-title">{props.title}</h1>
       <div className="topbar-slot">{props.children}</div>
       {props.memoryHref !== undefined && <a className="btn" href={props.memoryHref}>{S.topBar.memory}</a>}
+      {props.rolesHref !== undefined && <a className="btn" href={props.rolesHref}>{S.topBar.roles}</a>}
       {props.onNewTask && (
         <button type="button" className="btn btn-primary" onClick={props.onNewTask}>{S.topBar.newTask}</button>
       )}

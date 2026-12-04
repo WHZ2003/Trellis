@@ -17,9 +17,14 @@ const plan: PlanSpec = {
 const request = (detail: unknown): HumanRequestView => ({
   id: 'r1', nodeId: 'm', kind: 'plan_review', approvalKind: null, detail, status: 'open', createdAt: '',
 });
+const libRole = (name: string, title: string) => ({
+  name, title, description: '', writablePaths: [], maxAutonomy: 'full', doneCommands: [],
+  review: { enabled: true, vendor: 'other', role: 'reviewer' }, builtin: false, customized: false,
+});
 const mount = (detail: unknown = { plan, estimateUsd: 1.234 }, respond: (id: string, r: unknown) => Promise<unknown> = async () => ({ ok: true })) => {
   const fn = vi.fn(respond);
-  render(<PlanReview api={{ respond: fn } as never} request={request(detail)} />);
+  const roles = vi.fn(async () => ({ roles: [libRole('general-engineer', '通用工程师'), libRole('frontend', '前端')], routes: [] }));
+  render(<PlanReview api={{ respond: fn, roles } as never} request={request(detail)} />);
   return fn;
 };
 const cell = (label: string, n: number) => screen.getByLabelText(S.plan.cell(label, n)) as HTMLInputElement | HTMLTextAreaElement;
@@ -53,6 +58,7 @@ test('approving after deleting a node and editing another one submits the edited
 
 test('every column is editable, rows can be added, and dependencies are chosen among the other rows', async () => {
   const respond = mount({ plan: { nodes: [plan.nodes[0]!] }, estimateUsd: null });
+  await screen.findAllByRole('option', { name: '前端' });
   fireEvent.click(btn(S.plan.addRow));
   fireEvent.change(cell(S.plan.col.key, 2), { target: { value: 'web' } });
   fireEvent.change(cell(S.plan.col.title, 2), { target: { value: '网页' } });
@@ -75,6 +81,36 @@ test('every column is editable, rows can be added, and dependencies are chosen a
       doneCommands: ['npm test'], dependsOn: ['api'], vendor: 'codex', model: 'gpt-x', role: 'frontend',
     }] },
   });
+});
+
+test('the plan review edits roles and owned paths and interfaces', async () => {
+  const withOwns: PlanSpec = {
+    nodes: [
+      { key: 'api', title: '接口', goal: 'g', deliverables: 'd', doneCommands: [], role: 'gone', owns: { paths: ['src/api/**'], interfaces: ['auth-api', 'user-api'] } },
+      { key: 'ui', title: '界面', goal: 'g', deliverables: 'd', doneCommands: [] },
+    ],
+  };
+  const respond = mount({ plan: withOwns, estimateUsd: null });
+  await screen.findAllByRole('option', { name: '前端' });
+  // an empty role means the default; the unknown current role stays selectable
+  const first = cell(S.plan.col.role, 1) as unknown as HTMLSelectElement;
+  expect(first.value).toBe('gone');
+  expect(within(first).getByRole('option', { name: S.plan.roleUnknown('gone') })).toBeTruthy();
+  const second = cell(S.plan.col.role, 2) as unknown as HTMLSelectElement;
+  expect(within(second).getByRole('option', { name: S.plan.roleDefault })).toBeTruthy();
+  expect(second.value).toBe('');
+  expect(cell(S.plan.col.ownsPaths, 1).value).toBe('src/api/**');
+  expect(cell(S.plan.col.ownsInterfaces, 1).value).toBe('auth-api, user-api');
+
+  fireEvent.change(first, { target: { value: 'frontend' } });
+  fireEvent.change(cell(S.plan.col.ownsPaths, 1), { target: { value: ' web/** , , docs/*.md ' } });
+  fireEvent.change(cell(S.plan.col.ownsInterfaces, 1), { target: { value: '' } });
+  fireEvent.change(cell(S.plan.col.ownsInterfaces, 2), { target: { value: ' ui-kit' } });
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
+  expect(nodes[0]).toEqual({ key: 'api', title: '接口', goal: 'g', deliverables: 'd', doneCommands: [], role: 'frontend', owns: { paths: ['web/**', 'docs/*.md'] } });
+  expect(nodes[1]).toEqual({ key: 'ui', title: '界面', goal: 'g', deliverables: 'd', doneCommands: [], owns: { interfaces: ['ui-kit'] } });
 });
 
 test('renaming a key keeps the dependencies on it', async () => {

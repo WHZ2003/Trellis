@@ -5,10 +5,11 @@ import { S } from '../strings';
 import { Actions, MODEL_CHOICES, type Draft } from './Actions';
 import { ChangesTab } from './ChangesTab';
 import { NodeMemoryTab } from '../memory/NodeMemoryTab';
+import { useRoles } from '../roles/useRoles';
 import { useNodeMemory } from '../memory/useMemory';
 import { Conversation } from './Conversation';
 
-export type PanelApi = Pick<Api, 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'>;
+export type PanelApi = Pick<Api, 'roles' | 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'>;
 /** The pinned second conversation; its state lives in the task view. */
 export interface PinControl { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
 
@@ -26,6 +27,7 @@ function NodeColumn(props: {
   const [draft, setDraft] = useState<Draft>({ role: node.role, model: node.model ?? '' });
   const choices = node.vendor === 'claude' ? MODEL_CHOICES.claude : [];
   const pinned = pin.pinnedId === node.id;
+  const library = useRoles(api).data?.roles ?? [];
   const memory = useNodeMemory(api, node.id, props.taskId);
   const onRemember = async (text: string, seq: number): Promise<void> => {
     try { await api.rememberMessage(node.id, text, seq); } finally { memory.reload(); }
@@ -46,7 +48,10 @@ function NodeColumn(props: {
         </div>
         <div className="node-controls">
           <label className="field"><span>{S.panel.role}</span>
-            <input type="text" value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })} /></label>
+            <select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
+              {!library.some((r) => r.name === node.role) && <option value={node.role}>{library.length === 0 ? node.role : S.panel.roleDeleted(node.role)}</option>}
+              {library.map((r) => <option key={r.name} value={r.name}>{r.title}</option>)}
+            </select></label>
           <label className="field"><span>{S.panel.model}</span>
             <input type="text" list={`panel-models-${node.id}`} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} />
             <datalist id={`panel-models-${node.id}`}>{choices.map((m) => <option key={m} value={m} />)}</datalist></label>

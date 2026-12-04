@@ -62,3 +62,19 @@ test('new task form shows the API error and the full-autonomy warning on Windows
     expect(screen.getByText(S.newTask.fullWindowsWarning)).toBeTruthy();
   } finally { vi.unstubAllGlobals(); }
 });
+
+test('new task sends review: false when the box is unticked', async () => {
+  const on = setup();
+  expect((screen.getByLabelText(S.newTask.review) as HTMLInputElement).checked).toBe(true);
+  type(S.newTask.text, '做一个功能');
+  submit();
+  await waitFor(() => expect(on.createTask).toHaveBeenCalledTimes(1));
+  expect(on.createTask.mock.calls[0]![0]).not.toHaveProperty('review');
+  cleanup();
+  const off = setup();
+  fireEvent.click(screen.getByLabelText(S.newTask.review));
+  type(S.newTask.text, '做一个功能');
+  submit();
+  await waitFor(() => expect(off.createTask).toHaveBeenCalledTimes(1));
+  expect(off.createTask.mock.calls[0]![0]).toMatchObject({ review: false });
+});
