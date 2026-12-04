@@ -277,7 +277,8 @@ describe('Coordinator', () => {
     m.start('plan');
     s.start('brief');
     expect(await m.turnEnded({ ...ok, ok: false, error: 'boom' })).toEqual({ kind: 'fail', error: 'master turn failed: boom' });
-    expect(await s.turnEnded({ ...ok, ok: false, timedOut: true })).toEqual({ kind: 'fail', error: 'node k turn failed: turn timed out' });
+    // A node that leads a sub-plan fails with its turn's own error, as a child does.
+    expect(await s.turnEnded({ ...ok, ok: false, timedOut: true })).toEqual({ kind: 'fail', error: 'turn timed out' });
     f = fake({ maxMasterRounds: 0 });
     expect(root(f).start('plan')).toEqual({ kind: 'fail', error: 'master exceeded 0 rounds' });
     expect(sub(f, k).start('brief')).toEqual({ kind: 'fail', error: 'node k exceeded 0 rounds' });
@@ -311,5 +312,30 @@ describe('Coordinator', () => {
     expect(m.conflict('a', ['x.txt'])).toBeNull();
     expect(f.turns.at(-1)).toEqual({ nodeId: masterId, prompt: tag('kernel', renderConflictPrompt('a', ['x.txt'])) });
     expect(m.busy).toBe(true);
+  });
+
+  it('a node that leads a sub-plan gets its own conflict and replan texts, and is not woken in its finish gate', async () => {
+    const f = fake({ stallThreshold: 1, maxReplans: 1 });
+    const k = node(masterId, 'k', 1);
+    const s = sub(f, k);
+    s.start('brief');
+    expect(await s.turnEnded({ ...ok, ok: false, error: 'boom' })).toEqual({ kind: 'fail', error: 'boom' });
+    expect(s.conflict('k-a', ['x.txt'])).toBeNull();
+    expect(f.turns.at(-1)).toEqual({ nodeId: k.id, prompt: tag('kernel', renderConflictPrompt('k-a', ['x.txt'], false)) });
+    expect(await s.turnEnded(ok)).toBeNull();
+    const k1 = node(k.id, 'k1', 2);
+    s.reports.push(failed(transitionNode(db, k1.id, 'failed'), 'boom'));
+    expect(s.wake()).toBeNull();
+    expect(await s.turnEnded(ok)).toBeNull(); // no progress: k stalls and, approved, replans
+    expect(f.turns.at(-1)).toEqual({ nodeId: k.id, prompt: tag('kernel', renderReplanPrompt(1, 0, false)) });
+    expect(await s.turnEnded(ok)).toBeNull();
+    // In its finish gate its gate's fix turns are its turns: it is neither woken nor nudged.
+    const turns = f.turns.length;
+    s.state.finish = { outcome: 'done', summary: 's' };
+    s.state.gate = true;
+    s.reports.push(failed(k1, 'late'));
+    f.mail.set(k.id, { prompt: 'm', fromUser: false });
+    expect(s.wake()).toBeNull();
+    expect(f.turns).toHaveLength(turns);
   });
 });

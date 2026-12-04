@@ -110,6 +110,16 @@ export class ChildMerges {
   }
 
   /**
+   * The parent ended (a node that led a sub-plan, D6): nothing more is merged into it, and a merge left in progress in
+   * its worktree for it to resolve is aborted. Throws when that merge could not be aborted.
+   */
+  async dropParent(parentId: string): Promise<void> {
+    this.queues.delete(parentId);
+    if (!this.conflicts.delete(parentId)) return;
+    await this.abortUnfinished(getNode(this.ctx.db, parentId)!);
+  }
+
+  /**
    * The run is ending: every merge still waiting for its parent's resolution is aborted, leaving the parents'
    * worktrees clean. Throws once all were tried, naming the worktrees whose merge could not be aborted.
    */

@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest';
-import { briefTouchText, HEADLESS_ANSWER, renderBrief, renderConflictPrompt, renderFinishNudge, renderFixPrompt, renderNodeFinishNudge,
-  renderPlanNudge, renderPlannerPrompt, renderReplanPrompt, renderWake, tag } from '../../src/graph/prompts.js';
+import {
+  briefTouchText, FINISH_WITHDRAWN, HEADLESS_ANSWER, NODE_FINISH_WITHDRAWN, renderBrief, renderConflictPrompt, renderFinishNudge, renderFixPrompt,
+  renderNodeFinishNudge, renderPlanNudge, renderPlannerPrompt, renderReplanPrompt, renderWake, tag,
+} from '../../src/graph/prompts.js';
 import type { ChildReport } from '../../src/graph/summary.js';
 
 const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
@@ -180,4 +182,20 @@ test('a node that leads a sub-plan is nudged to finish with node_finish; the mas
   expect(renderNodeFinishNudge()).toContain('`node_finish`');
   expect(renderNodeFinishNudge()).not.toContain('task_finish');
   expect(renderFinishNudge()).toBe('You ended your turn without acting. If the task is complete, call `task_finish` with a summary. Otherwise call `report_progress` and then `node_message`, `node_rerun` or `node_add`.');
+});
+
+test('a node that leads a sub-plan hears of its conflicts, replans and set-aside finish in its own words; the master\'s texts stay', () => {
+  const rest = '\n- a.ts\n\nResolve the conflicts yourself: open each file, keep the correct combination of both sides, and remove all conflict markers (<<<<<<<, =======, >>>>>>>). Do not run git commands; the kernel completes the merge when you finish.';
+  expect(renderConflictPrompt('api', ['a.ts'])).toBe(`Merging the work of node "api" into the task branch produced conflicts in these files:${rest}`);
+  expect(renderConflictPrompt('api', ['a.ts'], false)).toBe(`Merging the work of node "api" into your branch produced conflicts in these files:${rest}`);
+  expect(renderReplanPrompt(3, 1)).toBe([
+    'The task has made no progress for 3 wake-up(s) in a row. You have 1 replan(s) left.',
+    'Rethink the approach: say what is not working, then submit a changed plan with `node_add`, rerun a failed node with `node_rerun`, or finish with `task_finish` if the task cannot be completed.',
+  ].join('\n'));
+  expect(renderReplanPrompt(3, 1, false)).toBe([
+    'Your part of the work has made no progress for 3 wake-up(s) in a row. You have 1 replan(s) left.',
+    'Rethink the approach: say what is not working, then submit a changed plan with `node_add`, rerun a failed node with `node_rerun`, or finish with `node_finish` (outcome failed) if your part cannot be completed.',
+  ].join('\n'));
+  expect(FINISH_WITHDRAWN).toBe('You called task_finish, but the user sent the message below before you finished. Read it, act on it, and call task_finish again if it still applies.');
+  expect(NODE_FINISH_WITHDRAWN).toBe('You called node_finish, but the user sent the message below before you finished. Read it, act on it, and call node_finish again if it still applies.');
 });

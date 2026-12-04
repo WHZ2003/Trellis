@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { NodeRecord, NodeStatus } from '../../src/core/types.js';
 import type { ControlAction, ControlReply } from '../../src/graph/control.js';
-import { chatAnswer, chatMessage, FINISH_WITHDRAWN, renderChatNote, tag } from '../../src/graph/prompts.js';
+import { chatAnswer, chatMessage, FINISH_WITHDRAWN, NODE_FINISH_WITHDRAWN, renderChatNote, tag } from '../../src/graph/prompts.js';
 import { StepIn, type StepInHost } from '../../src/graph/stepIn.js';
 import type { ChildReport } from '../../src/graph/summary.js';
 import { openDb, type Db } from '../../src/store/db.js';
@@ -52,6 +52,7 @@ function fake(): Fake {
     parentBusy: (id) => f.busy.has(id),
     finishing: () => false,
     reportsFor: (id) => f.reports.get(id),
+    report: (child, r) => { f.reports.get(child.parentId!)?.push(r); },
     inFlight: () => false,
     pauseRun: () => undefined,
     dropMerge: () => 'none',
@@ -152,5 +153,33 @@ describe('StepIn per parent', () => {
     expect((await say(steps, { kind: 'revert', nodeId: k.id })).ok).toBe(false);
     expect(f.launched).toEqual([]);
     expect(steps.chatNoteFor(m.id)).toBe(toK); // the master has no parent to hear of the user's word to it
+  });
+
+  it('a node that leads a sub-plan hears of its set-aside finish with node_finish; once it ends, what it never heard is dropped', async () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    const k = node(m.id, 'k', 1, 'running');
+    const g = node(k.id, 'g', 2, 'paused');
+    f.parents.add(m.id).add(k.id);
+    f.busy.add(k.id);
+    const steps = new StepIn(f.host);
+
+    await say(steps, { kind: 'message', nodeId: k.id, text: 'add tests' });
+    steps.finishSetAside(k.id);
+    expect(steps.mailFor(k.id)).toEqual({ prompt: `${tag('kernel', NODE_FINISH_WITHDRAWN)}\n\n${tag('user', 'add tests')}`, fromUser: true });
+    await say(steps, { kind: 'message', nodeId: g.id, text: 'hello g' });
+    expect(steps.chatNoteFor(k.id)).toBeDefined();
+
+    // k ends before its next turn: its mail and the note on its children go; the user hears their message was lost.
+    transitionNode(db, k.id, 'failed', { error: 'boom' });
+    steps.parentEnded(k.id);
+    expect(steps.mailFor(k.id)).toBeNull();
+    expect(steps.chatNoteFor(k.id)).toBeUndefined();
+    expect(f.notices).toEqual(['Your message to node k was not delivered because it ended (failed).']);
+    // Mail with none of the user's own words goes without a notice.
+    steps.heard({ kind: 'human', nodeId: m.id, apply: () => ({ text: 'm: approved' }) });
+    steps.parentEnded(m.id);
+    expect(steps.mailFor(m.id)).toBeNull();
+    expect(f.notices).toHaveLength(1);
   });
 });

@@ -101,7 +101,8 @@ export class Coordinator {
     }
     if (!outcome.ok) {
       const why = outcome.error ?? (outcome.timedOut ? 'turn timed out' : outcome.canceled ? 'turn canceled' : 'turn failed');
-      return { kind: 'fail', error: `${this.o.label} turn failed: ${why}` };
+      // A node that leads a sub-plan fails with its turn's own error, as a child does.
+      return { kind: 'fail', error: state.root ? `${this.o.label} turn failed: ${why}` : why };
     }
     if (h.mail(state.nodeId) || h.requestPending(state.nodeId)) return null;
     if (this.o.mustPlan && !state.planAccepted) {
@@ -113,11 +114,12 @@ export class Coordinator {
 
   /**
    * While it is idle: wake it with the user's word first (whatever the barrier), else with its children's reports,
-   * else nudge it to finish, unless it waits for the user. A parent that must plan is not woken before it has a plan.
+   * else nudge it to finish, unless it waits for the user. A parent that must plan is not woken before it has a plan,
+   * nor one in its finish gate (D6: the gate's fix turns are its turns then).
    */
   wake(): ParentEnding | null {
     const { h, state } = this;
-    if (this.busy || h.signal.aborted) return null;
+    if (this.busy || h.signal.aborted || state.gate) return null;
     const mail = h.mail(state.nodeId);
     if (mail) {
       const ending = this.begin(mail.prompt, mail.fromUser ? 'user' : 'human');
@@ -156,7 +158,7 @@ export class Coordinator {
 
   /** A child's merge into its worktree conflicted: it resolves the conflict in a turn of its own (the merge waits). */
   conflict(key: string, files: string[]): ParentEnding | null {
-    return this.begin(tag('kernel', renderConflictPrompt(key, files)), 'conflict');
+    return this.begin(tag('kernel', renderConflictPrompt(key, files, this.state.root)), 'conflict');
   }
 
   /** A child passed its done gate: progress for the round open now (`committed`: with a commit to merge). */
@@ -187,7 +189,7 @@ export class Coordinator {
     transitionNode(db, nodeId, 'running');
     recordMetric(db, { taskId, nodeId, kind: 'replan' });
     const { count, left } = this.stall.replan();
-    return this.begin(tag('kernel', renderReplanPrompt(count, left)), 'replan');
+    return this.begin(tag('kernel', renderReplanPrompt(count, left, state.root)), 'replan');
   }
 
   /** Starts its turn, unless the run is stopping; fails it when the turn would exceed maxMasterRounds. */

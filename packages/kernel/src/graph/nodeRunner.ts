@@ -155,20 +155,27 @@ type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFi
    * Called after the commit, for a node that writes code only; `commit` is HEAD after the commit (the full SHA). A flag
    * goes back to the same session to fix, counted like a failed check; an error lets the node pass unreviewed.
    */
-  review?: (node: NodeRecord, commit: string, signal: AbortSignal) => Promise<ReviewGateResult> };
+  review?: (node: NodeRecord, commit: string, signal: AbortSignal) => Promise<ReviewGateResult>;
+  /**
+   * Called after each turn: an error text fails the node at once, with no further check (D6: a node that leads a
+   * sub-plan finished as failed in a fix turn of its gate).
+   */
+  giveUp?: () => string | null };
+/** How a run starts: with a turn, or (`gateOnly`, D6) straight at the done gate, `finalText` standing for the turn's text. */
+export type FirstStep = { prompt: string; resume: boolean } | { gateOnly: true; finalText: string };
 type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string,
   failure?: GateFailure) => NodeRunResult;
 
 /**
- * Runs the node's turn(s) until its done gate passes, sending gate evidence back to the same session to fix.
- * NEVER rejects: every failure (git, database, executor) becomes a `failed` result and a best-effort `failed`
+ * Runs the node's turn(s) until its done gate passes, sending gate evidence back to the same session to fix; with
+ * `gateOnly` it starts at the gate (D6). NEVER rejects: every failure (git, database, executor) becomes a `failed` result and a best-effort `failed`
  * node. A node already in a terminal state is not transitioned again; the result matches the stored status.
  * An abort with reason PAUSE before the gate passed stops the turn or the checks and leaves the node `paused`.
  */
 export async function runNodeUntilGate(
   deps: { db: Db; exec: TurnExecutor },
   node: NodeRecord,
-  first: { prompt: string; resume: boolean },
+  first: FirstStep,
   cfg: Cfg,
 ): Promise<NodeRunResult> {
   const { db } = deps;
@@ -201,14 +208,16 @@ export async function runNodeUntilGate(
 async function loop(
   deps: { db: Db; exec: TurnExecutor },
   node: NodeRecord,
-  first: { prompt: string; resume: boolean },
+  first: FirstStep,
   cfg: Cfg,
   state: { gate: GateResult | null },
   finish: Finish,
 ): Promise<NodeRunResult> {
   const { db, exec } = deps;
-  let prompt = first.prompt;
-  let resume = first.resume;
+  /** The text standing for the first turn's while the run starts at the gate; null once a turn is to run. */
+  let gateOnly = 'gateOnly' in first ? first.finalText : null;
+  let prompt = 'gateOnly' in first ? '' : first.prompt;
+  let resume = 'gateOnly' in first || first.resume;
   /** The kernel's last commit in this run (a later round may have nothing left to commit) and every artefact left out. */
   let lastCommit: string | null = null;
   const skipped = new Set<string>();
@@ -220,24 +229,33 @@ async function loop(
   for (;;) {
     const current = getNode(db, node.id) ?? node;
     if (cfg.signal.aborted) return stopped(state.gate);
-    const input: TurnInput = {
-      node: current, prompt, resume, autonomy: current.readOnly ? 'read' : cfg.autonomy,
-      allowCommands: current.doneCommands, noSubagents: cfg.noSubagents,
-      timeoutMs: cfg.turnTimeoutMs, signal: cfg.signal,
-    };
-    if (cfg.mcp) input.mcp = cfg.mcp;
-    if (cfg.approve) input.approve = cfg.approve;
-    if (cfg.systemPromptFile) input.systemPromptFile = cfg.systemPromptFile;
-    if (cfg.onEvent) input.onEvent = cfg.onEvent;
-    const outcome = await exec.run(input);
-    if (outcome.sessionId && outcome.sessionId !== current.sessionId) setNodeSession(db, node.id, outcome.sessionId);
-    if (outcome.canceled || cfg.signal.aborted) return stopped(state.gate);
-    if (!outcome.ok) {
-      return finish('failed', outcome.error ?? (outcome.timedOut ? 'turn timed out' : 'turn failed'), null, outcome.finalText);
-    }
-    if (cfg.awaitingAnswer?.()) {
-      transitionNode(db, node.id, 'waiting_input');
-      return { status: 'waiting' };
+    let finalText: string | undefined;
+    if (gateOnly !== null) {
+      finalText = gateOnly;
+      gateOnly = null;
+    } else {
+      const input: TurnInput = {
+        node: current, prompt, resume, autonomy: current.readOnly ? 'read' : cfg.autonomy,
+        allowCommands: current.doneCommands, noSubagents: cfg.noSubagents,
+        timeoutMs: cfg.turnTimeoutMs, signal: cfg.signal,
+      };
+      if (cfg.mcp) input.mcp = cfg.mcp;
+      if (cfg.approve) input.approve = cfg.approve;
+      if (cfg.systemPromptFile) input.systemPromptFile = cfg.systemPromptFile;
+      if (cfg.onEvent) input.onEvent = cfg.onEvent;
+      const outcome = await exec.run(input);
+      if (outcome.sessionId && outcome.sessionId !== current.sessionId) setNodeSession(db, node.id, outcome.sessionId);
+      if (outcome.canceled || cfg.signal.aborted) return stopped(state.gate);
+      const quit = cfg.giveUp?.();
+      if (quit) return finish('failed', quit, null, outcome.finalText);
+      if (!outcome.ok) {
+        return finish('failed', outcome.error ?? (outcome.timedOut ? 'turn timed out' : 'turn failed'), null, outcome.finalText);
+      }
+      if (cfg.awaitingAnswer?.()) {
+        transitionNode(db, node.id, 'waiting_input');
+        return { status: 'waiting' };
+      }
+      finalText = outcome.finalText;
     }
 
     transitionNode(db, node.id, 'verifying');
@@ -250,7 +268,7 @@ async function loop(
       try {
         evidence = await cfg.policy(current);
       } catch (err) {
-        return finish('failed', `permission check failed: ${err instanceof Error ? err.message : String(err)}`, gate, outcome.finalText);
+        return finish('failed', `permission check failed: ${err instanceof Error ? err.message : String(err)}`, gate, finalText);
       }
       if (cfg.signal.aborted) return stopped(gate);
       check = 'policy';
@@ -261,13 +279,13 @@ async function loop(
         try {
           committed = await commitAll(current.cwd, `trellis(${current.key ?? current.id.slice(0, 8)}): ${current.title}`);
         } catch (err) {
-          return finish('failed', `commit failed: ${err instanceof Error ? err.message : String(err)}`, gate, outcome.finalText);
+          return finish('failed', `commit failed: ${err instanceof Error ? err.message : String(err)}`, gate, finalText);
         }
         lastCommit = committed.commit ?? lastCommit;
         for (const f of committed.skipped) skipped.add(f);
       }
       const passed = (review?: NodeReview): NodeRunResult => ({
-        status: 'passed', finalText: outcome.finalText ?? '', gate, commit: lastCommit, skipped: [...skipped], ...(review ? { review } : {}),
+        status: 'passed', finalText: finalText ?? '', gate, commit: lastCommit, skipped: [...skipped], ...(review ? { review } : {}),
       });
       if (current.readOnly) return passed();
       if (!cfg.review) return passed({ outcome: 'skipped', rounds: 0 });
@@ -301,7 +319,7 @@ async function loop(
     const attempts = getNode(db, node.id)?.gateAttempts ?? current.gateAttempts;
     if (attempts >= cfg.gateFixMax) {
       const failure: GateFailure = { check, evidence: evidence ?? gateEvidence(gate), ...(check === 'review' ? { reviewRounds } : {}) };
-      return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText, failure);
+      return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, finalText, failure);
     }
     updateNode(db, node.id, { gateAttempts: attempts + 1 });
     transitionNode(db, node.id, 'running');

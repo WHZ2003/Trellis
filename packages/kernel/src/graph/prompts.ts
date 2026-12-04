@@ -165,6 +165,9 @@ export function renderDecision(intro: string, decision: string, after?: string):
 /** R11: the master called task_finish while the user's word for it was waiting; it hears that word first. */
 export const FINISH_WITHDRAWN =
   'You called task_finish, but the user sent the message below before you finished. Read it, act on it, and call task_finish again if it still applies.';
+/** R11 for a node that leads a sub-plan: it called node_finish while the user's word for it was waiting. */
+export const NODE_FINISH_WITHDRAWN =
+  'You called node_finish, but the user sent the message below before you finished. Read it, act on it, and call node_finish again if it still applies.';
 
 /** What the user and the parent's children said to each other, for the parent's next wake-up (§7.5). */
 export function renderChatNote(lines: string[]): string {
@@ -203,20 +206,25 @@ export function renderReviewFixPrompt(evidence: string, attempt: number, max: nu
   return `A reviewer found problems (attempt ${attempt} of ${max}):\n\n${evidence}`;
 }
 
-export function renderConflictPrompt(childKey: string, files: string[]): string {
+/** `root`: the master merges into the task branch; a node that leads a sub-plan merges into its own branch. */
+export function renderConflictPrompt(childKey: string, files: string[], root = true): string {
   return [
-    `Merging the work of node "${childKey}" into the task branch produced conflicts in these files:`,
+    `Merging the work of node "${childKey}" into ${root ? 'the task branch' : 'your branch'} produced conflicts in these files:`,
     ...files.map((f) => `- ${f}`),
     '',
     'Resolve the conflicts yourself: open each file, keep the correct combination of both sides, and remove all conflict markers (<<<<<<<, =======, >>>>>>>). Do not run git commands; the kernel completes the merge when you finish.',
   ].join('\n');
 }
 
-export function renderReplanPrompt(stallCount: number, replansLeft: number): string {
-  return [
+/** `root`: the master's replan (the task's); otherwise that of a node that leads a sub-plan (its part of the work). */
+export function renderReplanPrompt(stallCount: number, replansLeft: number, root = true): string {
+  return (root ? [
     `The task has made no progress for ${stallCount} wake-up(s) in a row. You have ${replansLeft} replan(s) left.`,
     'Rethink the approach: say what is not working, then submit a changed plan with `node_add`, rerun a failed node with `node_rerun`, or finish with `task_finish` if the task cannot be completed.',
-  ].join('\n');
+  ] : [
+    `Your part of the work has made no progress for ${stallCount} wake-up(s) in a row. You have ${replansLeft} replan(s) left.`,
+    'Rethink the approach: say what is not working, then submit a changed plan with `node_add`, rerun a failed node with `node_rerun`, or finish with `node_finish` (outcome failed) if your part cannot be completed.',
+  ]).join('\n');
 }
 
 export function renderFinishNudge(): string {

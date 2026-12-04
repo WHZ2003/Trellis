@@ -91,6 +91,36 @@ test('attempts used up by policy failures report the policy evidence to the pare
   expect(exec.calls).toHaveLength(2);
 });
 
+test('gateOnly skips the first turn and runs the checks with finalText as the result text', async () => {
+  const node = await mkNode();
+  fs.writeFileSync(path.join(node.cwd, 'ok.txt'), 'ok');
+  const exec = scriptedExecutor(async () => ({}));
+  const r = await runNodeUntilGate({ db, exec }, node, { gateOnly: true, finalText: 'all merged' }, cfg());
+  expect(r).toMatchObject({ status: 'passed', finalText: 'all merged', commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
+  expect(exec.calls).toHaveLength(0);
+  expect(getNode(db, node.id)!.status).toBe('verifying');
+  // A first check that fails goes back to the node's session to fix, as after a turn.
+  const other = await mkNode();
+  const fix = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' }, finalText: 'fixed' }));
+  const r2 = await runNodeUntilGate({ db, exec: fix }, other, { gateOnly: true, finalText: 'all merged' }, cfg());
+  expect(r2).toMatchObject({ status: 'passed', finalText: 'fixed' });
+  expect(fix.calls).toHaveLength(1);
+  expect(fix.calls[0]!.resume).toBe(true);
+  expect(fix.calls[0]!.prompt.startsWith('[from: kernel]\nYour done checks failed (attempt 1 of 2)')).toBe(true);
+  expect(countMetrics(db, taskId).gate_fail).toBe(1);
+});
+
+test('giveUp after a turn fails the node at once, with no further check', async () => {
+  const node = await mkNode();
+  let quit: string | null = null;
+  const exec = scriptedExecutor(async () => { quit = 'finished as failed: no way'; return { finalText: 'giving up' }; });
+  const r = await runNodeUntilGate({ db, exec }, node, { gateOnly: true, finalText: 's' }, cfg({ giveUp: () => quit }));
+  expect(r).toEqual({ status: 'failed', finalText: 'giving up', gate: null, error: 'finished as failed: no way' });
+  expect(exec.calls).toHaveLength(1);
+  expect(countMetrics(db, taskId).gate_fail).toBe(1); // the first check only
+  expect(getNode(db, node.id)).toMatchObject({ status: 'failed', error: 'finished as failed: no way' });
+});
+
 test('a failed turn fails the node with the CLI error', async () => {
   const node = await mkNode();
   const exec = scriptedExecutor(async () => ({ ok: false, error: 'boom', exitCode: 1 }));

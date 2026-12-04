@@ -9,7 +9,7 @@ import { refuse, type ControlAction, type ControlReply, type RerunEdits } from '
 import type { Delivery, HumanEvent, HumanFlow } from './humanFlow.js';
 import type { NodeRunResult } from './nodeRunner.js';
 import { doneCommandsErrors } from './plan.js';
-import { chatAnswer, chatMessage, chatUndelivered, FINISH_WITHDRAWN, renderChatNote, tag } from './prompts.js';
+import { chatAnswer, chatMessage, chatUndelivered, FINISH_WITHDRAWN, NODE_FINISH_WITHDRAWN, renderChatNote, tag } from './prompts.js';
 import { buildChildReport, type ChildReport } from './summary.js';
 import { rerunChild, supersededIds, type HandlerContext } from './toolHandlers.js';
 import type { TaskWorkspace } from './workspace.js';
@@ -30,6 +30,8 @@ export interface StepInHost {
   finishing(nodeId: string): boolean;
   /** The reports the parent has not heard yet; undefined for a node that is not a parent. */
   reportsFor(parentId: string): ChildReport[] | undefined;
+  /** Hands a child's report to its parent's next wake-up (none when that parent has ended). */
+  report(child: NodeRecord, report: ChildReport): void;
   /** The child's run (turn or checks) is in flight: its result has not been handled by the loop yet. */
   inFlight(nodeId: string): boolean;
   /** Stops the child's run in flight (an abort with reason PAUSE): it settles `paused` unless it got further first. */
@@ -109,7 +111,8 @@ export class StepIn {
   mailFor(parentId: string): { prompt: string; fromUser: boolean } | null {
     const inbox = this.inbox.get(parentId) ?? [];
     if (inbox.length === 0) return null;
-    const note = this.finishWithdrawn.has(parentId) ? tag('kernel', FINISH_WITHDRAWN) : undefined;
+    const root = getNode(this.run.db, parentId)?.parentId === null;
+    const note = this.finishWithdrawn.has(parentId) ? tag('kernel', root ? FINISH_WITHDRAWN : NODE_FINISH_WITHDRAWN) : undefined;
     return { prompt: joined(note, ...inbox.map((m) => m.text)), fromUser: inbox.some((m) => m.user) };
   }
   /** The parent's turn with its mail has started. */
@@ -127,6 +130,26 @@ export class StepIn {
   }
   /** The parent's wake-up with the note has started. */
   chatSent(parentId: string): void { this.chat.delete(parentId); }
+
+  /**
+   * The parent (a node that led a sub-plan) ended before it heard its mail and its note: both go. The user is told when
+   * the mail held words of their own.
+   */
+  parentEnded(parentId: string): void {
+    const lost = (this.inbox.get(parentId) ?? []).some((m) => m.user);
+    this.inbox.delete(parentId);
+    this.finishWithdrawn.delete(parentId);
+    this.chat.delete(parentId);
+    const node = getNode(this.run.db, parentId);
+    if (lost && node) this.run.notice(`Your message to node ${label(node)} was not delivered because it ended (${node.status}).`);
+  }
+
+  /**
+   * Ends a node `canceled` with `error` because the part it belongs to ended (D6: the node that leads it failed), as for
+   * a child out of its run: its requests and the messages held for it go. A run of it in flight is the caller's to stop;
+   * that run's end then ends its review nodes.
+   */
+  cancel(node: NodeRecord, error: string): void { this.stop(node, error, !this.run.inFlight(node.id)); }
 
   /** R9: the child's question is open, or its answer waits to be delivered: its turn's end does not lead to its gate. */
   awaitsAnswer(nodeId: string): boolean {
@@ -429,7 +452,7 @@ export class StepIn {
       for (const n of all) if (n.parentId !== null && doomed.has(n.parentId) && !doomed.has(n.id)) { doomed.add(n.id); grew = true; }
     }
     run.quarantineMemory([...doomed]);
-    this.reportsOfParent(node)?.push(buildChildReport({ node: reverted, changedFiles: [], gate: null, error: REVERTED, status: 'canceled' }));
+    run.report(reverted, buildChildReport({ node: reverted, changedFiles: [], gate: null, error: REVERTED, status: 'canceled' }));
     this.noteFor(node, `The user reverted ${key}: its worktree and branch were removed and its work discarded.`);
     return ok(problems.length === 0 ? `Node ${key} is reverted: its worktree and branch are removed.`
       : `Node ${key} is reverted, but Trellis could not remove ${problems.join(' or ')}.`);
@@ -464,8 +487,11 @@ export class StepIn {
     this.noteFor(node, chatUndelivered(key, status, tagged));
   }
 
-  /** Ends a child out of its run (paused, waiting, failed, or waiting for its merge) as `canceled`, with its requests. */
-  private stop(node: NodeRecord, error: string): NodeRecord {
+  /**
+   * Ends a child out of its run (paused, waiting, failed, or waiting for its merge) as `canceled`, with its requests, and
+   * (`endReviews`) its review nodes.
+   */
+  private stop(node: NodeRecord, error: string, endReviews = true): NodeRecord {
     const { run } = this;
     run.flow?.withdraw(node.id);
     this.held.delete(node.id);
@@ -477,7 +503,7 @@ export class StepIn {
       if (node.status === 'failed') transitionNode(run.db, node.id, 'running'); // failed ends only through running
       return transitionNode(run.db, node.id, 'canceled', { error });
     });
-    endReviewNodes(run.db, node.id);
+    if (endReviews) endReviewNodes(run.db, node.id);
     return stopped;
   }
 

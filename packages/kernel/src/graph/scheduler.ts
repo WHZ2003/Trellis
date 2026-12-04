@@ -20,10 +20,13 @@ export const DEFAULT_LIMITS: GraphLimits = {
 
 /**
  * `kind`: a review node (§10) runs inside the slot of the node it reviews, which stays in its run meanwhile: it holds
- * no slot, never holds up its parent's wake-up and is never started by the scheduler.
+ * no slot, never holds up its parent's wake-up and is never started by the scheduler. `holdsSlot`, when given, says
+ * whether the node holds a parallel slot instead of its status (D7: a node that leads a sub-plan holds one only while
+ * its turn or its gate runs); its parent's barrier still goes by its status.
  */
 export interface SchedNode {
   id: string; parentId: string | null; status: NodeStatus; dependsOn: string[]; superseded: boolean; kind: NodeKind;
+  holdsSlot?: boolean;
 }
 
 /** Children that hold a parallel slot and the barrier. A `paused` child holds neither: the user decides when it goes on (R10). */
@@ -40,7 +43,7 @@ function startable(nodes: SchedNode[], within: SchedNode[]): SchedNode[] {
 
 /** Ids of queued nodes that may start now, in array order, filling the free parallel slots. */
 export function readyToStart(nodes: SchedNode[], maxParallel: number): string[] {
-  const busy = nodes.filter((x) => x.parentId !== null && isActive(x)).length;
+  const busy = nodes.filter((x) => x.parentId !== null && (x.holdsSlot ?? isActive(x))).length;
   const free = Math.max(0, maxParallel - busy);
   return startable(nodes, nodes).slice(0, free).map((x) => x.id);
 }

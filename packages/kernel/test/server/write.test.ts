@@ -260,10 +260,13 @@ test('a new task may set maxDepth from 1 to 3; the master plans within it', asyn
     const r = await call(e, 'POST', '/api/tasks', { ...NEW, maxDepth });
     expect(r).toEqual({ status: 400, json: { error: 'maxDepth must be an integer from 1 to 3' } });
   }
-  const deep = (await call(e, 'POST', '/api/tasks', { ...NEW, maxDepth: 2 })).json.taskId as string;
-  await until(async () => (await statusOf(e, deep)) === 'failed');
-  const flat = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
-  await until(async () => (await statusOf(e, flat)) === 'failed');
+  const deep = await call(e, 'POST', '/api/tasks', { ...NEW, maxDepth: 2 });
+  expect(deep.status).toBe(200);
+  await until(async () => (await statusOf(e, deep.json.taskId as string)) === 'failed');
+  await until(() => e.runner.running().length === 0); // the task reads failed before its run has settled and freed the runner
+  const flat = await call(e, 'POST', '/api/tasks', NEW);
+  expect(flat.status).toBe(200);
+  await until(async () => (await statusOf(e, flat.json.taskId as string)) === 'failed');
   expect(prompts).toHaveLength(2);
   expect(prompts[0]).toContain('at most 2 level(s) of nodes');
   expect(prompts[0]).toContain('Mark mayDelegate: true only on a node');

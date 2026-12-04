@@ -49,6 +49,14 @@ test('R10: a paused child holds neither a parallel slot nor the barrier', () => 
   expect(wakeReason('m', settled, 0, true)).toBe('idle');
 });
 
+test('D7: holdsSlot, when given, decides whether a node holds a slot; the barrier still goes by its status', () => {
+  const waiting = { ...n('k', 'running'), holdsSlot: false }; // a delegating node waiting for its sub-nodes
+  expect(readyToStart([n('m', 'running', [], null), waiting, n('a', 'queued')], 1)).toEqual(['a']);
+  expect(readyToStart([n('m', 'running', [], null), { ...waiting, holdsSlot: true }, n('a', 'queued')], 1)).toEqual([]);
+  expect(readyToStart([n('m', 'running', [], null), n('k', 'running'), n('a', 'queued')], 1)).toEqual([]); // inferred
+  expect(wakeReason('m', [n('m', 'running', [], null), waiting], 1, true)).toBeNull();
+});
+
 test('startable children (ignoring the cap) block both barrier and idle', () => {
   const nodes = [n('m', 'running', [], null), n('a', 'queued')];
   expect(wakeReason('m', nodes, 1, true)).toBeNull();
