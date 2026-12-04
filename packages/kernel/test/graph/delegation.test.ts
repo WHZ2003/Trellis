@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { NodeRecord } from '../../src/core/types.js';
+import type { ControlReply, GraphControl } from '../../src/graph/control.js';
 import { headlessHuman } from '../../src/graph/human.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
@@ -73,12 +74,12 @@ const master = (plan: PlanSpec, wakes: string[], outcome: 'done' | 'failed' = 'd
   return {};
 };
 
-/** Each node follows the script of its key (review nodes pass); a node without one writes `<key>.txt`. */
+/** Each node follows the script of its key; without one, a review node passes and a work node writes `<key>.txt`. */
 function harness(scripts: Record<string, Script>,
   over: Partial<Omit<GraphRunInput, 'limits'>> & { limits?: Partial<GraphLimits> } = {}) {
   const host = memoryToolHost();
   const exec = scriptedExecutor((i) => {
-    const script = i.node.kind === 'review' ? passReview : scripts[i.node.key ?? ''] ?? writeOwnFile;
+    const script = scripts[i.node.key ?? ''] ?? (i.node.kind === 'review' ? passReview : writeOwnFile);
     return script(i, host.handlers());
   });
   const { limits, ...rest } = over;
@@ -160,6 +161,58 @@ test('a delegating child plans two sub-nodes, they merge into its worktree, it f
   expect(wakes[0]).toContain('- k-a.txt');
   expect(k.summary).toBe('k-a and k-b are in');
   expect(countMetrics(db, r.taskId).kernel_nudge).toBe(0);
+  expect(h.host.registered().size).toBe(0);
+  // F6: each automatic plan approval names the plan's owner; the final merge is the task's own.
+  const autos = db.prepare("SELECT node_id AS nodeId, json_extract(detail_json, '$.kind') AS kind FROM metric_events WHERE task_id = ? AND kind = 'auto_approval' ORDER BY id")
+    .all(r.taskId);
+  expect(autos).toEqual([{ nodeId: r.masterNodeId, kind: 'plan' }, { nodeId: k.id, kind: 'plan' }, { nodeId: null, kind: 'final_merge' }]);
+}, T);
+
+test('depth 3: a delegating node under a delegating node plans; each level merges into its parent, and the task finishes done', async () => {
+  const wakes: string[] = [];
+  const nodeWakes: { k: string[]; j: string[] } = { k: [], j: [] };
+  /** A delegating node: plans `plan` from its brief, finishes at its first wake-up. */
+  const delegating = (plan: PlanSpec, summary: string): Script => async (i, tools) => {
+    if (isBrief(i.prompt)) {
+      const r = await tools.planSubmit(i.node.id, plan);
+      if (!r.ok) throw new Error(r.text);
+    } else if (isWake(i.prompt)) {
+      nodeWakes[i.node.key as 'k' | 'j'].push(i.prompt);
+      const r = await tools.nodeFinish(i.node.id, { outcome: 'done', summary });
+      if (!r.ok) throw new Error(r.text);
+    }
+    return {};
+  };
+  const h = harness({
+    master: master({ nodes: [lead('k', { doneCommands: [exists('j-a.txt')] })] }, wakes),
+    k: delegating({ nodes: [lead('j', { doneCommands: [exists('j-a.txt')] })] }, 'j is in'),
+    j: delegating({ nodes: [spec('j-a')] }, 'j-a is in'),
+  }, { limits: { maxDepth: 3 } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  const [k, j, jA] = ['k', 'j', 'j-a'].map((key) => byKey(r.taskId, key)) as [NodeRecord, NodeRecord, NodeRecord];
+  expect([k, j, jA].map((n) => [n.key, n.depth, n.parentId, n.status, n.mayDelegate])).toEqual([
+    ['k', 1, r.masterNodeId, 'done', true], ['j', 2, k.id, 'done', true], ['j-a', 3, j.id, 'done', false],
+  ]);
+  expect(fs.readFileSync(path.join(repo.dir, 'j-a.txt'), 'utf8')).toBe('j-a\n');
+  // j-a was merged into j, j into k, k into the master, and the master into the target.
+  const log = git(repo.dir, 'log', '--format=%s', 'main');
+  for (const m of ['trellis: merge j-a (Title j-a)', 'trellis: merge j (Title j)', 'trellis: merge k (Title k)', 'trellis: Demo task']) {
+    expect(log).toContain(m);
+  }
+  // Each parent was woken once, with its own child's report.
+  expect(nodeWakes.j).toHaveLength(1);
+  expect(nodeWakes.j[0]).toContain('### j-a: Title j-a [done]');
+  expect(nodeWakes.k).toHaveLength(1);
+  expect(nodeWakes.k[0]).toContain('### j: Title j [done]');
+  expect(nodeWakes.k[0]).toContain('[from: node j]\nj-a is in');
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain('### k: Title k [done]');
+  expect(wakes[0]).toContain('[from: node k]\nj is in');
+  expect(wakes[0]).toContain('Changed files:\n- j-a.txt'); // k's changes: what its sub-plan merged into it
+  expect(wakes[0]).not.toContain('### j');
   expect(h.host.registered().size).toBe(0);
 }, T);
 
@@ -396,13 +449,86 @@ test('node_finish done in a fix turn of its gate replaces the summary of its rep
   expect(wakes[0]).not.toContain('fixed it');
 }, T);
 
-test("the delegating node's gate runs no review", async () => {
+/** k plans g; g fails its check and k gives up: k fails while g stays `failed` below it (only open nodes are canceled). */
+const failsWithG: Script = async (i, tools) => {
+  if (i.node.version === 1 && isBrief(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('g')] });
+  else if (i.node.version === 1 && isWake(i.prompt)) await tools.nodeFinish(i.node.id, { outcome: 'failed', summary: 'g failed' });
+  else if (i.node.version > 1 && isBrief(i.prompt)) {
+    // The new version does the work itself.
+    await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k did it itself' });
+    return { writes: { 'k.txt': 'k\n' } };
+  }
+  return {};
+};
+
+test('F1: once the master reruns a delegating node whose sub-node failed, task_finish done is accepted', async () => {
+  const finishes: ToolReply[] = [];
+  let wakes = 0;
+  const h = harness({
+    master: async (i, tools) => {
+      if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [lead('k')] });
+      else if (isWake(i.prompt) && ++wakes === 1) {
+        const r = await tools.nodeRerun(i.node.id, { key: 'k', note: 'do it yourself' });
+        if (!r.ok) throw new Error(r.text);
+      } else if (isWake(i.prompt)) {
+        const r = await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'k is in' });
+        finishes.push(r);
+        if (!r.ok) await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'refused' });
+      }
+      return {};
+    },
+    k: failsWithG,
+    g: async () => ({}), // never writes g.txt: its check fails
+  });
+
+  const r = await runGraphTask(h.input);
+
+  expect(finishes).toEqual([{ ok: true, text: 'Finish accepted. End your turn now.' }]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(listNodes(db, r.taskId).filter((n) => n.kind !== 'review').map((n) => [n.key, n.version, n.status])).toEqual([
+    ['master', 1, 'done'], ['k', 1, 'failed'], ['g', 1, 'failed'], ['k', 2, 'done'],
+  ]);
+  expect(fs.readFileSync(path.join(repo.dir, 'k.txt'), 'utf8')).toBe('k\n');
+}, T);
+
+test('F1: once the user reverts a delegating node whose sub-node failed, task_finish done is accepted', async () => {
+  const finishes: ToolReply[] = [];
+  let reverted: ControlReply | undefined;
+  let control: GraphControl | undefined;
+  const h = harness({
+    master: async (i, tools) => {
+      if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [lead('k'), spec('alpha')] });
+      else if (isWake(i.prompt)) {
+        reverted = await control!.revert(byKey(i.node.taskId, 'k').id); // applied by the loop while this turn runs
+        const r = await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'alpha is in' });
+        finishes.push(r);
+        if (!r.ok) await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'refused' });
+      }
+      return {};
+    },
+    k: failsWithG,
+    g: async () => ({}),
+  }, { onControl: (c) => { control = c; } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(reverted).toEqual({ ok: true, text: 'Node k and the nodes below it are reverted: their worktrees and branches are removed.' });
+  expect(finishes).toEqual([{ ok: true, text: 'Finish accepted. End your turn now.' }]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(statuses(r.taskId)).toEqual([['master', 'done'], ['k', 'canceled'], ['alpha', 'done'], ['g', 'failed']]);
+}, T);
+
+test("the gate of a delegating node that led a sub-plan runs no review: its sub-nodes were reviewed", async () => {
   const wakes: string[] = [];
   const h = harness({
-    master: master({ nodes: [spec('alpha'), lead('k')] }, wakes),
+    master: master({ nodes: [spec('alpha'), lead('k', { doneCommands: [exists('k.txt', 'k-a.txt')] })] }, wakes),
     k: async (i, tools) => {
-      await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k is in' });
-      return { writes: { 'k.txt': 'k\n' } };
+      if (isBrief(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('k-a')] });
+      else if (isWake(i.prompt)) {
+        await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k is in' });
+        return { writes: { 'k.txt': 'k\n' } };
+      }
+      return {};
     },
   }, { review: true, limits: { gateFixMax: 1 } });
 
@@ -411,13 +537,62 @@ test("the delegating node's gate runs no review", async () => {
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
   const k = byKey(r.taskId, 'k');
   const alpha = byKey(r.taskId, 'alpha');
-  // The run reviews (alpha, of the same role, was reviewed); k's gate has no review step.
+  const kA = byKey(r.taskId, 'k-a');
+  // The run reviews (alpha and k's sub-node k-a, of the same role, were reviewed); k's gate has no review step.
   const reviews = listNodes(db, r.taskId).filter((n) => n.kind === 'review');
-  expect(reviews.map((n) => [n.key, n.parentId])).toEqual([['alpha-review', alpha.id]]);
-  expect(listNodes(db, r.taskId).some((n) => n.parentId === k.id)).toBe(false);
+  expect(reviews.map((n) => [n.key, n.parentId])).toEqual([['alpha-review', alpha.id], ['k-a-review', kA.id]]);
+  expect(listNodes(db, r.taskId).filter((n) => n.parentId === k.id).map((n) => n.key)).toEqual(['k-a']);
   expect(k).toMatchObject({ status: 'done', summary: 'k is in' });
   const section = (key: string): string => wakes[0]!.split('\n### ').find((s) => s.startsWith(`${key}: Title ${key} [done]`))!;
   expect(section('alpha')).toContain('Review: passed');
   expect(section('k')).not.toContain('Review:');
-  expect(h.calls('k')).toHaveLength(1);
+  expect(h.calls('k')).toHaveLength(2);
+}, T);
+
+test('F4: a delegating node that does the work itself is reviewed in its gate, and a flag goes back to it as for a leaf', async () => {
+  // The done check takes file names; a red flag's evidence must be a done check, optionally with plain arguments.
+  fs.writeFileSync(path.join(repo.dir, 'check.cjs'), "process.exit(process.argv.slice(2).every((f) => require('fs').existsSync(f)) ? 0 : 1);\n");
+  git(repo.dir, 'add', 'check.cjs');
+  git(repo.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'test setup');
+  const wakes: string[] = [];
+  const kTurns: TurnInput[] = [];
+  let reviews = 0;
+  const h = harness({
+    master: master({ nodes: [lead('k', { doneCommands: ['node check.cjs k.txt'] })] }, wakes),
+    k: async (i, tools): Promise<ScriptResult> => {
+      kTurns.push(i);
+      if (isBrief(i.prompt)) {
+        await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k did it alone' });
+        return { writes: { 'k.txt': 'k\n' } };
+      }
+      return { writes: { 'k-extra.txt': 'extra\n' } }; // the review's fix turn
+    },
+    'k-review': async (i, tools) => {
+      // The first round flags a missing file with a check that fails; the second passes.
+      const r = await tools.reviewSubmit(i.node.id, ++reviews === 1
+        ? { reasoning: 'k-extra.txt was never written', verdict: 'changes', findings: [{
+          title: 'k-extra.txt is missing', detail: 'The goal asks for k-extra.txt.', severity: 'red', command: 'node check.cjs k.txt k-extra.txt' }] }
+        : PASS);
+      if (!r.ok) throw new Error(`review_submit refused: ${r.text}`);
+      return {};
+    },
+  }, { review: true, limits: { gateFixMax: 1 } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  const k = byKey(r.taskId, 'k');
+  const reviewNodes = listNodes(db, r.taskId).filter((n) => n.kind === 'review');
+  expect(reviewNodes.map((n) => [n.key, n.parentId, n.status])).toEqual([['k-review', k.id, 'done']]);
+  expect(reviews).toBe(2);
+  // The flag came back into k's own session with the reviewer's evidence, as for a leaf; k kept its delegate tools.
+  expect(kTurns).toHaveLength(2);
+  expect(kTurns[1]).toMatchObject({ resume: true, noSubagents: false, mcp: { url: `memory://${k.id}` } });
+  expect(kTurns[1]!.prompt.startsWith('[from: kernel]\nA reviewer found problems (attempt 1 of 1):')).toBe(true);
+  expect(kTurns[1]!.prompt).toContain('k-extra.txt is missing');
+  expect(countMetrics(db, r.taskId).gate_fail).toBe(1);
+  expect(['k.txt', 'k-extra.txt'].every((f) => fs.existsSync(path.join(repo.dir, f)))).toBe(true);
+  expect(k).toMatchObject({ status: 'done', summary: 'k did it alone' });
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain('Review: passed (another vendor, 2 rounds)');
 }, T);

@@ -66,6 +66,21 @@ test('automatic headless approvals and plan reviews count as auto_approval; a pe
   expect(countMetrics(db, taskId).auto_approval).toBe(2);
 });
 
+test("an auto_approval row carries the owning node's id: the asking node's, none for the kernel's own approvals", async () => {
+  const headless = headlessHuman();
+  const master = runningNode();
+  const lead = runningNode();
+  expect(await requestPlanReview(db, headless, { ...ctx, nodeId: master.id }, plan, null)).toEqual({ decision: 'approve', plan });
+  expect(await requestPlanReview(db, headless, { ...ctx, nodeId: lead.id }, plan, null)).toEqual({ decision: 'approve', plan });
+  expect(await requestApproval(db, headless, { ...ctx, nodeId: lead.id }, 'node_add', 'Add k-b')).toBe(true);
+  expect(await requestApproval(db, headless, ctx, 'final_merge', 'Merge')).toBe(true);
+  const rows = db.prepare("SELECT node_id AS nodeId, detail_json AS detail FROM metric_events WHERE kind = 'auto_approval' ORDER BY id")
+    .all() as { nodeId: string | null; detail: string }[];
+  expect(rows.map((r) => [r.nodeId, JSON.parse(r.detail).kind])).toEqual([
+    [master.id, 'plan'], [lead.id, 'plan'], [lead.id, 'node_add'], [null, 'final_merge'],
+  ]);
+});
+
 test('a channel that ignores the signal: the approval is refused and the review is null once the signal aborts', async () => {
   const deaf: HumanChannel = {
     headless: false, ask: () => new Promise(() => {}), approve: () => new Promise(() => {}), reviewPlan: () => new Promise(() => {}),

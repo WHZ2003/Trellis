@@ -177,6 +177,7 @@ class GraphRun implements StepInHost {
   /** A parent node is one with a coordinator: the master once the run is set up, a delegating node until it ends. */
   isParent(nodeId: string): boolean { return this.coordinators.has(nodeId); }
   parentBusy(nodeId: string): boolean { return this.coordinators.get(nodeId)?.busy ?? false; }
+  inGate(nodeId: string): boolean { return this.coordinators.has(nodeId) && this.parents.get(nodeId)?.gate === true; }
   /** The outermost of the node and the parents above it with a finish request: the master's covers the whole task. */
   finishing(nodeId: string): NodeRecord | null {
     let found: NodeRecord | null = null;
@@ -325,6 +326,7 @@ class GraphRun implements StepInHost {
       db, taskId: task.id, parents: this.parents, coordinators: this.coordinators, runAcs: this.runAcs, endpoints: this.endpoints,
       tools: this.host, merges: this.merges, steps: this.steps, flow: this.flow, coordinatorHost: () => this.coordinatorHost(),
       claim: (n) => this.registry!.claim(n), startRun: (n, first, ac, own) => this.startRun(n, first, ac, own),
+      reviewFor: (n) => this.reviewFor(n), awaitsAnswer: (id) => this.steps.awaitsAnswer(id),
       report: (c, r) => this.report(c, r), release: (id) => this.release(id), notice: (t) => this.notice(t),
       inFlight: (id) => this.runs.has(id) || this.parentTurns.has(id),
       settled: async (ids) => { await Promise.all(ids.flatMap((id) => [this.runs.get(id), this.parentTurns.get(id)])); },
@@ -674,13 +676,19 @@ class GraphRun implements StepInHost {
 
   /**
    * Starts a run of the child to its gate; refused (false, nothing started) while the child has a run or leads a
-   * sub-plan (R10). A node that may delegate starts as a parent of its own instead (`lead`).
+   * sub-plan (R10), unless its done gate waits for the user's answer (D6, R9: `resumeGate`). A node that may delegate
+   * starts as a parent of its own instead (`lead`).
    */
   launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean {
-    if (this.runs.has(node.id) || this.coordinators.has(node.id)) {
+    const gate = this.inGate(node.id);
+    if (this.runs.has(node.id) || (this.coordinators.has(node.id) && !gate)) {
       const why = this.coordinators.has(node.id) ? 'leads a sub-plan' : 'already has a run';
       this.notice(`Trellis internal error: node ${node.key ?? node.id} ${why}; no second run was started`);
       return false;
+    }
+    if (gate) {
+      this.leads.resumeGate(node, first);
+      return true;
     }
     if (node.mayDelegate) {
       this.leads.lead(node, first.prompt);
@@ -689,12 +697,20 @@ class GraphRun implements StepInHost {
     this.registry!.claim(node);
     const ac = new AbortController();
     this.runAcs.set(node.id, ac);
+    const review = this.reviewFor(node);
     this.startRun(node, first, ac, {
       mcp: this.host!.register(node.id, 'worker'), noSubagents: true, awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
-      // A review that could not be completed is told to the user when the run settles (`afterNodeRun`).
-      ...(reviewOn(this.db, this.reviewer !== null, node) ? { review: (n: NodeRecord, commit: string, signal: AbortSignal) => this.reviewer!.review(n, commit, signal) } : {}),
+      ...(review ? { review } : {}),
     });
     return true;
+  }
+
+  /**
+   * The review of the node's work in its done gate, when the run reviews it (§10); a review that could not be completed is
+   * told to the user when the run settles (`afterNodeRun`).
+   */
+  private reviewFor(node: NodeRecord): RunCfg['review'] {
+    return reviewOn(this.db, this.reviewer !== null, node) ? (n, commit, signal) => this.reviewer!.review(n, commit, signal) : undefined;
   }
 
   /** A run of the node to its done gate, with the permission check, the memory observer and approvals; it settles as a `node` event. */

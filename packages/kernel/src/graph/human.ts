@@ -55,21 +55,29 @@ export function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T 
   return Promise.race([settled, aborted]).finally(() => signal.removeEventListener('abort', onAbort));
 }
 
-/** Asks for an approval (refused once `ctx.signal` aborts); a headless channel's automatic yes is recorded as `auto_approval`. */
+/**
+ * A headless channel's automatic yes, recorded as `auto_approval` with the id of the node it was for (the asking node; a
+ * plan's owner, the master or a delegating node). The kernel's own approvals (final merge, the master's replan) belong
+ * to the task, like its other task-level metrics: no node id.
+ */
+const recordAuto = (db: Db, ctx: HumanContext, kind: ApprovalKind | 'plan'): void =>
+  recordMetric(db, { taskId: ctx.taskId, ...(ctx.nodeId === null ? {} : { nodeId: ctx.nodeId }), kind: 'auto_approval', detail: { kind } });
+
+/** Asks for an approval (refused once `ctx.signal` aborts); a headless channel's automatic yes is recorded (`recordAuto`). */
 export async function requestApproval(
   db: Db, human: HumanChannel, ctx: HumanContext, kind: ApprovalKind, detail: string,
 ): Promise<boolean> {
   const approved = (await unlessAborted(human.approve(ctx, kind, detail), ctx.signal)) === true;
-  if (human.headless && approved) recordMetric(db, { taskId: ctx.taskId, kind: 'auto_approval', detail: { kind } });
+  if (human.headless && approved) recordAuto(db, ctx, kind);
   return approved;
 }
 
-/** Asks for a review of `plan`; null when `ctx.signal` aborts first. A headless approval is recorded as `auto_approval`. */
+/** Asks for a review of `plan`; null when `ctx.signal` aborts first. A headless approval is recorded (`recordAuto`). */
 export async function requestPlanReview(
   db: Db, human: HumanChannel, ctx: HumanContext, plan: PlanSpec, estimateUsd: number | null, errors?: string[],
 ): Promise<PlanReview | null> {
   const review = await unlessAborted(human.reviewPlan(ctx, plan, estimateUsd, errors), ctx.signal);
-  if (human.headless && review?.decision === 'approve') recordMetric(db, { taskId: ctx.taskId, kind: 'auto_approval', detail: { kind: 'plan' } });
+  if (human.headless && review?.decision === 'approve') recordAuto(db, ctx, 'plan');
   return review;
 }
 

@@ -10,6 +10,7 @@ import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.j
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import { chatMessage, renderChatNote, tag } from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
+import { mergeInProgress } from '../../src/git/git.js';
 import { createUiHumanChannel } from '../../src/human/uiChannel.js';
 import { listEntries } from '../../src/memory/store.js';
 import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
@@ -517,6 +518,121 @@ test('a failed delegating node reopened by its parent leads again: it extends it
   expect(kCalls[2]!.prompt).toBe(tag('parent', 'try again with k-b'));
   expect(peak).toBe(1); // y waited for the slot k's first turn after the reopen held
   expect(['k-a.txt', 'k-b.txt', 'y.txt'].every((f) => fs.existsSync(path.join(repo.dir, f)))).toBe(true);
+}, T);
+
+test("rerunning a delegating node in its conflict turn aborts the merge in its kept worktree only once that turn's process is gone", async () => {
+  const wakes: string[] = [];
+  const notices: string[] = [];
+  const shared = { doneCommands: [exists('shared.txt')] };
+  const isConflict = (p: string): boolean => p.startsWith('[from: kernel]\nMerging the work of node');
+  const h = harness({
+    master: master({ nodes: [lead('k', { doneCommands: [exists('k.txt')] })] }, wakes),
+    k: async (i, tools) => {
+      if (i.node.version === 1 && isBrief(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('k-a', shared), spec('k-b', shared)] });
+      else if (i.node.version === 1 && isConflict(i.prompt)) return untilAborted(i.signal); // the user reruns k meanwhile
+      else if (i.node.version === 2 && isBrief(i.prompt)) {
+        await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k v2 is in' });
+        return { writes: { 'k.txt': 'k\n' } };
+      }
+      return {};
+    },
+    'k-a': async () => ({ writes: { 'shared.txt': 'from k-a\n' } }),
+    'k-b': async () => ({ writes: { 'shared.txt': 'from k-b\n' } }),
+  }, { onNotice: (t) => notices.push(t) });
+  // A real CLI stops a moment after its turn is aborted: here k's conflict turn holds its worktree's index lock for 300 ms
+  // after the abort before its process is gone (its turn settles only then).
+  const run1 = h.exec.run.bind(h.exec);
+  h.exec.run = async (i) => {
+    if (!(i.node.key === 'k' && i.node.version === 1 && isConflict(i.prompt))) return run1(i);
+    const lock = path.resolve(i.node.cwd, git(i.node.cwd, 'rev-parse', '--git-path', 'index.lock'));
+    const out = await run1(i);
+    fs.writeFileSync(lock, '');
+    await sleep(300);
+    fs.rmSync(lock, { force: true });
+    return out;
+  };
+
+  const run = runGraphTask(h.input);
+  await until(() => h.calls('k').some((c) => isConflict(c.prompt)));
+  const k1 = h.node('k');
+  expect(await mergeInProgress(k1.cwd)).toBe(true); // the merge waits in k's worktree for k to resolve it
+  const reply = await h.control().rerun(k1.id, { note: 'start over' });
+  // As the reply comes, the old version keeps its worktree, with the merge it was resolving aborted.
+  const kept = { exists: fs.existsSync(k1.cwd), merging: await mergeInProgress(k1.cwd) };
+  const r = await run;
+
+  expect(reply).toEqual(ok('Node k runs again as version 2.'));
+  expect(kept).toEqual({ exists: true, merging: false });
+  expect(notices.filter((t) => t.includes('could not abort'))).toEqual([]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  expect(byKey(r.taskId, 'k').map((n) => [n.version, n.status])).toEqual([[1, 'canceled'], [2, 'done']]);
+}, T);
+
+test('F7: a delegating node that asks the user in a fix turn of its gate waits for the answer, then its gate goes on with it', async () => {
+  // Interactive: plans and approvals are granted at once; the question waits for the test's answer.
+  const ch = createUiHumanChannel(db);
+  const human: HumanChannel = { ...ch, approve: async () => true, reviewPlan: async (_c, plan) => ({ decision: 'approve', plan }) };
+  const wakes: string[] = [];
+  const asked: ToolReply[] = [];
+  const h = harness({
+    master: master({ nodes: [lead('k')] }, wakes),
+    k: async (i, tools) => {
+      if (isBrief(i.prompt)) await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k is in' }); // k.txt is missing
+      else if (i.prompt.startsWith('[from: kernel]\nYour done checks failed')) asked.push(await tools.askHuman(i.node.id, { question: 'Which name?' }));
+      else if (i.prompt.includes(tag('user', 'call it k.txt'))) return writeOwnFile(i);
+      return {};
+    },
+  }, { human, limits: { gateFixMax: 2 } });
+
+  const run = runGraphTask(h.input);
+  await until(() => h.calls('k').length === 2 && listHumanRequests(db, h.node('k').taskId, 'open').some((q) => q.kind === 'question'));
+  await sleep(300); // its fix turn has ended: with its question open, the gate waits for the answer
+  const k = h.node('k');
+  const meanwhile = { status: k.status, gateFails: countMetrics(db, k.taskId).gate_fail, turns: h.calls('k').length };
+  const question = listHumanRequests(db, k.taskId, 'open').find((q) => q.kind === 'question')!;
+  expect(question.nodeId).toBe(k.id);
+  ch.respond(question.id, { answer: 'call it k.txt' });
+  const r = await run;
+
+  expect(asked).toEqual([{ ok: true, text: 'Your question was sent to the user. End your turn now; you will be resumed with the answer.' }]);
+  expect(meanwhile).toEqual({ status: 'waiting_input', gateFails: 1, turns: 2 });
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+  // Its gate went on in its own session with the answer, with its delegate tools, and passed.
+  const kCalls = h.calls('k');
+  expect(kCalls).toHaveLength(3);
+  expect(kCalls[2]).toMatchObject({ resume: true, noSubagents: false });
+  expect(kCalls[2]!.prompt).toContain('You asked the user: Which name?');
+  expect(kCalls[2]!.prompt).toContain(tag('user', 'call it k.txt'));
+  expect(h.host.registered().get(k.id)).toBeUndefined();
+  expect(countMetrics(db, r.taskId).gate_fail).toBe(1);
+  expect(byKey(r.taskId, 'k')[0]).toMatchObject({ status: 'done', summary: 'k is in' });
+  expect(fs.readFileSync(path.join(repo.dir, 'k.txt'), 'utf8')).toBe('k\n');
+  expect(wakes).toHaveLength(1);
+}, T);
+
+test("a sub-node its delegating parent reopened in its turn in flight names that parent's turn when it refuses a control", async () => {
+  const wakes: string[] = [];
+  const replies: ControlReply[] = [];
+  let kWakes = 0;
+  const h = harness({
+    master: master({ nodes: [lead('k', { doneCommands: [exists('k-a.txt')] })] }, wakes),
+    k: async (i, tools, control) => {
+      if (isBrief(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('k-a')] });
+      else if (isWake(i.prompt) && ++kWakes === 1) {
+        const r = await tools.nodeMessage(i.node.id, { key: 'k-a', message: 'write k-a.txt' });
+        if (!r.ok) throw new Error(r.text);
+        // k-a is `running` again but continues only once this turn ends.
+        replies.push(await control.pause(h.node('k-a').id));
+      } else if (isWake(i.prompt)) await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k-a is in' });
+      return {};
+    },
+    'k-a': async (i) => (i.prompt === tag('parent', 'write k-a.txt') ? writeOwnFile(i) : {}), // its first check fails
+  });
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies).toEqual([{ ok: false, text: "node k-a continues after node k's turn; try again then" }]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
 }, T);
 
 test('the sub-nodes of a delegating node that has ended refuse controls until it leads again', async () => {

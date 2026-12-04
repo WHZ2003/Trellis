@@ -50,6 +50,7 @@ function fake(): Fake {
     db, taskId, flow: null, handlers: null, ws: null, models: {},
     isParent: (id) => f.parents.has(id),
     parentBusy: (id) => f.busy.has(id),
+    inGate: () => false,
     finishing: () => null,
     reportsFor: (id) => f.reports.get(id),
     report: (child, r) => { f.reports.get(child.parentId!)?.push(r); },
@@ -155,6 +156,21 @@ describe('StepIn per parent', () => {
     expect(await say(steps, { kind: 'resume', nodeId: k.id })).toEqual(leads);
     expect(f.launched).toEqual([]);
     expect(steps.chatNoteFor(m.id)).toBe(toK); // the master has no parent to hear of the user's word to it
+  });
+
+  it("a child its parent reopened in its turn in flight waits for that parent's turn: the master's, or node k's", async () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    const k = node(m.id, 'k', 1, 'running');
+    f.parents.add(m.id).add(k.id);
+    // Out of their runs yet `running`: reopened by their parents' turns in flight.
+    const a = node(m.id, 'a', 1, 'running');
+    const g = node(k.id, 'g', 2, 'running');
+    const steps = new StepIn(f.host);
+
+    expect(await say(steps, { kind: 'pause', nodeId: a.id })).toEqual({ ok: false, text: "node a continues after the master's turn; try again then" });
+    expect(await say(steps, { kind: 'rerun', nodeId: g.id, edits: {} })).toEqual({ ok: false, text: "node g continues after node k's turn; try again then" });
+    expect(f.launched).toEqual([]);
   });
 
   it('a node that leads a sub-plan hears of its set-aside finish with node_finish; once it ends, what it never heard is dropped', async () => {

@@ -706,25 +706,30 @@ async function reportProgress(ctx: HandlerContext, nodeId: string, entry: Ledger
   return { ok: true, text: 'Progress recorded.' };
 }
 
+/**
+ * The parent's direct children (latest versions) that hold up its finish as done. Only its own children count: what
+ * lies below them is theirs to settle (a delegating child's failed sub-node stays `failed` once that child is rerun or
+ * reverted). A canceled child was reverted (dropped on purpose by the user) or replaced: it holds nothing up (F3). A
+ * review node holds nothing up either: the node it reviews carries the outcome (one that could not review lets the node
+ * pass).
+ */
+const openChildren = (ctx: HandlerContext, parentId: string): NodeRecord[] =>
+  currentChildren(listNodes(ctx.db, ctx.taskId), parentId).filter((n) => n.status !== 'done' && n.status !== 'canceled');
+
+/** The refusal of a finish as done while `open` children are not done; `who` is "The task" for the master, else "You". */
+const notDoneYet = (who: string, open: NodeRecord[]): ToolReply => ({
+  ok: false,
+  text: `${who} cannot finish as done while these nodes are not done: ${open.map((n) => `${n.key ?? n.id} (${n.status})`).join(', ')}. Wait for their reports, deal with the failures, or finish with outcome "failed".`,
+});
+
 async function taskFinish(ctx: HandlerContext, nodeId: string,
   a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply> {
-  const { db, taskId, masterId } = ctx;
   const state = ctx.parents.get(nodeId);
-  if (nodeId !== masterId || !state?.root) return { ok: false, text: 'only the master agent can finish the task' };
+  if (nodeId !== ctx.masterId || !state?.root) return { ok: false, text: 'only the master agent can finish the task' };
   if (state.finish) return FINISHED;
   if (a.outcome === 'done') {
-    const nodes = listNodes(db, taskId);
-    const superseded = supersededIds(nodes);
-    // A canceled child was reverted (dropped on purpose by the user) or replaced: it holds nothing up (F3). A review node
-    // holds nothing up either: the node it reviews carries the outcome (one that could not review lets the node pass).
-    const open = nodes.filter((n) => n.id !== masterId && n.kind !== 'review' && !superseded.has(n.id)
-      && n.status !== 'done' && n.status !== 'canceled');
-    if (open.length > 0) {
-      return {
-        ok: false,
-        text: `The task cannot finish as done while these nodes are not done: ${open.map((n) => `${n.key ?? n.id} (${n.status})`).join(', ')}. Wait for their reports, deal with the failures, or finish with outcome "failed".`,
-      };
-    }
+    const open = openChildren(ctx, nodeId);
+    if (open.length > 0) return notDoneYet('The task', open);
   }
   state.finish = { outcome: a.outcome, summary: a.summary };
   return { ok: true, text: 'Finish accepted. End your turn now.' };
@@ -748,14 +753,8 @@ async function nodeFinish(ctx: HandlerContext, nodeId: string,
   }
   if (state.finish && !state.gate) return NODE_FINISHED;
   if (a.outcome === 'done') {
-    // As for task_finish: a canceled child was reverted or replaced, and a review node never holds its parent up.
-    const open = currentChildren(listNodes(ctx.db, ctx.taskId), nodeId).filter((n) => n.status !== 'done' && n.status !== 'canceled');
-    if (open.length > 0) {
-      return {
-        ok: false,
-        text: `You cannot finish as done while these nodes are not done: ${open.map((n) => `${n.key ?? n.id} (${n.status})`).join(', ')}. Wait for their reports, deal with the failures, or finish with outcome "failed".`,
-      };
-    }
+    const open = openChildren(ctx, nodeId);
+    if (open.length > 0) return notDoneYet('You', open);
   }
   state.finish = { outcome: a.outcome, summary: a.summary };
   return {

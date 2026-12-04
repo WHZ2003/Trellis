@@ -28,6 +28,11 @@ export interface StepInHost {
   /** The parent's turn is in flight. */
   parentBusy(nodeId: string): boolean;
   /**
+   * The node leads a sub-plan and is in its own done gate (D6): its fix turns are a run, like a child's, so what it is
+   * told continues that run (R9: a gate waiting for its answer) instead of waking it as a parent.
+   */
+  inGate(nodeId: string): boolean;
+  /**
    * The outermost of the node and the parents above it that has finished, or null: nothing more may start below it (the
    * master's finish is the whole task's).
    */
@@ -174,8 +179,9 @@ export class StepIn {
 
   /**
    * A request of a node was settled (R9): a parent hears the decision at its next turn; a child continues its
-   * session with the answer, once its run in flight (if any) has settled. A child that failed or was stopped
-   * meanwhile gets nothing: its requests were withdrawn. The exchange is noted for the asking node's own parent.
+   * session with the answer, once its run in flight (if any) has settled, and so does a parent in its done gate (D6),
+   * whose fix turns are a run. A child that failed or was stopped meanwhile gets nothing: its requests were withdrawn.
+   * The exchange is noted for the asking node's own parent.
    */
   heard(ev: HumanEvent): void {
     let d: Delivery | null;
@@ -191,7 +197,7 @@ export class StepIn {
     if (!d) return;
     const node = getNode(this.run.db, ev.nodeId)!;
     if (d.note) this.noteFor(node, d.note);
-    if (this.run.isParent(node.id)) {
+    if (this.run.isParent(node.id) && !this.run.inGate(node.id)) {
       this.mail(node.id, { text: d.text, user: false });
       return;
     }
@@ -369,9 +375,15 @@ export class StepIn {
     const key = label(node);
     if (node.status === 'verifying') return `node ${key} passed its checks and is being merged`;
     // Out of its run yet `running`: its parent reopened it in its turn in flight.
-    if (node.status === 'running') return `node ${key} continues after the master's turn; try again then`;
+    if (node.status === 'running') return `node ${key} continues after ${this.parentTurn(node)}; try again then`;
     if (NOT_STARTED.has(node.status)) return `node ${key} has not started yet`;
     return null;
+  }
+
+  /** Whose turn the child waits for: "the master's turn", or "node <key>'s turn" for a node that leads a sub-plan. */
+  private parentTurn(node: NodeRecord): string {
+    const parent = node.parentId === null ? undefined : getNode(this.run.db, node.parentId);
+    return !parent || parent.parentId === null ? "the master's turn" : `node ${label(parent)}'s turn`;
   }
 
   private pauseRefusal(node: NodeRecord): string {
