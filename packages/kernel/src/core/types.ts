@@ -64,11 +64,13 @@ export interface TaskRecord { id: string; title: string; description: string; re
   targetBranch: string | null; baseCommit: string | null; planJson: string | null;
   /** How the run ended: merged into the target or not; null while it runs and for tasks recorded before this was kept. */
   mergedToTarget: boolean | null }
+/** What a node claims to own: repo-relative globs and interface tags (§9.1). */
+export interface Owns { paths: string[]; interfaces: string[] }
 export interface NodeRecord { id: string; taskId: string; parentId: string | null; version: number; role: string;
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
   sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null;
   key: string | null; title: string; depth: number; readOnly: boolean; doneCommands: string[]; branch: string | null;
-  baseCommit: string | null; gateAttempts: number; summary: string | null; supersedes: string | null }
+  baseCommit: string | null; gateAttempts: number; summary: string | null; supersedes: string | null; owns: Owns }
 /** Progress ledger entry (§7.7) plus the task-ledger extras. */
 export interface LedgerEntry { satisfied: boolean; looping: boolean; progressing: boolean; next: string;
   knownFacts?: string[]; openQuestions?: string[]; note?: string }

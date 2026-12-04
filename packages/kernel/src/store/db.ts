@@ -179,6 +179,16 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TABLE roles (name TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at TEXT NOT NULL);
   CREATE TABLE routes (role TEXT PRIMARY KEY, vendor TEXT NOT NULL, model TEXT, updated_at TEXT NOT NULL);
   `,
+  `
+  ALTER TABLE nodes ADD COLUMN owns_json TEXT NOT NULL DEFAULT '{"paths":[],"interfaces":[]}';
+  CREATE TABLE registry_cards (node_id TEXT PRIMARY KEY REFERENCES nodes(id), task_id TEXT NOT NULL, card_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE registry_status (node_id TEXT PRIMARY KEY REFERENCES nodes(id), task_id TEXT NOT NULL, heartbeat_at TEXT NOT NULL, lease_until TEXT NOT NULL);
+  CREATE TABLE ownership_leases (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, node_id TEXT NOT NULL,
+    kind TEXT NOT NULL, pattern TEXT NOT NULL, granted_at TEXT NOT NULL, released_at TEXT);
+  CREATE INDEX idx_leases_task ON ownership_leases(task_id, released_at);
+  CREATE TABLE ownership_overlaps (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, lease_a INTEGER NOT NULL,
+    lease_b INTEGER NOT NULL, created_at TEXT NOT NULL);
+  `,
 ];
 
 export function openDb(file: string): Db {
