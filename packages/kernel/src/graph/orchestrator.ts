@@ -31,6 +31,7 @@ import { RunRegistry } from './runRegistry.js';
 import { endReviewNodes, StepIn, type StepInHost } from './stepIn.js';
 import { buildChildReport, cappedList, failureLines, type ChildReport } from './summary.js';
 import { Coordinator, type CoordinatorHost, type ParentEnding } from './coordinator.js';
+import { Leads } from './leads.js';
 import { Parents } from './parents.js';
 import { askPermission, createToolHandlers, supersededIds, type HandlerContext } from './toolHandlers.js';
 import { WaitGraph } from './waits.js';
@@ -132,8 +133,8 @@ class GraphRun implements StepInHost {
   private readonly runAcs = new Map<string, AbortController>();
   /** Children reopened in a parent's turn that has ended: they start at the next step. */
   private readonly reopenQueue: [string, string][] = [];
-  /** Delegating nodes started (or reopened) whose first turn starts at the next wake-up, with its prompt. */
-  private readonly firstTurns = new Map<string, string>();
+  /** The delegating nodes' lifecycle; it exists once the run is set up. */
+  private leads!: Leads;
   ws: TaskWorkspace | null = null;
   private merges: ChildMerges | null = null;
   taskId = '';
@@ -318,6 +319,13 @@ class GraphRun implements StepInHost {
     };
     this.host = await input.startTools(createToolHandlers(this.handlers));
     this.endpoints.set(master.id, this.host.register(master.id, 'planner'));
+    this.leads = new Leads({
+      db, taskId: task.id, parents: this.parents, coordinators: this.coordinators, runAcs: this.runAcs, endpoints: this.endpoints,
+      tools: this.host, merges: this.merges, steps: this.steps, flow: this.flow, coordinatorHost: () => this.coordinatorHost(),
+      claim: (n) => this.registry!.claim(n), startRun: (n, first, ac, own) => this.startRun(n, first, ac, own),
+      report: (c, r) => this.report(c, r), release: (id) => this.release(id), notice: (t) => this.notice(t),
+      inFlight: (id) => this.runs.has(id) || this.parentTurns.has(id),
+    });
     for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, master.id, s);
     this.registry!.heartbeat();
     if (this.limits.heartbeatMs > 0) this.heartbeatTimer = setInterval(() => this.registry!.heartbeat(), Math.min(this.limits.heartbeatMs, MAX_TIMER_MS));
@@ -429,7 +437,7 @@ class GraphRun implements StepInHost {
           ...lines }));
     }
     await this.steps.settled(nodeId, result);
-    if ((result.status === 'failed' || result.status === 'canceled') && this.coordinators.has(nodeId)) await this.endLead(nodeId);
+    if ((result.status === 'failed' || result.status === 'canceled') && this.coordinators.has(nodeId)) await this.leads.endLead(nodeId);
   }
 
   /**
@@ -437,9 +445,7 @@ class GraphRun implements StepInHost {
    * whatever it passed; a delegating node's gate reports the summary of its last node_finish (D6).
    */
   private runResult(node: NodeRecord, r: NodeRunResult): NodeRunResult {
-    if (r.status === 'passed' && node.status === 'canceled') return { status: 'canceled' };
-    const summary = this.parents.get(node.id)?.finish?.summary;
-    return summary !== undefined && (r.status === 'passed' || r.status === 'failed') ? { ...r, finalText: summary } : r;
+    return r.status === 'passed' && node.status === 'canceled' ? { status: 'canceled' } : this.leads.withSummary(node.id, r);
   }
 
   /**
@@ -476,8 +482,7 @@ class GraphRun implements StepInHost {
     const depth = (c: Coordinator): number => getNode(this.db, c.state.nodeId)?.depth ?? 0;
     for (const c of [...this.coordinators.values()].sort((a, b) => depth(b) - depth(a))) {
       const id = c.state.nodeId;
-      const first = this.firstTurns.get(id);
-      this.firstTurns.delete(id);
+      const first = this.leads.takeFirstTurn(id);
       ending = await this.ended(id, first === undefined ? c.wake() : c.start(first));
       if (ending) return ending;
     }
@@ -487,7 +492,7 @@ class GraphRun implements StepInHost {
   /** A parent's ending: the master's is the run's (returned); a delegating node's ends that node only (D6). */
   private async ended(nodeId: string, ending: ParentEnding | null): Promise<ParentEnding | null> {
     if (ending === null || nodeId === this.masterId) return ending;
-    await this.leadEnded(nodeId, ending);
+    await this.leads.ended(nodeId, ending);
     return null;
   }
 
@@ -669,7 +674,7 @@ class GraphRun implements StepInHost {
       return false;
     }
     if (node.mayDelegate) {
-      this.lead(node, first.prompt);
+      this.leads.lead(node, first.prompt);
       return true;
     }
     this.registry!.claim(node);
@@ -701,93 +706,6 @@ class GraphRun implements StepInHost {
   }
 
   /**
-   * A node that may delegate (§7.8) starts, or goes on once reopened, as a parent of its own: its run state, a
-   * coordinator (it need not plan), the delegate tools, its leases and its own abort. Its first turn, with `prompt`,
-   * starts at the next wake-up.
-   */
-  private lead(node: NodeRecord, prompt: string): void {
-    const state = this.parents.add(node.id, false);
-    this.coordinators.set(node.id, new Coordinator(this.coordinatorHost(), state, { label: `node ${label(node)}`, mustPlan: false }));
-    this.endpoints.set(node.id, this.host!.register(node.id, 'delegate'));
-    this.runAcs.set(node.id, new AbortController());
-    this.registry!.claim(node);
-    this.firstTurns.set(node.id, prompt);
-  }
-
-  /**
-   * A delegating node's ending (D6). Finished as done: its done gate runs, without review (its sub-nodes were reviewed
-   * each); a node_finish as failed in a fix turn stops it. Finished as failed, or failed by the kernel: it fails, its
-   * parent gets the report, and its part ends.
-   */
-  private async leadEnded(nodeId: string, ending: ParentEnding): Promise<void> {
-    const state = this.parents.get(nodeId)!;
-    if (ending.kind === 'finish' && ending.outcome === 'done') {
-      state.gate = true;
-      this.startRun(getNode(this.db, nodeId)!, { gateOnly: true, finalText: ending.summary }, this.runAcs.get(nodeId)!, {
-        mcp: this.endpoints.get(nodeId)!, noSubagents: false,
-        giveUp: () => (state.finish?.outcome === 'failed' ? `finished as failed: ${state.finish.summary}` : null),
-      });
-      return;
-    }
-    const error = ending.kind === 'finish' ? `finished as failed: ${ending.summary}` : ending.error;
-    const failed = transitionNode(this.db, nodeId, 'failed', { error });
-    this.report(failed, buildChildReport({
-      node: failed, ...(ending.kind === 'finish' ? { finalText: ending.summary } : {}), changedFiles: [], gate: null, error, status: 'failed',
-    }));
-    void this.release(nodeId);
-    await this.endLead(nodeId);
-  }
-
-  /**
-   * A delegating node has ended (failed, or done or failed at its merge): it leads no sub-plan any more, and what is still
-   * open below it is canceled (D6): their runs and turns stop, they end `canceled`, their requests go and their sessions
-   * are released, and the merges waiting in their worktrees and its own are abandoned. Its part is over: nothing below it
-   * reports any more.
-   */
-  private async endLead(nodeId: string): Promise<void> {
-    const node = getNode(this.db, nodeId)!;
-    const error = `node ${label(node)} ${node.status}`;
-    const ended = [nodeId];
-    this.dropLead(nodeId);
-    for (const d of this.openBelow(nodeId)) {
-      this.runAcs.get(d.id)?.abort();
-      this.merges!.withdraw(d.id);
-      this.steps.cancel(d, error);
-      if (!this.runs.has(d.id) && !this.parentTurns.has(d.id)) void this.release(d.id); // else once its run or turn is over
-      if (this.coordinators.has(d.id)) {
-        this.dropLead(d.id);
-        ended.push(d.id);
-      }
-    }
-    for (const id of ended) await this.merges!.dropParent(id).catch((e: unknown) => this.notice(`Trellis ${errText(e)}`));
-  }
-
-  /** The node leads no sub-plan any more: its coordinator, run state, tools, requests and unheard mail go; a turn of it stops. */
-  private dropLead(id: string): void {
-    this.coordinators.delete(id);
-    this.parents.remove(id);
-    this.firstTurns.delete(id);
-    this.endpoints.delete(id);
-    this.host?.unregister(id);
-    this.runAcs.get(id)?.abort();
-    this.runAcs.delete(id);
-    this.flow?.withdraw(id);
-    this.steps.parentEnded(id);
-  }
-
-  /** The work nodes below `nodeId` that are not over, each listed before its own children. */
-  private openBelow(nodeId: string): NodeRecord[] {
-    const nodes = listNodes(this.db, this.taskId).filter((n) => n.kind !== 'review');
-    const below: NodeRecord[] = [];
-    for (let level = new Set([nodeId]); level.size > 0;) {
-      const next = nodes.filter((n) => n.parentId !== null && level.has(n.parentId));
-      below.push(...next);
-      level = new Set(next.map((n) => n.id));
-    }
-    return below.filter((n) => !isTerminal(n.status));
-  }
-
-  /**
    * D4: in an interactive run, a Codex node's command and file-change approvals go to the user the way Claude's
    * permission prompts do (the node shows `needs_attention`). Claude nodes ask through the MCP permission tool
    * instead, and a headless run gets no hook: its Codex nodes never ask.
@@ -810,7 +728,7 @@ class GraphRun implements StepInHost {
       await this.ws!.drop(child.id);
     }
     this.steps.merged(getNode(this.db, child.id)!);
-    if (this.coordinators.has(child.id)) await this.endLead(child.id);
+    if (this.coordinators.has(child.id)) await this.leads.endLead(child.id);
   }
 
   private async conclude(ending: Ending): Promise<GraphRunResult> {
