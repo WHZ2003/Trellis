@@ -2,6 +2,7 @@ import type { TurnOutcome } from '../core/types.js';
 import type { Db } from '../store/db.js';
 import { listNodes, recordMetric, setNodeSession, transitionNode } from '../store/repo.js';
 import { requestApproval, type HumanChannel } from './human.js';
+import type { Outcome } from './humanFlow.js';
 import type { ParentState } from './parents.js';
 import {
   renderConflictPrompt, renderFinishNudge, renderNodeFinishNudge, renderPlanNudge, renderReplanPrompt, renderWake, tag,
@@ -45,6 +46,12 @@ export interface CoordinatorHost {
   childPaused(parentId: string): boolean;
   /** The run is being stopped (canceled or timed out). */
   stopped(): boolean;
+  /**
+   * In an interactive run: asks the user for the approval of a parent below the master without holding up the run (R9,
+   * §7.5: the other branches keep running); `decided` runs inside the run's loop with the outcome. Absent in a headless
+   * run, whose approvals come at once.
+   */
+  deferApproval?(nodeId: string, kind: 'replan', detail: string, decided: (o: Outcome<boolean>) => void): void;
 }
 
 /**
@@ -64,6 +71,8 @@ export class Coordinator {
   private kernelRounds = 0;
   private planNudges = 0;
   private finishNudges = 0;
+  /** A replan approval asked without holding up the run (`deferApproval`): open, or decided and not yet acted on. */
+  private replan: 'asking' | Outcome<boolean> | null = null;
 
   /**
    * `label` names the parent in failure texts ("master" for the root, "node <key>" for others). `mustPlan`: it is
@@ -74,8 +83,14 @@ export class Coordinator {
     this.stall = new StallWatch(h.db, h.taskId, state.nodeId, h.limits);
   }
 
-  /** Its turn is in flight. */
-  get busy(): boolean { return this.turnKind !== null; }
+  /**
+   * Its turn is in flight, or its replan waits for the user's decision: it takes no other turn and nothing is merged into
+   * it meanwhile.
+   */
+  get busy(): boolean { return this.turnKind !== null || this.replan !== null; }
+
+  /** Its replan waits for the user's decision: it is `stalled`, yet its own parent's barrier still counts it as active. */
+  get awaitingReplan(): boolean { return this.replan !== null; }
 
   /** Its first turn, the planning one. */
   start(prompt: string): ParentEnding | null { return this.begin(prompt, 'plan'); }
@@ -113,13 +128,15 @@ export class Coordinator {
   }
 
   /**
-   * While it is idle: wake it with the user's word first (whatever the barrier), else with its children's reports,
-   * else nudge it to finish, unless it waits for the user. A parent that must plan is not woken before it has a plan,
-   * nor one in its finish gate (D6: the gate's fix turns are its turns then).
+   * While it is idle: the user's decision on its replan comes first (it waits for nothing else meanwhile); then wake it
+   * with the user's word (whatever the barrier), else with its children's reports, else nudge it to finish, unless it
+   * waits for the user. A parent that must plan is not woken before it has a plan, nor one in its finish gate (D6: the
+   * gate's fix turns are its turns then).
    */
   wake(): ParentEnding | null {
     const { h, state } = this;
-    if (this.busy || h.signal.aborted || state.gate) return null;
+    if (this.turnKind !== null || h.signal.aborted || state.gate) return null;
+    if (this.replan !== null) return this.replanDecided();
     const mail = h.mail(state.nodeId);
     if (mail) {
       const ending = this.begin(mail.prompt, mail.fromUser ? 'user' : 'human');
@@ -166,7 +183,9 @@ export class Coordinator {
 
   /**
    * Closes a stall-check round (only a wake-up turn does). A stalled parent moves to `stalled`; with replans left and
-   * approval it gets a replan turn, whose effects count in the next round; otherwise it fails.
+   * approval it gets a replan turn, whose effects count in the next round; otherwise it fails. The master's approval
+   * holds up the run (nothing else is running then at depth 1); a parent below it, in an interactive run, waits for its
+   * own (`deferApproval`) while the rest of the run goes on, and `wake` acts on the decision.
    */
   private async checkStall(): Promise<ParentEnding | null> {
     const { h, state } = this;
@@ -183,11 +202,30 @@ export class Coordinator {
     const detail = state.root
       ? `The task made no progress for ${threshold} wake-ups in a row. Let the master rethink its approach?`
       : `${label.charAt(0).toUpperCase()}${label.slice(1)} made no progress for ${threshold} wake-ups in a row. Let it rethink its approach?`;
+    if (!state.root && h.deferApproval) {
+      this.replan = 'asking';
+      h.deferApproval(nodeId, 'replan', detail, (o) => { if (this.replan === 'asking') this.replan = o; });
+      return null;
+    }
     const approved = await requestApproval(db, h.human, { taskId, nodeId: state.root ? null : nodeId, signal: h.signal }, 'replan', detail);
     if (h.stopped()) return null;
-    if (!approved) return { kind: 'fail', error: 'stalled; the replan was not approved' };
-    transitionNode(db, nodeId, 'running');
-    recordMetric(db, { taskId, nodeId, kind: 'replan' });
+    return approved ? this.replanTurn() : { kind: 'fail', error: 'stalled; the replan was not approved' };
+  }
+
+  /** The user decided on its replan asked with `deferApproval`: approved, it replans; otherwise it fails (only itself). */
+  private replanDecided(): ParentEnding | null {
+    const o = this.replan;
+    if (o === null || o === 'asking') return null;
+    this.replan = null;
+    if ('value' in o && o.value) return this.replanTurn();
+    return { kind: 'fail', error: 'error' in o ? `stalled; the replan approval failed: ${o.error}` : 'stalled; the replan was not approved' };
+  }
+
+  /** Its replan turn: it runs again, with the stall count that caused it and the replans left. */
+  private replanTurn(): ParentEnding | null {
+    const { h, state } = this;
+    transitionNode(h.db, state.nodeId, 'running');
+    recordMetric(h.db, { taskId: h.taskId, nodeId: state.nodeId, kind: 'replan' });
     const { count, left } = this.stall.replan();
     return this.begin(tag('kernel', renderReplanPrompt(count, left, state.root)), 'replan');
   }

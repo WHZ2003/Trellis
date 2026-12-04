@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { NodeRecord, TurnOutcome } from '../../src/core/types.js';
 import { Coordinator, type CoordinatorHost } from '../../src/graph/coordinator.js';
 import type { HumanChannel } from '../../src/graph/human.js';
+import type { Outcome } from '../../src/graph/humanFlow.js';
 import { Parents } from '../../src/graph/parents.js';
 import {
   renderConflictPrompt, renderFinishNudge, renderNodeFinishNudge, renderPlanNudge, renderReplanPrompt, tag,
@@ -236,6 +237,58 @@ describe('Coordinator', () => {
     expect(getNode(db, masterId)!.status).toBe('running');
     expect(f.turns.at(-1)).toEqual({ nodeId: masterId, prompt: tag('kernel', renderReplanPrompt(1, 0)) });
     expect(countMetrics(db, taskId)).toMatchObject({ stall: 2, replan: 1 });
+  });
+
+  it("with deferApproval, a node below the master waits for its replan decision without holding up the run; the master's is asked inline", async () => {
+    const f = fake({ stallThreshold: 1, maxReplans: 2 });
+    const deferred: { nodeId: string; detail: string; decided: (o: Outcome<boolean>) => void }[] = [];
+    f.host.deferApproval = (nodeId, _kind, detail, decided) => { deferred.push({ nodeId, detail, decided }); };
+    const m = root(f);
+    m.start('plan');
+    m.state.planAccepted = true;
+    expect(await m.turnEnded(ok)).toBeNull();
+    const k = node(masterId, 'k', 1);
+    const s = sub(f, k);
+    s.start('brief');
+    expect(await s.turnEnded(ok)).toBeNull();
+    const k1 = node(k.id, 'k1', 2);
+    s.reports.push(failed(transitionNode(db, k1.id, 'failed'), 'boom'));
+    expect(s.wake()).toBeNull();
+    // The round stalls k: the request goes out and turnEnded returns at once; k waits, stalled, taking no turn.
+    expect(await s.turnEnded(ok)).toBeNull();
+    expect(deferred.map((d) => [d.nodeId, d.detail])).toEqual([[k.id, 'Node k made no progress for 1 wake-ups in a row. Let it rethink its approach?']]);
+    expect(f.approvals).toEqual([]);
+    expect(getNode(db, k.id)!.status).toBe('stalled');
+    expect([s.busy, s.awaitingReplan]).toEqual([true, true]);
+    const turns = f.turns.length;
+    f.mail.set(k.id, { prompt: tag('user', 'hello'), fromUser: true });
+    expect(s.wake()).toBeNull();
+    expect(f.turns).toHaveLength(turns); // the user's word waits for the decision
+    // Approved: its next wake-up is the replan turn; the user's word follows it.
+    deferred[0]!.decided({ value: true });
+    expect(s.wake()).toBeNull();
+    expect(f.turns.at(-1)).toEqual({ nodeId: k.id, prompt: tag('kernel', renderReplanPrompt(1, 1, false)) });
+    expect([getNode(db, k.id)!.status, s.awaitingReplan]).toEqual(['running', false]);
+    expect(countMetrics(db, taskId)).toMatchObject({ stall: 1, replan: 1 });
+    expect(await s.turnEnded(ok)).toBeNull();
+    expect(s.wake()).toBeNull();
+    expect(f.turns.at(-1)).toEqual({ nodeId: k.id, prompt: tag('user', 'hello') });
+    // Refused (or failed), it fails, and only it.
+    expect(await s.turnEnded(ok)).toBeNull();
+    const k2 = node(k.id, 'k2', 2);
+    s.reports.push(failed(transitionNode(db, k2.id, 'failed'), 'boom'));
+    expect(s.wake()).toBeNull();
+    expect(await s.turnEnded(ok)).toBeNull();
+    deferred[1]!.decided({ value: false });
+    expect(s.wake()).toEqual({ kind: 'fail', error: 'stalled; the replan was not approved' });
+    // The master's own replan approval is asked inline, as the task's.
+    const a = node(masterId, 'a', 1);
+    transitionNode(db, k.id, 'failed');
+    m.reports.push(failed(transitionNode(db, a.id, 'failed'), 'no'));
+    expect(m.wake()).toBeNull();
+    expect(await m.turnEnded(ok)).toBeNull();
+    expect(f.approvals.map((x) => [x.nodeId, x.kind])).toEqual([[null, 'replan']]);
+    expect(deferred).toHaveLength(2);
   });
 
   it('maxMasterRounds counts kernel turns of each parent separately', async () => {

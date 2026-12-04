@@ -3,8 +3,11 @@ import type { Db } from '../store/db.js';
 import { expireHumanRequest, listHumanRequests, resolveHumanRequest, type HumanRequestRecord } from '../store/repo.js';
 import { unlessAborted, type HumanContext } from './human.js';
 
-/** The requests a node makes that do not hold up its turn in an interactive run (R9): all but `permission`. */
-export type DeferredKind = 'question' | 'plan' | 'node_add' | 'rerun';
+/**
+ * The requests a node makes that do not hold up its turn in an interactive run (R9): all but `permission`; and the
+ * replan approval of a node below the master, which does not hold up the run.
+ */
+export type DeferredKind = 'question' | 'plan' | 'node_add' | 'rerun' | 'replan';
 /** How a deferred request ended: the human's reply, the channel's error, or no reply (it expired). */
 export type Outcome<T> = { value: T } | { error: string } | { expired: true };
 /** What a settled request leads to: the text of the asking node's next turn, and a line for its parent's next wake-up. */
@@ -20,7 +23,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 function deferredKind(r: HumanRequestRecord): DeferredKind | null {
   if (r.kind === 'question') return 'question';
   if (r.kind === 'plan_review') return 'plan';
-  return r.approvalKind === 'node_add' || r.approvalKind === 'rerun' ? r.approvalKind : null;
+  return r.approvalKind === 'node_add' || r.approvalKind === 'rerun' || r.approvalKind === 'replan' ? r.approvalKind : null;
 }
 
 /**

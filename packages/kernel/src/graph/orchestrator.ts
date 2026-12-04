@@ -20,7 +20,7 @@ import {
 } from '../store/repo.js';
 import { ControlIntake, type GraphControl, type Submitted } from './control.js';
 import { requestApproval, TurnScopes, type HumanChannel, type HumanContext } from './human.js';
-import { HumanFlow, type HumanEvent } from './humanFlow.js';
+import { HumanFlow, type HumanEvent, type Outcome } from './humanFlow.js';
 import { ChildMerges, commitParentEdits, mergeIntoTarget, targetMergeProblem } from './merge.js';
 import {
   PAUSE, runNodeUntilGate, type ApproveFn, type FirstStep, type NodeRunResult, type TurnExecutor, type TurnInput,
@@ -506,17 +506,19 @@ class GraphRun implements StepInHost {
   /**
    * Scheduler view of the task, built from processed events only: a node whose run has settled but whose event
    * the loop has not handled yet still counts as running (the runner already wrote its terminal status), and
-   * nodes created during their parent's turn in flight are hidden until it ends. D7: a delegating node holds a slot only
-   * while its turn or its gate runs, or its first turn waits to start, not while it waits for its sub-nodes; a review node
-   * never holds one. Only starts of queued nodes wait for a free slot: a delegating node's wake-ups and its gate start
-   * regardless, so the slots in use may exceed maxParallel for a while.
+   * nodes created during their parent's turn in flight are hidden until it ends, and a delegating node `stalled` while
+   * the user decides on its replan still counts as running for its parent's barrier. D7: a delegating node holds a slot
+   * only while its turn or its gate runs, or its first turn waits to start, not while it waits for its sub-nodes (or for
+   * that decision); a review node never holds one. Only starts of queued nodes wait for a free slot: a delegating node's
+   * wake-ups and its gate start regardless, so the slots in use may exceed maxParallel for a while.
    */
   private schedNodes(): SchedNode[] {
     const nodes = listNodes(this.db, this.taskId);
     const edges = listEdges(this.db, this.taskId);
     const superseded = supersededIds(nodes);
+    const active = (id: string): boolean => this.runs.has(id) || (this.coordinators.get(id)?.awaitingReplan ?? false);
     return nodes.filter((n) => !this.parents.isFresh(n.id)).map((n) => ({
-      id: n.id, parentId: n.parentId, status: this.runs.has(n.id) ? 'running' : n.status, superseded: superseded.has(n.id),
+      id: n.id, parentId: n.parentId, status: active(n.id) ? 'running' : n.status, superseded: superseded.has(n.id),
       dependsOn: edges.filter((e) => e.kind === 'depends_on' && e.from === n.id).map((e) => e.to), kind: n.kind,
       ...(n.parentId !== null && this.coordinators.has(n.id)
         ? { holdsSlot: this.parentTurns.has(n.id) || this.runs.has(n.id) || this.leads.firstTurnPending(n.id) }
@@ -563,6 +565,15 @@ class GraphRun implements StepInHost {
       requestPending: (id) => this.flow?.pending(id) ?? false,
       childPaused: (parentId) => this.childPaused(parentId),
       stopped: () => this.stopReason !== null,
+      // The decision reaches the loop as a human event; the coordinator acts on it at its next wake-up (`step`).
+      ...(this.flow ? {
+        deferApproval: (id: string, kind: 'replan', detail: string, decided: (o: Outcome<boolean>) => void) => {
+          this.flow!.open(id, kind, (c) => requestApproval(this.db, this.input.human, c, kind, detail), (o) => {
+            decided(o);
+            return null;
+          });
+        },
+      } : {}),
     };
   }
 
