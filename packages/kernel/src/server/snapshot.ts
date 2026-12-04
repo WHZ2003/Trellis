@@ -111,7 +111,7 @@ export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapsho
     const end = s ? Date.parse(n.finishedAt ?? s.lastAt!) : 0;
     return { id: n.id, key: n.key, title: n.title, parentId: n.parentId, depth: n.depth, role: n.role, kind: n.kind, vendor: n.vendor,
       model: n.model, status: n.status, version: n.version, superseded: superseded.has(n.id), stale: stale.has(n.id),
-      readOnly: n.readOnly, dependsOn: dependsOn.get(n.id) ?? [], gateAttempts: n.gateAttempts,
+      readOnly: n.readOnly, mayDelegate: n.mayDelegate, dependsOn: dependsOn.get(n.id) ?? [], gateAttempts: n.gateAttempts,
       costUsd: s?.costUsd ?? null, durationMs: s ? end - Date.parse(s.firstAt!) : null, hasOpenRequest: withRequest.has(n.id),
       owns: n.owns, overlaps: [...(overlaps.get(n.id) ?? [])], lost: statusRecord(db, n, nowMs).lost };
   });

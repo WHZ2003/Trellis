@@ -185,3 +185,19 @@ test('--no-review sets review false; it is only for graph mode', () => {
   expect(USAGE).toMatch(/--mode graph \[--no-human\] \[--no-review\]/);
   expect(USAGE).toContain('--no-review: no cross-vendor review of the nodes that write code');
 });
+
+test('--max-depth takes 1 to 3 and only in graph mode', () => {
+  // Left out: the run's default (1 level, the master and its children).
+  expect(graph('--no-human').graph?.maxDepth).toBeUndefined();
+  for (const n of [1, 2, 3]) {
+    expect(graph('--no-human', '--max-depth', String(n)).graph?.maxDepth).toBe(n);
+    expect(graph('--max-depth', String(n)).graph?.maxDepth).toBe(n); // interactive graph mode too
+  }
+  for (const bad of ['0', '4', '1.5', 'x', '']) {
+    expect(() => graph('--no-human', '--max-depth', bad)).toThrow('max-depth must be an integer from 1 to 3');
+  }
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', '--max-depth', '2']))
+    .toThrow('--max-depth is only for --mode graph');
+  expect(USAGE).toContain('[--max-depth 1-3]');
+  expect(USAGE).toContain('--max-depth:');
+});

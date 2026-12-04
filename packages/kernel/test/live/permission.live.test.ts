@@ -33,11 +33,11 @@ async function permissionCase(approve: boolean): Promise<{ asks: { kind: Approva
   for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, node.id, s);
   const real = createToolHandlers({
     db, taskId, masterId: node.id, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
-    parents: (() => { const p = new Parents(); p.add(node.id, true); return p; })(),
+    parents: (() => { const p = new Parents(); p.add(node.id, true); return p; })(), isDelegating: () => false,
     signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
   });
   const handlers: ToolHandlers = {
-    planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok, reportProgress: ok,
+    planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, nodeFinish: ok, askHuman: ok, reportProgress: ok,
     permission: real.permission,
     memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, channelAsk: ok, reviewSubmit: ok, decisionConfirm: ok, hook: async () => ({}),
   };

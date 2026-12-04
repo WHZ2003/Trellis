@@ -6,7 +6,9 @@ import type { NodeRecord, TurnOutcome } from '../../src/core/types.js';
 import { Coordinator, type CoordinatorHost } from '../../src/graph/coordinator.js';
 import type { HumanChannel } from '../../src/graph/human.js';
 import { Parents } from '../../src/graph/parents.js';
-import { renderConflictPrompt, renderFinishNudge, renderPlanNudge, renderReplanPrompt, tag } from '../../src/graph/prompts.js';
+import {
+  renderConflictPrompt, renderFinishNudge, renderNodeFinishNudge, renderPlanNudge, renderReplanPrompt, tag,
+} from '../../src/graph/prompts.js';
 import { DEFAULT_LIMITS, type GraphLimits } from '../../src/graph/scheduler.js';
 import { buildChildReport, type ChildReport } from '../../src/graph/summary.js';
 import { openDb, type Db } from '../../src/store/db.js';
@@ -122,7 +124,7 @@ describe('Coordinator', () => {
     expect(c.start('your brief')).toBeNull();
     expect(await c.turnEnded(ok)).toBeNull();
     expect(f.turns).toHaveLength(1);
-    const nudge = tag('kernel', renderFinishNudge());
+    const nudge = tag('kernel', renderNodeFinishNudge()); // a node that leads a sub-plan ends with node_finish
     expect(c.wake()).toBeNull();
     expect(f.turns.at(-1)).toEqual({ nodeId: k.id, prompt: nudge });
     expect(await c.turnEnded(ok)).toBeNull();
@@ -131,6 +133,28 @@ describe('Coordinator', () => {
     expect(c.wake()).toEqual({ kind: 'fail', error: 'node k did not finish' });
     expect(f.turns).toEqual([
       { nodeId: k.id, prompt: 'your brief' }, { nodeId: k.id, prompt: nudge }, { nodeId: k.id, prompt: nudge },
+    ]);
+  });
+
+  it('the finish nudge names task_finish for the root and node_finish for a node that leads a sub-plan', async () => {
+    const f = fake();
+    const r = root(f);
+    r.state.planAccepted = true;
+    expect(r.start('plan the task')).toBeNull();
+    expect(await r.turnEnded(ok)).toBeNull();
+    const k = node(masterId, 'k', 1);
+    const c = sub(f, k);
+    expect(c.start('your brief')).toBeNull();
+    expect(await c.turnEnded(ok)).toBeNull();
+    f.turns.length = 0;
+    // With k (the master's only child) done and k without children of its own, both are idle and nudged.
+    transitionNode(db, k.id, 'verifying');
+    transitionNode(db, k.id, 'done');
+    expect(r.wake()).toBeNull();
+    expect(c.wake()).toBeNull();
+    expect(f.turns).toEqual([
+      { nodeId: masterId, prompt: tag('kernel', renderFinishNudge()) },
+      { nodeId: k.id, prompt: tag('kernel', renderNodeFinishNudge()) },
     ]);
   });
 

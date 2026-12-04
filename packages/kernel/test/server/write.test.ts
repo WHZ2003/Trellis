@@ -247,6 +247,30 @@ test('a second task while one is running is 409; bad new-task bodies are 400', a
   expect((await call(e, 'GET', '/api/tasks')).json).toHaveLength(1);
 }, T);
 
+test('a new task may set maxDepth from 1 to 3; the master plans within it', async () => {
+  const prompts: string[] = [];
+  const e = await setup(async (i, tools) => {
+    if (isPlanning(i.prompt)) {
+      prompts.push(i.prompt);
+      await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'only the prompt was needed' });
+    }
+    return {};
+  }, writeOwn);
+  for (const maxDepth of [0, 4, 1.5, '2']) {
+    const r = await call(e, 'POST', '/api/tasks', { ...NEW, maxDepth });
+    expect(r).toEqual({ status: 400, json: { error: 'maxDepth must be an integer from 1 to 3' } });
+  }
+  const deep = (await call(e, 'POST', '/api/tasks', { ...NEW, maxDepth: 2 })).json.taskId as string;
+  await until(async () => (await statusOf(e, deep)) === 'failed');
+  const flat = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  await until(async () => (await statusOf(e, flat)) === 'failed');
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).toContain('at most 2 level(s) of nodes');
+  expect(prompts[0]).toContain('Mark mayDelegate: true only on a node');
+  expect(prompts[1]).toContain('at most 1 level(s) of nodes'); // the default
+  expect(prompts[1]).not.toContain('mayDelegate');
+}, T);
+
 test('starting on a repository that is not ready is 400 and nothing stays running', async () => {
   const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn);
   const bare = await makeTempRepo({ commit: false });

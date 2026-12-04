@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import { briefTouchText, HEADLESS_ANSWER, renderBrief, renderConflictPrompt, renderFinishNudge, renderFixPrompt, renderPlanNudge,
-  renderPlannerPrompt, renderReplanPrompt, renderWake, tag } from '../../src/graph/prompts.js';
+import { briefTouchText, HEADLESS_ANSWER, renderBrief, renderConflictPrompt, renderFinishNudge, renderFixPrompt, renderNodeFinishNudge,
+  renderPlanNudge, renderPlannerPrompt, renderReplanPrompt, renderWake, tag } from '../../src/graph/prompts.js';
 import type { ChildReport } from '../../src/graph/summary.js';
 
 const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
@@ -146,4 +146,38 @@ test('the planner prompt shortens a Chinese role description at its first full s
   expect(p).toContain('- qa: 只读检查？\n');
   expect(p).toContain('- mixed: Fixes bugs.Then more\n'); // `.` still needs a space or the end after it (a file name, a version)
   expect(p).toContain('- plain: 没有句号的描述\n');
+});
+
+test("the planner prompt mentions mayDelegate only when maxDepth > 1; a delegating node's brief has a Delegation section that briefTouchText leaves out", () => {
+  const one = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES });
+  const two = renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, maxDepth: 2 }, platform: 'linux', roles: ROLES });
+  const rule = '- Mark mayDelegate: true only on a node that owns a large, independent part of the work and should split it further; it may then plan its own sub-nodes (at most 2 levels in total).';
+  expect(one).not.toContain('mayDelegate');
+  expect(two).toContain(rule);
+  // Beyond the level count, the rule is the only change.
+  expect(two.split('\n').filter((l) => l !== rule).join('\n')).toBe(one.replace('at most 1 level(s) of nodes', 'at most 2 level(s) of nodes'));
+  expect(two.indexOf(rule)).toBeGreaterThan(two.indexOf('- By default split into one level only.'));
+  expect(renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, maxDepth: 3 }, platform: 'linux', roles: ROLES })).toContain('(at most 3 levels in total)');
+
+  const spec = { ...base, mayDelegate: true, owns: { paths: ['src/api/**'] } };
+  const b = renderBrief(spec, [], 'linux', R);
+  const [own, del, done] = ['## Ownership', '## Delegation', '## Done criteria'].map((h) => b.indexOf(h)) as [number, number, number];
+  expect(own).toBeGreaterThan(0);
+  expect(del).toBeGreaterThan(own);
+  expect(done).toBeGreaterThan(del);
+  const section = b.slice(del, done);
+  for (const s of ['`plan_submit`', 'review', 'woken', '`node_finish`', 'done criteria']) expect(section).toContain(s);
+  // Only a delegating node has the section.
+  expect(renderBrief(base, [], 'linux', R)).not.toContain('## Delegation');
+  expect(renderBrief({ ...spec, mayDelegate: false }, [], 'linux', R)).not.toContain('## Delegation');
+  const touch = briefTouchText(b, spec.doneCommands);
+  expect(touch).toContain('src/api/**');
+  for (const s of ['plan_submit', 'node_finish', 'Delegation']) expect(touch).not.toContain(s);
+  expect(touch).toBe(briefTouchText(renderBrief({ ...spec, mayDelegate: false }, [], 'linux', R), spec.doneCommands));
+});
+
+test('a node that leads a sub-plan is nudged to finish with node_finish; the master still with task_finish', () => {
+  expect(renderNodeFinishNudge()).toContain('`node_finish`');
+  expect(renderNodeFinishNudge()).not.toContain('task_finish');
+  expect(renderFinishNudge()).toBe('You ended your turn without acting. If the task is complete, call `task_finish` with a summary. Otherwise call `report_progress` and then `node_message`, `node_rerun` or `node_add`.');
 });

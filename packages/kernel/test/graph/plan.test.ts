@@ -95,3 +95,27 @@ test("owns with an absolute path or .. is rejected with the node's key", () => {
   if (!up.ok) expect(up.errors.join('\n')).toMatch(/node "api".*owns path "\.\.\/x"/);
   expect(validatePlan({ nodes: [{ ...base, owns: { paths: ['src/**'], interfaces: ['auth-api'] } }] }, ctx)).toEqual({ ok: true });
 });
+
+test('mayDelegate is refused on read-only nodes and where sub-nodes would exceed the maximum depth', () => {
+  const two = { ...ctx, limits: { ...ctx.limits, maxDepth: 2 } };
+  const errors = (plan: unknown, c = two): string[] => {
+    const r = validatePlan(plan as PlanSpec, c);
+    return r.ok ? [] : r.errors;
+  };
+  // A writing node of the master may delegate when its sub-nodes (depth 2) stay within the maximum depth.
+  expect(validatePlan({ nodes: [{ ...base, mayDelegate: true }] }, two)).toEqual({ ok: true });
+  // mayDelegate false is never a problem, not even on a read-only node or at the deepest level.
+  expect(validatePlan({ nodes: [{ ...base, mayDelegate: false }] }, ctx)).toEqual({ ok: true });
+  expect(validatePlan({ nodes: [{ ...base, readOnly: true, doneCommands: [], mayDelegate: false }] }, two)).toEqual({ ok: true });
+  expect(errors({ nodes: [{ ...base, readOnly: true, doneCommands: [], mayDelegate: true }] }))
+    .toEqual(['Node "api" is read-only and cannot delegate.']);
+  // The default maximum depth of 1: no node may delegate.
+  expect(errors({ nodes: [{ ...base, mayDelegate: true }] }, ctx))
+    .toEqual(['Node "api" cannot delegate: its sub-nodes would be at depth 2, beyond the maximum depth 1.']);
+  // A sub-plan of a delegating node at depth 1: its nodes are at depth 2, theirs would be at depth 3.
+  expect(errors({ nodes: [{ ...base, mayDelegate: true }] }, { ...two, parentDepth: 1 }))
+    .toEqual(['Node "api" cannot delegate: its sub-nodes would be at depth 3, beyond the maximum depth 2.']);
+  expect(validatePlan({ nodes: [{ ...base, mayDelegate: true }] }, { ...two, parentDepth: 1, limits: { ...two.limits, maxDepth: 3 } }))
+    .toEqual({ ok: true });
+  expect(errors({ nodes: [{ ...base, mayDelegate: 'yes' }] })).toEqual(['node "api": mayDelegate must be true or false.']);
+});

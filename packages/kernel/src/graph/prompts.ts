@@ -50,6 +50,10 @@ export function renderPlannerPrompt(input: {
     'Rules for the plan:',
     '- Give every node the most suitable role from the list above.',
     '- By default split into one level only. Do not create nested sub-plans unless the work truly needs them.',
+    // Only a run that allows more than one level says that a node may delegate (D2).
+    ...(limits.maxDepth > 1
+      ? [`- Mark mayDelegate: true only on a node that owns a large, independent part of the work and should split it further; it may then plan its own sub-nodes (at most ${limits.maxDepth} levels in total).`]
+      : []),
     '- Put the user interface and the logic of the same feature in the same node.',
     '- Give a node `owns` (path globs such as src/auth/** and interface names such as auth-api) for the files and interfaces it is responsible for. Give each file and interface one owner: two nodes that own the same thing may undo each other, and the user is warned about it.',
     '- If sibling nodes share an interface, tell the node that owns it to record the interface with memory_write (type "decision") before it finishes, and make the others depend on it.',
@@ -60,6 +64,12 @@ export function renderPlannerPrompt(input: {
     'When you are woken up with child reports, first call `report_progress` with the facts you know (`knownFacts`) and the questions that are still open (`openQuestions`). Then choose exactly one kind of action: `task_finish` when the task is complete, `node_message` to send a failed child new instructions, `node_rerun` to run a failed child again (with corrected `doneCommands` if its check command was wrong), or `node_add` to add new nodes.',
   ].join('\n');
 }
+
+/** The brief's Delegation section, for a node that may split its part into a sub-plan of its own (§7.8). */
+const DELEGATION = [
+  "You may split your part of the work into sub-nodes of your own: submit a sub-plan with `plan_submit` (it may go to the user for review first). Once it is accepted, end your turn; you are woken with your sub-nodes' reports, and you coordinate them as a parent does (`node_message`, `node_rerun`, `node_add`). You may also do the work yourself without a sub-plan.",
+  'When your part is complete, call `node_finish` with a summary; the kernel then runs your done criteria below. Your part can finish as done only when every sub-node of yours is done or canceled.',
+].join('\n');
 
 /** The brief's Ownership section: what the node owns, or that it owns nothing in particular. */
 function ownershipText(spec: PlanNodeSpec): string {
@@ -87,6 +97,7 @@ export function renderBrief(spec: PlanNodeSpec,
     '## Tools and resources', spec.resources?.trim() || 'None.', '',
     '## Boundaries and non-goals', spec.boundaries?.trim() || 'None.', '',
     '## Ownership', ownershipText(spec), '',
+    ...(spec.mayDelegate === true ? ['## Delegation', DELEGATION, ''] : []),
     '## Done criteria',
     spec.doneCommands.length > 0
       ? `The kernel will run these commands when you finish; you may also run these checks yourself if your tools allow it. ${checkShellNote(platform)}`
@@ -210,6 +221,11 @@ export function renderReplanPrompt(stallCount: number, replansLeft: number): str
 
 export function renderFinishNudge(): string {
   return 'You ended your turn without acting. If the task is complete, call `task_finish` with a summary. Otherwise call `report_progress` and then `node_message`, `node_rerun` or `node_add`.';
+}
+
+/** The finish nudge of a node that leads a sub-plan: it ends with node_finish, not task_finish. */
+export function renderNodeFinishNudge(): string {
+  return 'You ended your turn without acting. If your part of the work is complete, call `node_finish` with a summary. Otherwise call `report_progress` and then `node_message`, `node_rerun` or `node_add`, submit a sub-plan with `plan_submit` if you have none, or go on with the work yourself.';
 }
 
 export function renderPlanNudge(): string {

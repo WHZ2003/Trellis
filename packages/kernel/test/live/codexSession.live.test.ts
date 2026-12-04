@@ -66,7 +66,7 @@ function usageCheck(raw: Obj[]) {
 test('live: persistent Codex session — approvals, steering, interrupt, resume in a new process, MCP tools', async () => {
   const calls: Array<{ nodeId: string; entry: LedgerEntry }> = [];
   const handlers: ToolHandlers = {
-    planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, askHuman: ok, permission: ok,
+    planSubmit: ok, nodeAdd: ok, nodeMessage: ok, nodeRerun: ok, taskFinish: ok, nodeFinish: ok, askHuman: ok, permission: ok,
     memorySearch: ok, memoryGet: ok, memoryWrite: ok, registryLookup: ok, channelAsk: ok, reviewSubmit: ok, decisionConfirm: ok, hook: async () => ({}),
     reportProgress: async (nodeId, entry) => { calls.push({ nodeId, entry }); return { ok: true, text: 'recorded' }; },
   };

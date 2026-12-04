@@ -9,8 +9,11 @@ import type { PlanSpec } from '../graph/plan.js';
 import type { MemoryWriteArgs } from '../memory/service.js';
 import type { EntryType } from '../memory/types.js';
 
-/** Each kind of node has a fixed toolset in a run: the master plans, workers work, review nodes review (D11). */
-export type Toolset = 'planner' | 'worker' | 'reviewer';
+/**
+ * Each kind of node has a fixed toolset in a run: the master plans, workers work, review nodes review (D11), and a node
+ * that may delegate works with the parent's tools too, ending its part with node_finish (§7.8).
+ */
+export type Toolset = 'planner' | 'worker' | 'reviewer' | 'delegate';
 /** ok:false is returned to the model as an MCP error result carrying the text. */
 export interface ToolReply { ok: boolean; text: string }
 export interface ToolHandlers {
@@ -19,6 +22,8 @@ export interface ToolHandlers {
   nodeMessage(nodeId: string, a: { key: string; message: string }): Promise<ToolReply>;
   nodeRerun(nodeId: string, a: { key: string; vendor?: Vendor; model?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply>;
   taskFinish(nodeId: string, a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply>;
+  /** Delegate only: a node that leads a sub-plan ends its part (with "done", its done gate follows). */
+  nodeFinish(nodeId: string, a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply>;
   askHuman(nodeId: string, a: { question: string }): Promise<ToolReply>;
   reportProgress(nodeId: string, a: LedgerEntry): Promise<ToolReply>;
   /**
@@ -59,6 +64,7 @@ const planNode = z.object({
   doneCommands: z.array(z.string()).default([]).describe('Shell commands that must succeed for the node to count as done.'),
   dependsOn: z.array(z.string()).optional().describe('Keys of nodes that must finish before this one starts.'),
   readOnly: z.boolean().optional().describe('True if the node only reads and must not change files.'),
+  mayDelegate: z.boolean().optional().describe('True if the node may split its part into sub-nodes of its own; only where the planning rules allow it.'),
   vendor: vendor.optional(),
   model: z.string().optional(),
   role: z.string().optional(),
@@ -101,7 +107,8 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
       return { content: [{ type: 'text' as const, text: e instanceof Error ? e.message : String(e) }], isError: true };
     }
   };
-  if (toolset === 'planner') {
+  // The parent's tools: the master's, and those of a node that leads a sub-plan.
+  if (toolset === 'planner' || toolset === 'delegate') {
     server.registerTool('plan_submit', {
       description: "Submit the plan of child nodes that will do the work. Call this once after you have analysed the task. If the reply says \"Submitted for the user's review\", end your turn; you will be woken with the decision. Otherwise the reply tells you whether it was accepted; a plan that breaks the rules returns the errors to fix.",
       inputSchema: planShape,
@@ -128,10 +135,18 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
         codeRefs: z.array(z.object({ file: z.string(), symbol: z.string() })).optional().describe('Code that implements it; the decision is rechecked when it changes.'),
       },
     }, (a) => run(() => h.decisionConfirm(nodeId, a)));
+  }
+  if (toolset === 'planner') {
     server.registerTool('task_finish', {
       description: 'End the whole task with an outcome and a summary for the user. Call it only when the work is complete or cannot be completed.',
       inputSchema: { outcome: z.enum(['done', 'failed']), summary: z.string() },
     }, (a) => run(() => h.taskFinish(nodeId, a)));
+  }
+  if (toolset === 'delegate') {
+    server.registerTool('node_finish', {
+      description: 'End your part of the work with an outcome and a summary for your parent. With "done", every one of your sub-nodes must be done or canceled; the kernel then runs your done checks. Call it only when your part is complete or cannot be completed.',
+      inputSchema: { outcome: z.enum(['done', 'failed']), summary: z.string() },
+    }, (a) => run(() => h.nodeFinish(nodeId, a)));
   }
   if (toolset === 'reviewer') {
     server.registerTool('review_submit', {

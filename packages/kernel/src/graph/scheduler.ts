@@ -8,12 +8,14 @@ export interface GraphLimits {
   heartbeatMs: number;
   /** How long a channel_ask may wait for the copy of the owner's session to answer (ms). */
   askTimeoutMs: number;
+  /** New nodes deeper than this need the user's approval (§7.4); `maxDepth` is the hard limit. */
+  autoMaxDepth: number;
 }
 
 export const DEFAULT_LIMITS: GraphLimits = {
   maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, autoMaxFanout: 4, autoMaxTotal: 8, maxParallel: 2,
   gateFixMax: 2, stallThreshold: 3, maxReplans: 2, maxMasterRounds: 30, planNudges: 2, finishNudges: 2,
-  checkTimeoutMs: 600_000, barrier: true, heartbeatMs: 60_000, askTimeoutMs: 300_000,
+  checkTimeoutMs: 600_000, barrier: true, heartbeatMs: 60_000, askTimeoutMs: 300_000, autoMaxDepth: 1,
 };
 
 /**
@@ -65,9 +67,14 @@ export const isStalled = (s: StallState, threshold: number): boolean => s.count 
 
 export const afterReplan = (s: StallState): StallState => ({ count: 0, replans: s.replans + 1 });
 
+/**
+ * Whether new nodes need the user's approval (§7.4): read-only ones never do; others when they take the parent's
+ * children, the task's nodes or (with `depthAfter`, their depth) the depth beyond the automatic limits.
+ */
 export function needsApproval(
-  add: { readOnly: boolean }, ctx: { fanoutAfter: number; totalAfter: number; limits: GraphLimits },
+  add: { readOnly: boolean }, ctx: { fanoutAfter: number; totalAfter: number; depthAfter?: number; limits: GraphLimits },
 ): boolean {
   if (add.readOnly) return false;
-  return ctx.fanoutAfter > ctx.limits.autoMaxFanout || ctx.totalAfter > ctx.limits.autoMaxTotal;
+  return ctx.fanoutAfter > ctx.limits.autoMaxFanout || ctx.totalAfter > ctx.limits.autoMaxTotal
+    || (ctx.depthAfter !== undefined && ctx.depthAfter > ctx.limits.autoMaxDepth);
 }

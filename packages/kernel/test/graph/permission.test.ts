@@ -57,7 +57,7 @@ const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
 function handlers(human: HumanChannel, turn: AbortSignal = new AbortController().signal) {
   const ctx: HandlerContext = {
     db, taskId, masterId: nodeId, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
-    parents: parentsOf(nodeId, false),
+    parents: parentsOf(nodeId, false), isDelegating: () => false,
     signal: new AbortController().signal, turnSignal: () => turn, flow: null, notice: () => {},
   };
   return createToolHandlers(ctx);
@@ -220,7 +220,7 @@ test('the turn ending expires a pending Codex approval and the node returns to r
     run: async () => {
       const ctx: HandlerContext = {
         db, taskId, masterId: nodeId, human: ch, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude', 'codex'],
-        models: {}, parents: parentsOf(nodeId, true),
+        models: {}, parents: parentsOf(nodeId, true), isDelegating: () => false,
         signal: new AbortController().signal, turnSignal: (id) => scopes.signal(id), flow: null, notice: () => {},
       };
       pending = askPermission(ctx, codex.id, CODEX_ASK.detail, new AbortController().signal);

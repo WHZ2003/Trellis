@@ -206,6 +206,9 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE tasks ADD COLUMN review_enabled INTEGER;
   `,
+  `
+  ALTER TABLE nodes ADD COLUMN may_delegate INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function openDb(file: string): Db {

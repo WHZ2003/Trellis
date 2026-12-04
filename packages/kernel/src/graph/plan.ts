@@ -9,6 +9,8 @@ export interface PlanNodeSpec {
   vendor?: Vendor; model?: string; role?: string;
   /** What the node owns: repo-relative path globs and interface tags (each at most 20). */
   owns?: Partial<Owns>;
+  /** It may split its part into a sub-plan of its own (§7.8): a writing node whose sub-nodes stay within the maximum depth. */
+  mayDelegate?: boolean;
 }
 export interface PlanSpec { nodes: PlanNodeSpec[]; notes?: string }
 export interface PlanLimits { maxDepth: number; maxFanout: number; maxTotalNodes: number; vendors: readonly Vendor[] }
@@ -67,6 +69,7 @@ export function validatePlan(plan: PlanSpec, ctx: PlanContext): { ok: true } | {
       if (o[f] !== undefined && typeof o[f] !== 'string') shape.push(`${label}: ${f} must be a text.`);
     }
     if (o.readOnly !== undefined && typeof o.readOnly !== 'boolean') shape.push(`${label}: readOnly must be true or false.`);
+    if (o.mayDelegate !== undefined && typeof o.mayDelegate !== 'boolean') shape.push(`${label}: mayDelegate must be true or false.`);
     shape.push(...ownsErrors(label, o.owns));
     clean.push(node);
   });
@@ -111,6 +114,13 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
       errors.push(`${label} uses role "${n.role}", which does not exist; use one of: ${ctx.roles.join(', ')}.`);
     }
     errors.push(...doneCommandsErrors(label, Boolean(n.readOnly), n.doneCommands ?? []));
+    if (n.mayDelegate === true) {
+      const subDepth = ctx.parentDepth + 2;
+      if (n.readOnly === true) errors.push(`${label} is read-only and cannot delegate.`);
+      else if (subDepth > limits.maxDepth) {
+        errors.push(`${label} cannot delegate: its sub-nodes would be at depth ${subDepth}, beyond the maximum depth ${limits.maxDepth}.`);
+      }
+    }
   }
 
   const planKeys = new Set(plan.nodes.map((n) => n.key));

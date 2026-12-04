@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 const node = (over: Partial<NodeView> = {}): NodeView => ({
   id: 'n1', key: 'n1', title: '写测试', parentId: 'm', depth: 1, role: 'worker', vendor: 'codex', model: null, status: 'running',
-  version: 1, kind: 'work', superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
+  version: 1, kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
   durationMs: null, hasOpenRequest: false, ...over,
 });
 const mount = (n: NodeView, over: { taskRunning?: boolean; nodeAction?: (id: string, b: NodeActionBody) => Promise<unknown> } = {}) => {

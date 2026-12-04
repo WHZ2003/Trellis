@@ -77,3 +77,18 @@ test('review nodes and review edges appear and do not count toward progress', ()
   expect(snap.task).toMatchObject({ doneNodes: 1, totalNodes: 2 });
   expect(listTaskSummaries(db).find((t) => t.id === taskId)).toMatchObject({ doneNodes: 1, totalNodes: 2 });
 });
+
+test('snapshot NodeView.mayDelegate', () => {
+  const taskId = createTask(db, { title: 'T', description: 'd', repoPath: tmp, mode: 'graph' }).id;
+  const master = createNode(db, { taskId, parentId: null, role: 'orchestrator', vendor: 'claude', model: null, brief: 'b', cwd: tmp, key: 'master', title: 'M' });
+  const mk = (key: string, mayDelegate?: boolean) => createNode(db, { taskId, parentId: master.id, role: 'general-engineer', vendor: 'claude',
+    model: null, brief: 'b', cwd: tmp, key, title: key, depth: 1, ...(mayDelegate === undefined ? {} : { mayDelegate }) });
+  expect(mk('lead', true).mayDelegate).toBe(true);
+  expect(mk('plain', false).mayDelegate).toBe(false);
+  expect(mk('unset').mayDelegate).toBe(false);
+  const views = new Map(taskSnapshot(db, taskId, true)!.nodes.map((n) => [n.key, n]));
+  expect(views.get('lead')!.mayDelegate).toBe(true);
+  expect(views.get('plain')!.mayDelegate).toBe(false);
+  expect(views.get('unset')!.mayDelegate).toBe(false);
+  expect(views.get('master')!.mayDelegate).toBe(false);
+});

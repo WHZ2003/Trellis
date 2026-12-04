@@ -90,7 +90,9 @@ export interface NodeRecord { id: string; taskId: string; parentId: string | nul
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
   sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null;
   key: string | null; title: string; depth: number; readOnly: boolean; doneCommands: string[]; branch: string | null;
-  baseCommit: string | null; gateAttempts: number; summary: string | null; supersedes: string | null; owns: Owns }
+  baseCommit: string | null; gateAttempts: number; summary: string | null; supersedes: string | null; owns: Owns;
+  /** The plan marked it to split its part into a sub-plan of its own (§7.8). */
+  mayDelegate: boolean }
 /** Progress ledger entry (§7.7) plus the task-ledger extras. */
 export interface LedgerEntry { satisfied: boolean; looping: boolean; progressing: boolean; next: string;
   knownFacts?: string[]; openQuestions?: string[]; note?: string }

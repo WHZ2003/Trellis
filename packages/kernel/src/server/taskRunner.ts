@@ -24,7 +24,7 @@ export class ConflictError extends Error {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'autonomy', 'maxParallel', 'gateFixMax', 'review']);
+const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'autonomy', 'maxParallel', 'gateFixMax', 'review', 'maxDepth']);
 const vendorList = VENDORS.join(', ');
 
 function intField(v: unknown, name: string, min: number, max: number, dflt: number): number {
@@ -75,6 +75,7 @@ export function parseNewTask(body: unknown): Required<NewTaskRequest> {
     title, text, masterVendor: master, vendors, models, autonomy,
     maxParallel: intField(body.maxParallel, 'maxParallel', 1, 8, 2),
     gateFixMax: intField(body.gateFixMax, 'gateFixMax', 0, 5, 2), review,
+    maxDepth: intField(body.maxDepth, 'maxDepth', 1, 3, DEFAULT_LIMITS.maxDepth),
   };
 }
 
@@ -135,7 +136,7 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
           db, repoPath: deps.repoPath, dataDir: deps.dataDir, taskTitle: v.title, taskText: v.text,
           masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, autonomy: v.autonomy, review: v.review, exec,
           startTools: deps.startTools ?? startToolServer, human,
-          limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax },
+          limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax, maxDepth: v.maxDepth },
           turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
           signal: ac.signal, onNotice, ...(deps.drafter ? { drafter: deps.drafter } : {}),
           onControl: (control, taskId) => { me.control = control; me.taskId = taskId; resolve({ taskId }); },

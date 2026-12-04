@@ -3,7 +3,9 @@ import type { Db } from '../store/db.js';
 import { listNodes, recordMetric, setNodeSession, transitionNode } from '../store/repo.js';
 import { requestApproval, type HumanChannel } from './human.js';
 import type { ParentState } from './parents.js';
-import { renderConflictPrompt, renderFinishNudge, renderPlanNudge, renderReplanPrompt, renderWake, tag } from './prompts.js';
+import {
+  renderConflictPrompt, renderFinishNudge, renderNodeFinishNudge, renderPlanNudge, renderReplanPrompt, renderWake, tag,
+} from './prompts.js';
 import { wakeReason, type GraphLimits, type SchedNode } from './scheduler.js';
 import { StallWatch } from './stall.js';
 import type { ChildReport } from './summary.js';
@@ -146,7 +148,8 @@ export class Coordinator {
     // Not while it waits for the user's decision (R9), nor while a child is paused (R10): both are the user's to end.
     if (reason === 'idle' && !h.requestPending(state.nodeId) && !h.childPaused(state.nodeId)) {
       if (this.finishNudges >= h.limits.finishNudges) return { kind: 'fail', error: `${this.o.label} did not finish` };
-      return this.nudge('finish', renderFinishNudge());
+      // The master ends the task with task_finish; a node that leads a sub-plan ends its part with node_finish.
+      return this.nudge('finish', state.root ? renderFinishNudge() : renderNodeFinishNudge());
     }
     return null;
   }

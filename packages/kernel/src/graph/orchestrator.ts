@@ -304,6 +304,7 @@ class GraphRun implements StepInHost {
     this.handlers = {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
       masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, parents: this.parents,
+      isDelegating: (nodeId) => this.parents.get(nodeId)?.root === false,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
       toldRoutes: new Set(), memory: this.memory, now: () => this.now(), channels, notes,
       ...(this.reviewer ? { review: this.reviewer } : {}),

@@ -15,7 +15,7 @@ function recordingHandlers(reply: ToolReply = { ok: true, text: 'fine' }, hookTh
   const signals: (AbortSignal | undefined)[] = [];
   const handlers: ToolHandlers = {
     planSubmit: rec('planSubmit'), nodeAdd: rec('nodeAdd'), nodeMessage: rec('nodeMessage'), nodeRerun: rec('nodeRerun'),
-    taskFinish: rec('taskFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
+    taskFinish: rec('taskFinish'), nodeFinish: rec('nodeFinish'), askHuman: rec('askHuman'), reportProgress: rec('reportProgress'),
     permission: async (nodeId, a, signal) => { calls.push(['permission', nodeId, a]); signals.push(signal); return reply; },
     memorySearch: rec('memorySearch'), memoryGet: rec('memoryGet'), memoryWrite: rec('memoryWrite'), registryLookup: rec('registryLookup'), channelAsk: rec('channelAsk'), reviewSubmit: rec('reviewSubmit'), decisionConfirm: rec('decisionConfirm'),
     hook: async (nodeId, body) => { calls.push(['hook', nodeId, body]); if (hookThrows) throw new Error('boom'); return { echoed: body as never }; },
@@ -45,6 +45,31 @@ describe('toolServer', () => {
     expect((await p.listTools()).tools.map((t) => t.name).sort()).toEqual(
       ['ask_human', 'channel_ask', 'decision_confirm', 'memory_get', 'memory_search', 'memory_write', 'node_add', 'node_message', 'node_rerun', 'permission', 'plan_submit', 'registry_lookup', 'report_progress', 'task_finish']);
     expect((await w.listTools()).tools.map((t) => t.name).sort()).toEqual(['ask_human', 'channel_ask', 'memory_get', 'memory_search', 'memory_write', 'permission', 'registry_lookup', 'report_progress']);
+  });
+
+  test('the delegate toolset has the worker tools plus plan_submit, node_add, node_message, node_rerun, node_finish and decision_confirm', async () => {
+    const { handlers, calls } = recordingHandlers();
+    const host = await start(handlers);
+    const d = await connect(host.register('d1', 'delegate'));
+    const w = await connect(host.register('w1', 'worker'));
+    const p = await connect(host.register('p1', 'planner'));
+    const names = async (c: Client): Promise<string[]> => (await c.listTools()).tools.map((t) => t.name).sort();
+    expect(await names(d)).toEqual([...await names(w), 'decision_confirm', 'node_add', 'node_finish', 'node_message', 'node_rerun', 'plan_submit'].sort());
+    expect(await names(p)).not.toContain('node_finish');
+    expect(await names(d)).not.toContain('task_finish');
+    // node_finish reaches its handler with the caller's id; task_finish is not the delegating node's to call.
+    expect(text(await d.callTool({ name: 'node_finish', arguments: { outcome: 'done', summary: 's' } }))).toBe('fine');
+    expect(calls).toContainEqual(['nodeFinish', 'd1', { outcome: 'done', summary: 's' }]);
+    const refused = await d.callTool({ name: 'task_finish', arguments: { outcome: 'done', summary: 's' } }).then((x) => x, () => ({ isError: true }));
+    expect(refused.isError).toBe(true);
+    expect(calls.filter((c) => c[0] === 'taskFinish')).toEqual([]);
+    const bad = await d.callTool({ name: 'node_finish', arguments: { outcome: 'maybe', summary: 's' } }).then((x) => x, () => ({ isError: true }));
+    expect(bad.isError).toBe(true);
+    // A plan node may carry mayDelegate; it reaches the handler as given.
+    await d.callTool({ name: 'plan_submit', arguments: { nodes: [{ ...base, mayDelegate: true }] } });
+    expect(calls).toContainEqual(['planSubmit', 'd1', { nodes: [{ ...base, mayDelegate: true }] }]);
+    await p.callTool({ name: 'plan_submit', arguments: { nodes: [{ ...base, mayDelegate: false }] } });
+    expect(calls).toContainEqual(['planSubmit', 'p1', { nodes: [{ ...base, mayDelegate: false }] }]);
   });
 
   test('a reviewer node sees only review_submit, memory_search, memory_get and permission', async () => {

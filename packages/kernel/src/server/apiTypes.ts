@@ -27,12 +27,13 @@ export interface ProposalView extends MemoryProposal { entries: MemoryEntry[] }
 
 /**
  * What the page sends to start a task (the same rules as the command line's graph mode). `review`: the cross-vendor
- * review of the nodes that write code (§10); on unless false (the command line's `--no-review`).
+ * review of the nodes that write code (§10); on unless false (the command line's `--no-review`). `maxDepth`: how many
+ * levels of nodes the plan may have, 1 to 3 (the command line's `--max-depth`); 1 when left out.
  */
 export interface NewTaskRequest {
   title?: string; text: string; masterVendor: Vendor; vendors: Vendor[];
   models?: Partial<Record<Vendor, string>>; autonomy?: 'edits' | 'full'; maxParallel?: number; gateFixMax?: number;
-  review?: boolean;
+  review?: boolean; maxDepth?: number;
 }
 
 export type TaskStatusName = 'running' | 'done' | 'failed' | 'canceled';
@@ -51,6 +52,8 @@ export interface NodeView {
   /** A node it depends on got a new version after this node finished. */
   stale: boolean;
   readOnly: boolean; dependsOn: string[]; gateAttempts: number;
+  /** The plan marked it to split its part into a sub-plan of its own (§7.8). */
+  mayDelegate: boolean;
   costUsd: number | null; durationMs: number | null; hasOpenRequest: boolean;
   /** What the node owns. */
   owns: Owns;

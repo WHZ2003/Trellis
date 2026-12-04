@@ -34,7 +34,9 @@ export interface GraphArgs { master: Vendor; vendors: Vendor[]; models: Partial<
   /** Cross-vendor review of the nodes that write code (§10); false with `--no-review`. */
   review: boolean;
   /** Which model drafts correction cards and curates memory; left out: the default (claude:haiku). */
-  memoryModel?: DrafterModel }
+  memoryModel?: DrafterModel;
+  /** How many levels of nodes the plan may have (1–3, `--max-depth`); left out: the default, 1 (§7.8). */
+  maxDepth?: number }
 
 export interface RunArgs { task: string; repo: string; mode: RunMode; model?: string; autonomy: Exclude<Autonomy, 'read'>;
   configDir?: string; timeoutMin: number; dataDir?: string; out?: string; graph?: GraphArgs;
@@ -49,13 +51,14 @@ export const USAGE = `Usage:
                   [--master claude|codex] [--vendors claude,codex] [--claude-model M] [--codex-model M]
                   [--max-parallel 1-8] [--gate-fix-max 0-5] [--task-timeout-min N] [--timeout-min N (per turn)]
                   [--autonomy edits|full] [--data-dir D] [--out <file>] [--sessions persistent|per-turn]
-                  [--memory-model claude|codex|<vendor>:<model>]
+                  [--memory-model claude|codex|<vendor>:<model>] [--max-depth 1-3]
                   (without --no-human: starts the web service, prints its link and waits for you to approve there)
   trellis serve [--repo <dir>] [--port <n>] [--data-dir <dir>] [--sessions persistent|per-turn]
                   [--memory-model claude|codex|<vendor>:<model>]
                   (the web UI; starts no task by itself)
   --sessions: persistent (default) keeps one CLI session per graph node; per-turn starts a CLI process per turn
   --no-review: no cross-vendor review of the nodes that write code (it is on by default in graph mode)
+  --max-depth: levels of nodes below the master (default 1); with 2 or 3, a node the plan marks may split its part further
   trellis doctor
 
 Exit codes (trellis run):
@@ -69,7 +72,8 @@ Exit codes (trellis run):
 const MAX_TIMEOUT_MIN = 35791;
 const MODES: readonly RunMode[] = ['single-claude', 'single-codex', 'graph'];
 export const VENDORS: readonly Vendor[] = ['claude', 'codex'];
-const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min', 'sessions', 'memory-model'] as const;
+const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min', 'sessions', 'memory-model',
+  'max-depth'] as const;
 
 type Values = Record<string, string | boolean | undefined>;
 const str = (values: Values, name: string): string | undefined => {
@@ -168,8 +172,9 @@ function parseGraphArgs(values: Values): GraphArgs {
     }
   }
   const memoryModel = parseMemoryModelFlag(str(values, 'memory-model'));
+  const maxDepth = str(values, 'max-depth') === undefined ? undefined : intFlag(values, 'max-depth', 1, 3, 1);
   return { master, vendors, models, maxParallel, gateFixMax, taskTimeoutMin, sessions: parseSessions(str(values, 'sessions')),
-    review: values['no-review'] !== true, ...(memoryModel ? { memoryModel } : {}) };
+    review: values['no-review'] !== true, ...(memoryModel ? { memoryModel } : {}), ...(maxDepth === undefined ? {} : { maxDepth }) };
 }
 
 /** Resolves every path argument against cwd so no relative path leaks into a child process or the DB. */

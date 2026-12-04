@@ -41,7 +41,7 @@ export async function runGraph(input: {
     masterVendor: graph.master, vendors: graph.vendors, models: graph.models, autonomy: args.autonomy, review: graph.review,
     exec: graph.sessions === 'per-turn' ? createCliExecutor({ db, onEvent }) : createSessionExecutor({ db, onEvent }),
     startTools: startToolServer, human: headlessHuman(),
-    limits: { ...DEFAULT_LIMITS, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax },
+    limits: { ...DEFAULT_LIMITS, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax, maxDepth: graph.maxDepth ?? DEFAULT_LIMITS.maxDepth },
     turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000,
     signal: input.signal, onNotice: (text) => say(`[trellis] ${text}`), drafter,
   });
