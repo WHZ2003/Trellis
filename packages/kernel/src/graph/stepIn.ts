@@ -53,11 +53,25 @@ type Reply = (r: ControlReply) => void;
 interface Queued { action: ControlAction; texts: string[]; replies: Reply[] }
 
 const REVERTED = 'reverted by the user';
+/** Replies to the user's controls on a review node (§10): it lives inside the reviewed node's run. */
+export const REVIEW_NODE_MESSAGE_ONLY = 'This review node takes messages only while it is reviewing.';
+export const REVIEW_NODE_ACT_ON_REVIEWED = 'Act on the reviewed node instead.';
 const NOT_STARTED: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['pending', 'approved', 'queued']);
 const ok = (text: string): ControlReply => ({ ok: true, text });
 const label = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const joined = (...parts: (string | undefined)[]): string => parts.filter((p) => p !== undefined && p !== '').join('\n\n');
+
+/**
+ * The review nodes of `nodeId` that are not over yet (one stopped with a pause) end `canceled`: the node they review
+ * ended, or was replaced. A review node runs only inside its reviewed node's run, so none of them has a turn now.
+ */
+export function endReviewNodes(db: Db, nodeId: string): void {
+  for (const r of listNodes(db, getNode(db, nodeId)?.taskId ?? '')) {
+    if (r.kind !== 'review' || r.parentId !== nodeId || isTerminal(r.status)) continue;
+    transitionNode(db, r.id, 'canceled', { error: 'the reviewed node ended' }); // every live status may end canceled
+  }
+}
 
 /**
  * What the user says to nodes, and how it reaches them (§7.5, R9, R10): the user's step-in controls, the answers and
@@ -203,6 +217,7 @@ export class StepIn {
     if (!node || node.taskId !== run.taskId) return answer(refuse(`no node ${a.nodeId} in this task`));
     if (run.finishing) return answer(refuse('the task is finishing'));
     if (node.id === run.masterId) return answer(this.toMaster(q));
+    if (node.kind === 'review') return answer(this.toReview(node, q));
     if (supersededIds(listNodes(run.db, run.taskId)).has(node.id)) return answer(refuse(`node ${label(node)} has a newer version; use that one`));
     if (run.inFlight(node.id)) {
       const interjected = a.kind === 'message' ? this.interject(node, q.texts) : null;
@@ -250,6 +265,17 @@ export class StepIn {
     if (kind !== 'resume') this.run.pauseRun(node.id);
     list.push(q);
     this.waiting.set(node.id, list);
+  }
+
+  /**
+   * A review node (§10) runs inside the run of the node it reviews, which the user controls instead. It takes the user's
+   * message only into its review turn in flight (D3: `interject`); every other control is refused.
+   */
+  private toReview(node: NodeRecord, q: Queued): ControlReply {
+    if (q.action.kind !== 'message') return refuse(REVIEW_NODE_ACT_ON_REVIEWED);
+    if (node.status !== 'running' && node.status !== 'needs_attention') return refuse(REVIEW_NODE_MESSAGE_ONLY);
+    if (this.run.interject(node.id, q.texts.map((t) => tag('user', t)).join('\n\n')) !== 'sent') return refuse(REVIEW_NODE_MESSAGE_ONLY);
+    return ok(`Node ${label(node)} got your message during its current review.`);
   }
 
   /** A message waits for the master's turn in flight to end, or wakes the idle master at once (R10: no cut short). */
@@ -430,10 +456,12 @@ export class StepIn {
     const unsent = this.unsent.get(node.id);
     this.unsent.delete(node.id);
     if (unsent !== undefined) this.notDelivered(node, 'canceled', [unsent]);
-    return inTransaction(run.db, (): NodeRecord => {
+    const stopped = inTransaction(run.db, (): NodeRecord => {
       if (node.status === 'failed') transitionNode(run.db, node.id, 'running'); // failed ends only through running
       return transitionNode(run.db, node.id, 'canceled', { error });
     });
+    endReviewNodes(run.db, node.id);
+    return stopped;
   }
 
   /** Drops what the master has not heard yet about a reverted node: its canceled report replaces it. */

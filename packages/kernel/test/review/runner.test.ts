@@ -488,6 +488,27 @@ describe('ReviewRunner', () => {
     expect(countMetrics(db, taskId).review).toBe(1);
   }, T);
 
+  test('a flag is reviewed again even when nothing changed since, never passed unseen', async () => {
+    const { w, commit } = await mkWork();
+    let round = 0;
+    // The evidence needs no file of the reviewer's: notes.md is not JavaScript, so the done check fails on it.
+    const r = rig(async (input, runner) => {
+      if (round++ === 0) await runner.submit(input.node.id, { reasoning: 'r', verdict: 'changes', findings: [redFlag({ command: `${CHECK} notes.md` })] });
+      else await runner.submit(input.node.id, PASS);
+      return {};
+    });
+    expect((await r.runner.review(w, commit, go())).status).toBe('flag');
+    // The node changed nothing, so the gate had nothing to commit: the same commit comes back.
+    expect(await r.runner.review(getNode(db, w.id)!, commit, go())).toEqual({ status: 'pass', rounds: 2 });
+    expect(r.exec.calls).toHaveLength(2);
+    expect(r.exec.calls[1]!.resume).toBe(true);
+    expect(r.exec.calls[1]!.prompt).toContain('add subtracts');
+    expect(listReviews(db, { reviewedNodeId: w.id }).map((x) => [x.round, x.outcome])).toEqual([[1, 'flag'], [2, 'pass']]);
+    // A pass after it: nothing changed is no review again.
+    expect(await r.runner.review(getNode(db, w.id)!, commit, go())).toEqual({ status: 'pass', rounds: 0 });
+    expect(r.exec.calls).toHaveLength(2);
+  }, T);
+
   test('a stop during the review pauses or cancels the review node and leaves the worktree as it was', async () => {
     for (const [reason, status] of [[PAUSE, 'paused'], ['stop', 'canceled']] as const) {
       const { w, commit } = await mkWork({ key: `k-${status}` });

@@ -38,7 +38,7 @@ export async function runGraph(input: {
   const drafter = createCliDrafter({ model: graph.memoryModel ?? DEFAULT_DRAFTER_MODEL, scratchDir: path.join(dataDir, 'memory', 'scratch') });
   const result = await runGraphTask({
     db, repoPath: args.repo, dataDir, taskTitle: input.title, taskText: input.text,
-    masterVendor: graph.master, vendors: graph.vendors, models: graph.models, autonomy: args.autonomy,
+    masterVendor: graph.master, vendors: graph.vendors, models: graph.models, autonomy: args.autonomy, review: graph.review,
     exec: graph.sessions === 'per-turn' ? createCliExecutor({ db, onEvent }) : createSessionExecutor({ db, onEvent }),
     startTools: startToolServer, human: headlessHuman(),
     limits: { ...DEFAULT_LIMITS, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax },

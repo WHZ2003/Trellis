@@ -94,10 +94,13 @@ export function supersededIds(nodes: NodeRecord[]): Set<string> {
   return new Set(nodes.flatMap((n) => (n.supersedes ? [n.supersedes] : [])));
 }
 
-/** The parent's children, latest version of each. */
+/**
+ * The parent's work children, latest version of each. A review node (§10) is never one: it hangs under the node it
+ * reviews but is no part of the plan, so it counts against no limit, takes no message or rerun and is no dependency.
+ */
 function currentChildren(nodes: NodeRecord[], parentId: string): NodeRecord[] {
   const superseded = supersededIds(nodes);
-  return nodes.filter((n) => n.parentId === parentId && !superseded.has(n.id));
+  return nodes.filter((n) => n.parentId === parentId && n.kind !== 'review' && !superseded.has(n.id));
 }
 
 const findChild = (ctx: HandlerContext, parentId: string, key: string): NodeRecord | undefined =>
@@ -181,14 +184,16 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
   const { limits } = ctx;
   const nodes = listNodes(ctx.db, ctx.taskId);
   const children = currentChildren(nodes, parentId);
+  // Review nodes count against no plan limit; their keys stay taken, so a plan node never shares one.
+  const work = nodes.filter((n) => n.kind !== 'review');
   const check = validatePlan(plan, {
     parentDepth: nodes.find((n) => n.id === parentId)!.depth,
     existingKeys: keysOf(nodes), dependableKeys: keysOf(children),
-    existingChildCount: children.length, existingNodeCount: nodes.length,
+    existingChildCount: children.length, existingNodeCount: work.length,
     limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: ctx.vendors },
     roles: listRoles(ctx.db).map((r) => r.name),
   });
-  if (check.ok) return { ok: true, nodes, children: children.length };
+  if (check.ok) return { ok: true, nodes: work, children: children.length };
   const what = tool === 'plan_submit' ? 'The plan was' : 'The new nodes were';
   return {
     ok: false, errors: check.errors,
@@ -670,8 +675,10 @@ async function taskFinish(ctx: HandlerContext, nodeId: string,
   if (a.outcome === 'done') {
     const nodes = listNodes(db, taskId);
     const superseded = supersededIds(nodes);
-    // A canceled child was reverted (dropped on purpose by the user) or replaced: it holds nothing up (F3).
-    const open = nodes.filter((n) => n.id !== masterId && !superseded.has(n.id) && n.status !== 'done' && n.status !== 'canceled');
+    // A canceled child was reverted (dropped on purpose by the user) or replaced: it holds nothing up (F3). A review node
+    // holds nothing up either: the node it reviews carries the outcome (one that could not review lets the node pass).
+    const open = nodes.filter((n) => n.id !== masterId && n.kind !== 'review' && !superseded.has(n.id)
+      && n.status !== 'done' && n.status !== 'canceled');
     if (open.length > 0) {
       return {
         ok: false,

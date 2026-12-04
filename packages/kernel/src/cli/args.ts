@@ -31,6 +31,8 @@ export function parseMemoryModelFlag(raw: string | undefined): DrafterModel | un
 /** Graph-mode settings; `RunArgs.timeoutMin` is then the timeout of each single turn. */
 export interface GraphArgs { master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
   maxParallel: number; gateFixMax: number; taskTimeoutMin: number; sessions: SessionsMode;
+  /** Cross-vendor review of the nodes that write code (§10); false with `--no-review`. */
+  review: boolean;
   /** Which model drafts correction cards and curates memory; left out: the default (claude:haiku). */
   memoryModel?: DrafterModel }
 
@@ -43,7 +45,7 @@ export const USAGE = `Usage:
   trellis run --task <file> --repo <dir> --mode single-claude|single-codex
                   [--model M] [--autonomy edits|full] [--config-dir D]
                   [--timeout-min N] [--data-dir D] [--out <file>] [--no-human]
-  trellis run --task <file> --repo <dir> --mode graph [--no-human]
+  trellis run --task <file> --repo <dir> --mode graph [--no-human] [--no-review]
                   [--master claude|codex] [--vendors claude,codex] [--claude-model M] [--codex-model M]
                   [--max-parallel 1-8] [--gate-fix-max 0-5] [--task-timeout-min N] [--timeout-min N (per turn)]
                   [--autonomy edits|full] [--data-dir D] [--out <file>] [--sessions persistent|per-turn]
@@ -53,6 +55,7 @@ export const USAGE = `Usage:
                   [--memory-model claude|codex|<vendor>:<model>]
                   (the web UI; starts no task by itself)
   --sessions: persistent (default) keeps one CLI session per graph node; per-turn starts a CLI process per turn
+  --no-review: no cross-vendor review of the nodes that write code (it is on by default in graph mode)
   trellis doctor
 
 Exit codes (trellis run):
@@ -93,7 +96,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
       options: {
         task: { type: 'string' }, repo: { type: 'string' }, mode: { type: 'string' }, model: { type: 'string' },
         autonomy: { type: 'string' }, 'config-dir': { type: 'string' }, 'timeout-min': { type: 'string' },
-        'data-dir': { type: 'string' }, out: { type: 'string' }, 'no-human': { type: 'boolean' },
+        'data-dir': { type: 'string' }, out: { type: 'string' }, 'no-human': { type: 'boolean' }, 'no-review': { type: 'boolean' },
         ...Object.fromEntries(GRAPH_FLAGS.map((f) => [f, { type: 'string' as const }])),
       },
     }).values;
@@ -124,7 +127,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
   // 'no-human' is a no-op in single modes: they never wait for a human.
   if (mode === 'graph') { args.graph = parseGraphArgs(values); args.noHuman = values['no-human'] === true; }
   else {
-    const misplaced = GRAPH_FLAGS.find((f) => values[f] !== undefined);
+    const misplaced = [...GRAPH_FLAGS, 'no-review'].find((f) => values[f] !== undefined);
     if (misplaced !== undefined) throw new UsageError(`--${misplaced} is only for --mode graph`);
   }
   return args;
@@ -166,7 +169,7 @@ function parseGraphArgs(values: Values): GraphArgs {
   }
   const memoryModel = parseMemoryModelFlag(str(values, 'memory-model'));
   return { master, vendors, models, maxParallel, gateFixMax, taskTimeoutMin, sessions: parseSessions(str(values, 'sessions')),
-    ...(memoryModel ? { memoryModel } : {}) };
+    review: values['no-review'] !== true, ...(memoryModel ? { memoryModel } : {}) };
 }
 
 /** Resolves every path argument against cwd so no relative path leaks into a child process or the DB. */

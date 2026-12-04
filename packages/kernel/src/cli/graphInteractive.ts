@@ -46,7 +46,7 @@ export async function runGraphInteractive(input: InteractiveInput): Promise<numb
     const startedAt = Date.now();
     const { taskId } = await runner.start({
       title: input.title, text: input.text, masterVendor: graph.master, vendors: graph.vendors, models: graph.models,
-      autonomy: args.autonomy, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax,
+      autonomy: args.autonomy, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax, review: graph.review,
     });
     const onAbort = (): void => { runner.cancel(taskId); };
     if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });

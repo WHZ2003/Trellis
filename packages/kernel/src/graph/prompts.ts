@@ -133,6 +133,7 @@ export function renderWake(input: {
     lines.push(r.changedFiles.length > 0 ? `Changed files:\n${r.changedFiles.map((f) => `- ${f}`).join('\n')}` : 'Changed files: none');
     if (r.skippedArtefacts?.length) lines.push(`The kernel did not commit these build artefacts: ${r.skippedArtefacts.join(', ')}`);
     if (r.gate && !r.gate.passed) lines.push(`Done check failed:\n${gateEvidence(r.gate)}`);
+    if (r.review) lines.push(r.review);
     if (r.error) lines.push(`Error: ${r.error}`);
     parts.push('', lines.join('\n'));
   }
@@ -176,6 +177,14 @@ export function renderFixPrompt(evidence: string, attempt: number, max: number):
     '',
     'Fix the problem, then finish again. If your tools allow it, you can also run these checks yourself.',
   ].join('\n');
+}
+
+/**
+ * The fix prompt after a reviewer's red flags were confirmed: `evidence` is the review runner's text (the reviewer's
+ * findings, already source-tagged inside).
+ */
+export function renderReviewFixPrompt(evidence: string, attempt: number, max: number): string {
+  return `A reviewer found problems (attempt ${attempt} of ${max}):\n\n${evidence}`;
 }
 
 export function renderConflictPrompt(childKey: string, files: string[]): string {

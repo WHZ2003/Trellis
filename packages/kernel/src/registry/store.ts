@@ -149,7 +149,8 @@ export function lookup(db: Db, taskId: string, query: string, nowMs: number, cas
   const q = query.trim();
   const nodes = listNodes(db, taskId);
   const superseded = supersededOf(nodes);
-  const current = nodes.filter((n) => !superseded.has(n.id));
+  // A review node (§10) owns nothing and answers no questions: no lookup finds it, so no channel_ask reaches it.
+  const current = nodes.filter((n) => !superseded.has(n.id) && n.kind !== 'review');
   const byId = new Map(current.map((n) => [n.id, n]));
   const cards = new Map((db.prepare('SELECT node_id, card_json FROM registry_cards WHERE task_id = ?').all(taskId) as
     Array<{ node_id: string; card_json: string }>).map((r) => [r.node_id, JSON.parse(r.card_json) as AgentCard]));

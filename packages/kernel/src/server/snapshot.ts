@@ -28,8 +28,8 @@ const sum = (xs: (number | null)[]): number | null =>
   xs.reduce<number | null>((acc, x) => (x === null ? acc : (acc ?? 0) + x), null);
 
 function summarize(task: TaskRecord, nodes: NodeRecord[], supersededIds: Set<string>, costUsd: number | null): TaskSummary {
-  // Progress counts the workers' current versions: neither the master nor superseded versions.
-  const current = nodes.filter((n) => n.parentId !== null && !supersededIds.has(n.id));
+  // Progress counts the workers' current versions: neither the master, superseded versions nor review nodes.
+  const current = nodes.filter((n) => n.parentId !== null && n.kind !== 'review' && !supersededIds.has(n.id));
   return { id: task.id, title: task.title, status: task.status, createdAt: task.createdAt, finishedAt: task.finishedAt,
     costUsd, doneNodes: current.filter((n) => n.status === 'done').length, totalNodes: current.length };
 }
@@ -109,7 +109,7 @@ export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapsho
   const views: NodeView[] = nodes.map((n) => {
     const s = stats.get(n.id);
     const end = s ? Date.parse(n.finishedAt ?? s.lastAt!) : 0;
-    return { id: n.id, key: n.key, title: n.title, parentId: n.parentId, depth: n.depth, role: n.role, vendor: n.vendor,
+    return { id: n.id, key: n.key, title: n.title, parentId: n.parentId, depth: n.depth, role: n.role, kind: n.kind, vendor: n.vendor,
       model: n.model, status: n.status, version: n.version, superseded: superseded.has(n.id), stale: stale.has(n.id),
       readOnly: n.readOnly, dependsOn: dependsOn.get(n.id) ?? [], gateAttempts: n.gateAttempts,
       costUsd: s?.costUsd ?? null, durationMs: s ? end - Date.parse(s.firstAt!) : null, hasOpenRequest: withRequest.has(n.id),

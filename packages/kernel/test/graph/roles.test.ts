@@ -49,7 +49,7 @@ function harness(master: MasterScript, child: (i: TurnInput) => Promise<ScriptRe
   const notices: string[] = [];
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
-    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', exec, startTools: host.start, human: headlessHuman(),
+    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec, startTools: host.start, human: headlessHuman(),
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000, ...limits },
     turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal,
     onControl: (c) => { control = c; }, onNotice: (t) => { notices.push(t); }, ...rest,

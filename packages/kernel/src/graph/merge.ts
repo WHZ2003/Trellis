@@ -4,8 +4,9 @@ import {
 } from '../git/git.js';
 import type { Db } from '../store/db.js';
 import { getNode, recordMetric, transitionNode, updateNode } from '../store/repo.js';
+import { reviewedBySameVendor } from '../review/store.js';
 import type { NodeRunResult } from './nodeRunner.js';
-import { buildChildReport, type ChildReport } from './summary.js';
+import { buildChildReport, reviewLine, type ChildReport } from './summary.js';
 
 export interface MergeContext { db: Db; taskId: string }
 /** `conflicts`: the merge is left in progress; `refused`: nothing was committed or merged. */
@@ -158,7 +159,8 @@ export class ChildMerges {
 
   private async settle(child: NodeRecord, result: PassedRun['result'], error: string | null): Promise<void> {
     const { db } = this.ctx;
-    const common = { finalText: result.finalText, gate: result.gate, skippedArtefacts: result.skipped };
+    const review = reviewLine(result.review, reviewedBySameVendor(db, child.id));
+    const common = { finalText: result.finalText, gate: result.gate, skippedArtefacts: result.skipped, ...(review === undefined ? {} : { review }) };
     if (error) {
       const failed = transitionNode(db, child.id, 'failed', { error });
       await this.settled(failed, buildChildReport({ ...common, node: failed, changedFiles: [], error, status: 'failed' }));

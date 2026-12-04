@@ -161,7 +161,9 @@ export class ReviewRunner {
     const since = last?.commit ?? w.baseCommit;
     if (!since) return { status: 'error', error: `node ${keyOf(w)} has no base commit to review against` };
     const changes = await diffText(w.cwd, since, commit, REVIEW_DIFF_CHARS);
-    if (changes.stat === '') return { status: 'pass', rounds: 0 };
+    // Nothing changed is no review, unless the last round flagged: its confirmed failures are checked again (a node that
+    // changed nothing does not pass unseen).
+    if (changes.stat === '' && last?.outcome !== 'flag') return { status: 'pass', rounds: 0 };
     if (signal.aborted) return { status: 'stopped' };
 
     // The worktree must be exactly the commit under review, so undoing the reviewer's changes can never undo the node's.

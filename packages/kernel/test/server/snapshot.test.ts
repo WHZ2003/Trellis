@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { beat, grantLeases, LEASE_MS } from '../../src/registry/store.js';
-import { taskSnapshot } from '../../src/server/snapshot.js';
+import { listTaskSummaries, taskSnapshot } from '../../src/server/snapshot.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
+import { addEdge, createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
 
 let tmp: string;
 let db: Db;
@@ -43,4 +43,37 @@ test('node views carry owns, overlapping keys and lost', () => {
   // A lease that ran out marks a working node lost (checked against a later clock).
   beat(db, [a], now - 2 * LEASE_MS);
   expect(taskSnapshot(db, taskId, true)!.nodes.find((n) => n.key === 'a')!.lost).toBe(true);
+});
+
+test('review nodes and review edges appear and do not count toward progress', () => {
+  const taskId = createTask(db, { title: 'T', description: 'd', repoPath: tmp, mode: 'graph' }).id;
+  const master = createNode(db, { taskId, parentId: null, role: 'orchestrator', vendor: 'claude', model: null, brief: 'b', cwd: tmp, key: 'master', title: 'M' });
+  const walk = (id: string, to: ('approved' | 'queued' | 'running' | 'verifying' | 'done' | 'paused')[]) => { for (const s of to) transitionNode(db, id, s); };
+  const a = createNode(db, { taskId, parentId: master.id, role: 'general-engineer', vendor: 'claude', model: null, brief: 'b', cwd: tmp,
+    key: 'a', title: 'A', depth: 1 });
+  const b = createNode(db, { taskId, parentId: master.id, role: 'general-engineer', vendor: 'claude', model: null, brief: 'b', cwd: tmp,
+    key: 'b', title: 'B', depth: 1 });
+  walk(a.id, ['approved', 'queued', 'running', 'verifying', 'done']);
+  walk(b.id, ['approved', 'queued', 'running', 'verifying']);
+  addEdge(db, { taskId, from: master.id, to: a.id, kind: 'dispatch' });
+  addEdge(db, { taskId, from: master.id, to: b.id, kind: 'dispatch' });
+  const ra = createNode(db, { taskId, parentId: a.id, kind: 'review', role: 'reviewer', vendor: 'codex', model: null, brief: 'r', cwd: tmp,
+    key: 'a-review', title: 'Review: A', depth: 2, readOnly: true });
+  const rb = createNode(db, { taskId, parentId: b.id, kind: 'review', role: 'reviewer', vendor: 'codex', model: null, brief: 'r', cwd: tmp,
+    key: 'b-review', title: 'Review: B', depth: 2, readOnly: true });
+  walk(ra.id, ['approved', 'queued', 'running', 'verifying', 'done']);
+  walk(rb.id, ['approved', 'queued', 'running', 'paused']);
+  addEdge(db, { taskId, from: a.id, to: ra.id, kind: 'review' });
+  addEdge(db, { taskId, from: b.id, to: rb.id, kind: 'review' });
+  const snap = taskSnapshot(db, taskId, true)!;
+  const views = new Map(snap.nodes.map((n) => [n.key, n]));
+  expect(views.get('a-review')).toMatchObject({ kind: 'review', parentId: a.id, readOnly: true, status: 'done' });
+  expect(views.get('b-review')).toMatchObject({ kind: 'review', parentId: b.id, status: 'paused' });
+  expect(views.get('a')!.kind).toBe('work');
+  expect(views.get('master')!.kind).toBe('work');
+  expect(snap.edges).toContainEqual({ from: a.id, to: ra.id, kind: 'review' });
+  expect(snap.edges).toContainEqual({ from: b.id, to: rb.id, kind: 'review' });
+  // Progress counts the work nodes: a is done, b is not; neither review node counts.
+  expect(snap.task).toMatchObject({ doneNodes: 1, totalNodes: 2 });
+  expect(listTaskSummaries(db).find((t) => t.id === taskId)).toMatchObject({ doneNodes: 1, totalNodes: 2 });
 });

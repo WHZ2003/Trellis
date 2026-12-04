@@ -90,7 +90,7 @@ const masterPlans = (plan: PlanSpec): Script => async (i, tools) => {
   else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
   return {};
 };
-const NEW = { text: 'Build the demo.\nMore.', masterVendor: 'claude', vendors: ['claude', 'codex'] };
+const NEW = { text: 'Build the demo.\nMore.', masterVendor: 'claude', vendors: ['claude', 'codex'], review: false };
 const statusOf = async (e: Env, taskId: string): Promise<string> => (await snapshot(e, taskId)).task.status;
 
 test('a full run over HTTP: create, review plan, answer a question, approve final merge', async () => {

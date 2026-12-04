@@ -8,7 +8,9 @@ import { computeGraphMetrics } from '../../src/graph/metrics.js';
 import type { GraphRunResult } from '../../src/graph/orchestrator.js';
 import { finishAsk, insertAsk } from '../../src/channels/store.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { appendEvent, createNode, createTask, recordMetric, transitionNode } from '../../src/store/repo.js';
+import { insertReview, setFindingVerdict } from '../../src/review/store.js';
+import type { ReviewFinding } from '../../src/review/types.js';
+import { appendEvent, createNode, createTask, recordMetric, setTaskReview, transitionNode } from '../../src/store/repo.js';
 
 let tmp: string;
 let db: Db;
@@ -144,6 +146,7 @@ test('R4: a run refused before a task existed reports zero totals, no nodes and 
     ownership: { overlaps: 0 },
     channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] },
     waitCycles: 0,
+    review: { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] },
     nodes: [],
   });
 });
@@ -195,4 +198,38 @@ test('metrics count asks by outcome and repeated pairs', () => {
   expect(computeGraphMetrics(db, base, 0, 1).channels).toEqual({
     asks: 5, answered: 3, refused: 1, failed: 1, provisionalDecisions: 1, repeated: [{ from: 'ui', to: 'auth', count: 3 }],
   });
+});
+
+test('the review section counts rounds, flags, errors and pairs', () => {
+  const { taskId, node } = mkTask();
+  const master = node('master', 'claude', null, []);
+  const a = node('a', 'claude', master, []);
+  const b = node('b', 'codex', master, []);
+  const base = { taskId, status: 'done' as const, mergedToTarget: false, keptWorktrees: false };
+  expect(computeGraphMetrics(db, base, 0, 1).review).toEqual({ enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] });
+  setTaskReview(db, taskId, true);
+  const red: ReviewFinding = { title: 't', detail: 'd', severity: 'red', command: 'npm test', confirmed: true, output: 'FAIL' };
+  const comment: ReviewFinding = { title: 'c', detail: 'd', severity: 'comment' };
+  const row = (w: NodeRecord, round: number, outcome: 'pass' | 'flag' | 'error', reviewer: [string, string | null], findings: ReviewFinding[] = []) =>
+    insertReview(db, { taskId, reviewedNodeId: w.id, reviewNodeId: `r-${w.key}`, round, authorVendor: w.vendor, authorModel: w.model,
+      reviewerVendor: reviewer[0], reviewerModel: reviewer[1], commit: 'c'.repeat(40), outcome, findings, addedFiles: [],
+      error: outcome === 'error' ? 'the reviewer did not call review_submit, even after a reminder' : null });
+  const flagged = row(a, 1, 'flag', ['codex', 'gpt-5.5'], [red, comment]);
+  row(a, 2, 'pass', ['codex', 'gpt-5.5']);
+  row(b, 1, 'error', ['claude', 'opus']);
+  setFindingVerdict(db, flagged.id, 0, 'false');
+  // Another task's reviews stay out.
+  const other = mkTask();
+  const o = other.node('o', 'claude', null, []);
+  insertReview(db, { taskId: other.taskId, reviewedNodeId: o.id, reviewNodeId: 'r-o', round: 1, authorVendor: 'claude', authorModel: null,
+    reviewerVendor: 'codex', reviewerModel: null, commit: 'c'.repeat(40), outcome: 'flag', findings: [red], addedFiles: [], error: null });
+  expect(computeGraphMetrics(db, base, 0, 1).review).toEqual({
+    enabled: true, rounds: 3, flagged: 1, errors: 1,
+    pairs: [
+      { author: 'claude:opus', reviewer: 'codex:gpt-5.5', firstRounds: 1, flagged: 1, disagreementRate: 1, reds: 1, userTrue: 0, userFalse: 1 },
+      { author: 'codex:default', reviewer: 'claude:opus', firstRounds: 0, flagged: 0, disagreementRate: null, reds: 0, userTrue: 0, userFalse: 0 },
+    ],
+  });
+  setTaskReview(db, taskId, false);
+  expect(computeGraphMetrics(db, base, 0, 1).review.enabled).toBe(false);
 });

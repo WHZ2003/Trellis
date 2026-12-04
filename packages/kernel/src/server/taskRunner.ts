@@ -24,7 +24,7 @@ export class ConflictError extends Error {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'autonomy', 'maxParallel', 'gateFixMax']);
+const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'autonomy', 'maxParallel', 'gateFixMax', 'review']);
 const vendorList = VENDORS.join(', ');
 
 function intField(v: unknown, name: string, min: number, max: number, dflt: number): number {
@@ -69,10 +69,12 @@ export function parseNewTask(body: unknown): Required<NewTaskRequest> {
   }
   const autonomy = body.autonomy ?? 'edits';
   if (autonomy !== 'edits' && autonomy !== 'full') throw new BadRequestError('autonomy must be one of edits, full');
+  const review = body.review ?? true;
+  if (typeof review !== 'boolean') throw new BadRequestError('review must be true or false');
   return {
     title, text, masterVendor: master, vendors, models, autonomy,
     maxParallel: intField(body.maxParallel, 'maxParallel', 1, 8, 2),
-    gateFixMax: intField(body.gateFixMax, 'gateFixMax', 0, 5, 2),
+    gateFixMax: intField(body.gateFixMax, 'gateFixMax', 0, 5, 2), review,
   };
 }
 
@@ -131,7 +133,7 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
       return new Promise<{ taskId: string }>((resolve, reject) => {
         const run = runGraphTask({
           db, repoPath: deps.repoPath, dataDir: deps.dataDir, taskTitle: v.title, taskText: v.text,
-          masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, autonomy: v.autonomy, exec,
+          masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, autonomy: v.autonomy, review: v.review, exec,
           startTools: deps.startTools ?? startToolServer, human,
           limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax },
           turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,

@@ -160,7 +160,7 @@ async function codexGraph(human: HumanChannel, child: (i: TurnInput) => Promise<
   });
   const run = runGraphTask({
     db, repoPath: repo.dir, dataDir: path.join(tmp, 'data'), taskTitle: 'Demo task', taskText: 'Build the demo.',
-    masterVendor: 'codex', vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', exec, startTools: host.start, human,
+    masterVendor: 'codex', vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec, startTools: host.start, human,
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000 }, turnTimeoutMs: 20_000, taskTimeoutMs: 60_000,
     signal: new AbortController().signal,
   });

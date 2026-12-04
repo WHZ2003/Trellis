@@ -46,9 +46,11 @@ const executorKind = (): 'session' | 'per-turn' => {
 test('trellis run --mode graph: --sessions persistent builds the session executor, per-turn the per-turn one', async () => {
   for (const [sessions, kind] of [['persistent', 'session'], ['per-turn', 'per-turn']] as const) {
     const args: RunArgs = { task: 't.md', repo: tmp, mode: 'graph', autonomy: 'edits', timeoutMin: 1, out: path.join(tmp, 'metrics.json') };
-    const graph: GraphArgs = { master: 'claude', vendors: ['claude'], models: {}, maxParallel: 1, gateFixMax: 0, taskTimeoutMin: 1, sessions };
+    const graph: GraphArgs = { master: 'claude', vendors: ['claude'], models: {}, maxParallel: 1, gateFixMax: 0, taskTimeoutMin: 1, sessions,
+      review: sessions === 'persistent' };
     await runGraph({ db, args, graph, dataDir: tmp, title: 't', text: 'x', signal: new AbortController().signal });
     expect(executorKind()).toBe(kind);
+    expect(stub.runs.at(-1)!.review).toBe(sessions === 'persistent'); // --no-review reaches the run
   }
   expect(stub.runs).toHaveLength(2);
 });
@@ -62,4 +64,11 @@ test('the web task runner: persistent sessions by default and with persistent, t
     await runner.closeAll();
   }
   expect(stub.runs).toHaveLength(3);
+  // The new-task request reviews unless it says review: false.
+  expect(stub.runs.map((r) => r.review)).toEqual([true, true, true]);
+  const runner = createTaskRunner({ db, repoPath: tmp, dataDir: tmp });
+  await expect(runner.start({ text: 'x', masterVendor: 'claude', vendors: ['claude'], review: 'no' as never })).rejects.toThrow('review must be true or false');
+  await runner.start({ text: 'x', masterVendor: 'claude', vendors: ['claude'], review: false });
+  expect(stub.runs.at(-1)!.review).toBe(false);
+  await runner.closeAll();
 });

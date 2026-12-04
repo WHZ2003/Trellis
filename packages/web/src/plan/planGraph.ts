@@ -31,7 +31,7 @@ export function pendingGraph(plan: PlanSpec, nodes: NodeView[]): { nodes: NodeVi
   const pending: NodeView[] = specs.map((spec) => ({
     id: PENDING_PREFIX + spec.key, key: spec.key, title: spec.title, parentId: master.id, depth: master.depth + 1,
     role: spec.role ?? 'worker', vendor: spec.vendor ?? master.vendor, model: spec.model ?? null, status: 'pending', version: 1,
-    superseded: false, stale: false, readOnly: spec.readOnly === true, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
+    kind: 'work', superseded: false, stale: false, readOnly: spec.readOnly === true, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
     durationMs: null, hasOpenRequest: false,
   }));
   const planIds = new Set(pending.map((n) => n.id));

@@ -7,6 +7,7 @@ import type { EventsPage, NewTaskRequest, SessionInfo } from './apiTypes.js';
 import type { CardService } from '../memory/cards.js';
 import { nodeDiff } from './diff.js';
 import { handleMemoryRoute } from './memoryRoutes.js';
+import { handleReviewRoute } from './reviewRoutes.js';
 import { handleRolesRoute } from './rolesRoutes.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 import { listTaskSummaries, taskSnapshot } from './snapshot.js';
@@ -105,6 +106,10 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
     }
     if (a === 'roles' || a === 'routes') {
       const r = handleRolesRoute(db, req);
+      if (r) return r;
+    }
+    if (a === 'reviews' || (a === 'tasks' && b === 'reviews')) {
+      const r = handleReviewRoute(db, req, seg);
       if (r) return r;
     }
     if (a === 'session' && id === undefined) {

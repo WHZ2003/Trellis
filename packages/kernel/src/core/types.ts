@@ -79,7 +79,9 @@ export interface TaskRecord { id: string; title: string; description: string; re
   status: TaskStatus; error: string | null; createdAt: string; finishedAt: string | null;
   targetBranch: string | null; baseCommit: string | null; planJson: string | null;
   /** How the run ended: merged into the target or not; null while it runs and for tasks recorded before this was kept. */
-  mergedToTarget: boolean | null }
+  mergedToTarget: boolean | null;
+  /** Whether the run reviewed its writing nodes' work (§10); null for tasks recorded before this was kept. */
+  reviewEnabled: boolean | null }
 /** What a node claims to own: repo-relative globs and interface tags (§9.1). */
 export interface Owns { paths: string[]; interfaces: string[] }
 /** `work`: a node that does part of the task; `review`: a node that reviews another node's work (§10). */

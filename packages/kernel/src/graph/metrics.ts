@@ -2,6 +2,8 @@ import type { MetricKind, NodeMetrics, NodeRecord, NodeStatus, StoredEvent, Task
 import { computeNodeMetrics } from '../run/metrics.js';
 import type { Db } from '../store/db.js';
 import { listAsks } from '../channels/store.js';
+import { listReviews, reviewStats } from '../review/store.js';
+import type { ReviewPairStats } from '../review/types.js';
 import { countMetrics, getTask, listEvents, listNodes } from '../store/repo.js';
 import type { GraphRunResult } from './orchestrator.js';
 
@@ -21,6 +23,11 @@ export interface GraphMetricsJson {
   channels: { asks: number; answered: number; refused: number; failed: number; provisionalDecisions: number;
     repeated: { from: string; to: string; count: number }[] };
   waitCycles: number;
+  /**
+   * The cross-vendor review (§10): whether the run reviewed (`--no-review` turns it off), its rounds, the rounds with a
+   * confirmed red flag and the rounds that gave no verdict, and the figures per (author, reviewer) model pair of this task.
+   */
+  review: { enabled: boolean; rounds: number; flagged: number; errors: number; pairs: ReviewPairStats[] };
   nodes: { nodeId: string; key: string | null; title: string; parentId: string | null; depth: number; vendor: string;
     model: string | null; version: number; status: NodeStatus; gateAttempts: number; metrics: NodeMetrics }[];
 }
@@ -97,7 +104,19 @@ export function computeGraphMetrics(db: Db, result: MetricsSource, startedAtMs: 
     ownership: { overlaps: n('ownership_overlap') },
     channels: channelStats(db, result.taskId),
     waitCycles: n('wait_cycle'),
+    review: reviewSection(db, result.taskId),
     nodes,
+  };
+}
+
+/** The task's review rounds by outcome and its model pairs; off for a run refused before its task existed. */
+function reviewSection(db: Db, taskId: string): GraphMetricsJson['review'] {
+  if (taskId === '') return { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] };
+  const rows = listReviews(db, { taskId });
+  return {
+    enabled: getTask(db, taskId)?.reviewEnabled === true, rounds: rows.length,
+    flagged: rows.filter((r) => r.outcome === 'flag').length, errors: rows.filter((r) => r.outcome === 'error').length,
+    pairs: reviewStats(db, { taskId }),
   };
 }
 

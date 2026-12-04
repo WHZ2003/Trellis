@@ -42,7 +42,8 @@ async function start(opts: { noWeb?: boolean } = {}) {
     else if (isWake(i.prompt)) await host.handlers().taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
     return {};
   });
-  const args = resolveRunPaths(parseRunArgs(['--task', 'task.md', '--repo', r.dir, '--mode', 'graph', '--data-dir', 'data', '--out', 'metrics.json']), root);
+  const args = resolveRunPaths(parseRunArgs(['--task', 'task.md', '--repo', r.dir, '--mode', 'graph', '--data-dir', 'data', '--out', 'metrics.json',
+    '--no-review']), root);
   const lines: string[] = [];
   const errs: string[] = [];
   const ac = new AbortController();

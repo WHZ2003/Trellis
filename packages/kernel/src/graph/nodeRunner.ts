@@ -4,13 +4,14 @@ import type {
 import { getAdapter } from '../adapters/registry.js';
 import type { ApprovalAsk, InterjectResult } from '../adapters/session.js';
 import { runGate, gateEvidence, type GateResult } from '../gate/doneGate.js';
-import { commitAll } from '../git/git.js';
+import { commitAll, headCommit } from '../git/git.js';
 import { runTurn } from '../proc/runTurn.js';
 import type { Db } from '../store/db.js';
 import {
   appendEvent, getNode, recordMetric, setNodeSession, transitionNode, updateNode,
 } from '../store/repo.js';
-import { renderFixPrompt, tag } from './prompts.js';
+import type { ReviewGateResult } from '../review/runner.js';
+import { renderFixPrompt, renderReviewFixPrompt, tag } from './prompts.js';
 
 export interface TurnInput {
   node: NodeRecord; prompt: string; resume: boolean; autonomy: Autonomy; mcp?: McpEndpoint;
@@ -108,13 +109,23 @@ export function createCliExecutor(deps: {
 }
 
 /**
+ * How the cross-vendor review of a writing node went (§10). `pass`: it passed after `rounds` rounds; `error`: it could
+ * not be completed (`note` says why) and the node passed unreviewed; `skipped`: it was not reviewed (review off, or
+ * nothing new to review).
+ */
+export interface NodeReview { outcome: 'pass' | 'error' | 'skipped'; rounds: number; note?: string }
+/** The review's problems were still there when the fix attempts ran out: `note` is the reviewer's last evidence. */
+export interface NodeReviewFlag { outcome: 'flag'; rounds: number; note: string }
+
+/**
  * `commit`: the kernel's commit, null when nothing was left to commit; `skipped`: build artefacts it left out.
- * `paused`: the user paused the node (it is `paused` and resumes in the same session). `waiting`: the turn ended
- * with a question to the user open (R9): the node is `waiting_input`, its gate has not run.
+ * `review`: the review of a writing node (absent for a read-only node); on a failure, the review whose problems
+ * outlasted the fix attempts. `paused`: the user paused the node (it is `paused` and resumes in the same session).
+ * `waiting`: the turn ended with a question to the user open (R9): the node is `waiting_input`, its gate has not run.
  */
 export type NodeRunResult =
-  | { status: 'passed'; finalText: string; gate: GateResult; commit: string | null; skipped: string[] }
-  | { status: 'failed'; finalText?: string; gate: GateResult | null; error: string }
+  | { status: 'passed'; finalText: string; gate: GateResult; commit: string | null; skipped: string[]; review?: NodeReview }
+  | { status: 'failed'; finalText?: string; gate: GateResult | null; error: string; review?: NodeReviewFlag }
   | { status: 'canceled' }
   | { status: 'paused' }
   | { status: 'waiting' };
@@ -134,8 +145,14 @@ type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFi
   systemPromptFile?: string;
   onEvent?: (e: AgentEvent) => void;
   /** Called after the check commands pass and before the commit; the evidence text (failure) or null (pass). */
-  policy?: (node: NodeRecord) => Promise<string | null> };
-type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string) => NodeRunResult;
+  policy?: (node: NodeRecord) => Promise<string | null>;
+  /**
+   * Called after the commit, for a node that writes code only; `commit` is HEAD after the commit (the full SHA). A flag
+   * goes back to the same session to fix, counted like a failed check; an error lets the node pass unreviewed.
+   */
+  review?: (node: NodeRecord, commit: string, signal: AbortSignal) => Promise<ReviewGateResult> };
+type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string,
+  review?: NodeReviewFlag) => NodeRunResult;
 
 /**
  * Runs the node's turn(s) until its done gate passes, sending gate evidence back to the same session to fix.
@@ -153,10 +170,11 @@ export async function runNodeUntilGate(
   const state: { gate: GateResult | null } = { gate: null };
 
   /** Moves the node to a terminal state unless it is already terminal; reports what the node ended up as. */
-  const finish: Finish = (to, error, gate, finalText) => {
+  const finish: Finish = (to, error, gate, finalText, review) => {
     const cur = getNode(db, node.id);
-    const failedResult = (err: string): NodeRunResult =>
-      finalText === undefined ? { status: 'failed', gate, error: err } : { status: 'failed', finalText, gate, error: err };
+    const failedResult = (err: string): NodeRunResult => ({
+      status: 'failed', ...(finalText === undefined ? {} : { finalText }), gate, error: err, ...(review ? { review } : {}),
+    });
     if (cur?.status === 'canceled') return { status: 'canceled' };
     if (cur?.status === 'failed' || cur?.status === 'done') return failedResult(cur.error ?? error);
     transitionNode(db, node.id, to, to === 'failed' ? { error } : undefined);
@@ -186,6 +204,11 @@ async function loop(
   const { db, exec } = deps;
   let prompt = first.prompt;
   let resume = first.resume;
+  /** The kernel's last commit in this run (a later round may have nothing left to commit) and every artefact left out. */
+  let lastCommit: string | null = null;
+  const skipped = new Set<string>();
+  /** Review rounds that ended in a verdict in this run. */
+  let reviewRounds = 0;
   /** Stopped from outside: paused by the user, or canceled with the run. */
   const stopped = (gate: GateResult | null): NodeRunResult =>
     finish(cfg.signal.reason === PAUSE ? 'paused' : 'canceled', '', gate);
@@ -217,7 +240,7 @@ async function loop(
     state.gate = gate;
     if (cfg.signal.aborted || gate.checks.some((c) => c.canceled)) return stopped(gate);
     let evidence: string | null = null;
-    let check: 'commands' | 'policy' = 'commands';
+    let check: 'commands' | 'policy' | 'review' = 'commands';
     if (gate.passed && cfg.policy) {
       try {
         evidence = await cfg.policy(current);
@@ -235,18 +258,49 @@ async function loop(
         } catch (err) {
           return finish('failed', `commit failed: ${err instanceof Error ? err.message : String(err)}`, gate, outcome.finalText);
         }
+        lastCommit = committed.commit ?? lastCommit;
+        for (const f of committed.skipped) skipped.add(f);
       }
-      return { status: 'passed', finalText: outcome.finalText ?? '', gate, ...committed };
+      const passed = (review?: NodeReview): NodeRunResult => ({
+        status: 'passed', finalText: outcome.finalText ?? '', gate, commit: lastCommit, skipped: [...skipped], ...(review ? { review } : {}),
+      });
+      if (current.readOnly) return passed();
+      if (!cfg.review) return passed({ outcome: 'skipped', rounds: 0 });
+      let reviewed: ReviewGateResult;
+      try {
+        reviewed = await cfg.review(current, committed.commit ?? await headCommit(current.cwd), cfg.signal);
+      } catch (err) {
+        reviewed = { status: 'error', error: `the review failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      if (reviewed.status === 'stopped') return stopped(gate);
+      // A review that ended stands, even when a stop came right after it: the work is committed and was reviewed.
+      if (reviewed.status === 'error') return passed({ outcome: 'error', rounds: reviewRounds, note: reviewed.error });
+      if (reviewed.status === 'pass') {
+        // Nothing new to review (no round ran) is not a review.
+        return passed(reviewed.rounds === 0
+          ? { outcome: 'skipped', rounds: 0, note: 'there were no new changes to review' }
+          : { outcome: 'pass', rounds: reviewed.rounds });
+      }
+      // A flag with a stop right after it: the node stops; once it goes on, its gate runs again and so does the review
+      // (a flag is always reviewed again), so the problems come back to it then.
+      if (cfg.signal.aborted) return stopped(gate);
+      reviewRounds++;
+      evidence = reviewed.evidence;
+      check = 'review';
     }
 
     recordMetric(db, { taskId: node.taskId, nodeId: node.id, kind: 'gate_fail', detail: { check } });
     const attempts = getNode(db, node.id)?.gateAttempts ?? current.gateAttempts;
     if (attempts >= cfg.gateFixMax) {
-      return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText);
+      const flag: NodeReviewFlag | undefined = check === 'review' && evidence !== null
+        ? { outcome: 'flag', rounds: reviewRounds, note: evidence } : undefined;
+      return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText, flag);
     }
     updateNode(db, node.id, { gateAttempts: attempts + 1 });
     transitionNode(db, node.id, 'running');
-    prompt = tag('kernel', renderFixPrompt(evidence ?? gateEvidence(gate), attempts + 1, cfg.gateFixMax));
+    prompt = check === 'review' && evidence !== null
+      ? tag('kernel', renderReviewFixPrompt(evidence, attempts + 1, cfg.gateFixMax))
+      : tag('kernel', renderFixPrompt(evidence ?? gateEvidence(gate), attempts + 1, cfg.gateFixMax));
     resume = true;
   }
 }

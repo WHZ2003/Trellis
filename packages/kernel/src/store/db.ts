@@ -203,6 +203,9 @@ export const MIGRATIONS: readonly string[] = [
     created_at TEXT NOT NULL);
   CREATE INDEX idx_reviews_task ON reviews(task_id);
   `,
+  `
+  ALTER TABLE tasks ADD COLUMN review_enabled INTEGER;
+  `,
 ];
 
 export function openDb(file: string): Db {

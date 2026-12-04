@@ -19,7 +19,8 @@ const toReview = (r: Row): ReviewRecord => ({
   addedFiles: JSON.parse(r.added_files_json) as string[], error: r.error, createdAt: r.created_at,
 });
 
-const get = (db: Db, id: string): ReviewRecord | undefined => {
+/** One review round by its id. */
+export const getReview = (db: Db, id: string): ReviewRecord | undefined => {
   const r = db.prepare('SELECT * FROM reviews WHERE id = ?').get(id) as Row | undefined;
   return r ? toReview(r) : undefined;
 };
@@ -33,7 +34,7 @@ export function insertReview(db: Db, r: Omit<ReviewRecord, 'id' | 'createdAt'>):
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, r.taskId, r.reviewedNodeId, r.reviewNodeId, r.round, r.authorVendor, r.authorModel, r.reviewerVendor, r.reviewerModel,
       r.commit, r.outcome, JSON.stringify(r.findings), JSON.stringify(r.addedFiles), r.error, new Date().toISOString());
-  const rec = get(db, id)!;
+  const rec = getReview(db, id)!;
   changed(db, rec);
   return rec;
 }
@@ -48,16 +49,23 @@ export function listReviews(db: Db, f: { taskId?: string; reviewedNodeId?: strin
   return (db.prepare(sql).all(...args) as Row[]).map(toReview);
 }
 
+/** True when the last review of the node was done on the vendor that wrote its work (a single-vendor task). */
+export function reviewedBySameVendor(db: Db, reviewedNodeId: string): boolean {
+  const r = db.prepare('SELECT author_vendor, reviewer_vendor FROM reviews WHERE reviewed_node = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
+    .get(reviewedNodeId) as { author_vendor: string; reviewer_vendor: string } | undefined;
+  return r !== undefined && r.author_vendor === r.reviewer_vendor;
+}
+
 /** The user marks a confirmed red flag (finding `index` of review `reviewId`) as true or a false alarm, or clears the mark. */
 export function setFindingVerdict(db: Db, reviewId: string, index: number, v: 'true' | 'false' | null): ReviewRecord {
-  const rec = get(db, reviewId);
+  const rec = getReview(db, reviewId);
   if (!rec) throw new ReviewVerdictError(`there is no review ${reviewId}`);
   const f = Number.isInteger(index) && index >= 0 ? rec.findings[index] : undefined;
   if (!f) throw new ReviewVerdictError(`review ${reviewId} has no finding ${index}`);
   if (f.severity !== 'red' || f.confirmed !== true) throw new ReviewVerdictError('only a confirmed red flag can be marked true or false');
   const findings = rec.findings.map((x, i) => (i === index ? { ...x, userVerdict: v } : x));
   db.prepare('UPDATE reviews SET findings_json = ? WHERE id = ?').run(JSON.stringify(findings), reviewId);
-  const out = get(db, reviewId)!;
+  const out = getReview(db, reviewId)!;
   changed(db, out);
   return out;
 }

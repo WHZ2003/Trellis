@@ -184,3 +184,14 @@ test('lookup returns the latest version of a node and never a superseded one', (
   expect(lookup(db, taskId, 'auth-api', T0, false).hits.map((h) => h.nodeId)).toEqual([v2.id]);
   expect(lookup(db, taskId, 'old auth thing', T0, false).hits.every((h) => h.nodeId !== v1.id)).toBe(true);
 });
+
+test('lookup never finds a review node: it owns nothing and answers no questions', () => {
+  const a = run(withCard('auth', { paths: ['src/auth/**'], interfaces: ['auth-api'] }, 'handles login sessions'));
+  grantLeases(db, a, T0, false); beat(db, [a], T0);
+  // A review node of auth, even with a card of its own that would match by its words.
+  const r = run(withCard('auth-review', { paths: [], interfaces: [] }, 'reviews login sessions code', [], { kind: 'review', parentId: a.id }));
+  beat(db, [r], T0);
+  expect(lookup(db, taskId, 'auth-review', T0, false)).toEqual({ hits: [], ambiguous: false });
+  expect(lookup(db, taskId, 'reviews login sessions code', T0, false).hits.map((h) => h.nodeId)).toEqual([a.id]);
+  expect(lookup(db, taskId, 'auth', T0, false).hits.map((h) => h.nodeId)).toEqual([a.id]);
+});

@@ -6,7 +6,16 @@ import {
 } from '../../src/graph/scheduler.js';
 
 const n = (id: string, status: NodeStatus, dependsOn: string[] = [], parentId: string | null = 'm'): SchedNode =>
-  ({ id, parentId, status, dependsOn, superseded: false });
+  ({ id, parentId, status, dependsOn, superseded: false, kind: 'work' });
+const review = (id: string, status: NodeStatus, parentId: string): SchedNode => ({ ...n(id, status, [], parentId), kind: 'review' });
+
+test('a review node holds no slot, is never started and holds up no wake-up', () => {
+  const nodes = [n('m', 'running', [], null), n('a', 'verifying'), review('ra', 'running', 'a'), n('b', 'queued')];
+  expect(readyToStart(nodes, 2)).toEqual(['b']);
+  expect(readyToStart([n('m', 'running', [], null), review('ra', 'queued', 'm')], 2)).toEqual([]);
+  expect(wakeReason('m', [n('m', 'running', [], null), n('a', 'done'), review('ra', 'paused', 'a')], 1, true)).toBe('reports');
+  expect(wakeReason('a', [n('a', 'running'), review('ra', 'running', 'a')], 0, true)).toBe('idle');
+});
 
 test('starts queued nodes whose dependencies are done, up to the parallel cap', () => {
   const nodes = [n('m', 'running', [], null), n('a', 'queued'), n('b', 'queued', ['a']), n('c', 'queued'), n('d', 'queued')];

@@ -33,7 +33,7 @@ test('live graph: a Claude master splits a tiny Python project across nodes and 
     const startedAt = Date.now();
     const result = await runGraphTask({
       db, repoPath: repo, dataDir, taskTitle: 'Tiny Python calc project', taskText: TASK,
-      masterVendor: 'claude', vendors: ['claude', 'codex'], models: {}, autonomy: 'edits',
+      masterVendor: 'claude', vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false,
       exec: createCliExecutor({ db, onEvent: (id, e) => say(`[${getNode(db, id)?.key ?? id}] ${summarize(e)}`) }),
       startTools: startToolServer, human: headlessHuman(), limits: DEFAULT_LIMITS,
       turnTimeoutMs: 15 * 60_000, taskTimeoutMs: 37 * 60_000, signal: new AbortController().signal,

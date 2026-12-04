@@ -1,4 +1,4 @@
-import type { NodeStatus } from '../core/types.js';
+import type { NodeKind, NodeStatus } from '../core/types.js';
 
 export interface GraphLimits {
   maxDepth: number; maxFanout: number; maxTotalNodes: number; autoMaxFanout: number; autoMaxTotal: number;
@@ -16,19 +16,24 @@ export const DEFAULT_LIMITS: GraphLimits = {
   checkTimeoutMs: 600_000, barrier: true, heartbeatMs: 60_000, askTimeoutMs: 300_000,
 };
 
+/**
+ * `kind`: a review node (§10) runs inside the slot of the node it reviews, which stays in its run meanwhile: it holds
+ * no slot, never holds up its parent's wake-up and is never started by the scheduler.
+ */
 export interface SchedNode {
-  id: string; parentId: string | null; status: NodeStatus; dependsOn: string[]; superseded: boolean;
+  id: string; parentId: string | null; status: NodeStatus; dependsOn: string[]; superseded: boolean; kind: NodeKind;
 }
 
 /** Children that hold a parallel slot and the barrier. A `paused` child holds neither: the user decides when it goes on (R10). */
 const ACTIVE: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['running', 'verifying', 'waiting_input']);
 
-const isActive = (x: SchedNode): boolean => !x.superseded && ACTIVE.has(x.status);
+const isWork = (x: SchedNode): boolean => x.kind !== 'review';
+const isActive = (x: SchedNode): boolean => isWork(x) && !x.superseded && ACTIVE.has(x.status);
 
-/** Queued, not superseded, every dependency present and done (cap not considered). */
+/** Queued work nodes, not superseded, every dependency present and done (cap not considered). */
 function startable(nodes: SchedNode[], within: SchedNode[]): SchedNode[] {
   const done = new Set(nodes.filter((x) => x.status === 'done').map((x) => x.id));
-  return within.filter((x) => !x.superseded && x.status === 'queued' && x.dependsOn.every((d) => done.has(d)));
+  return within.filter((x) => isWork(x) && !x.superseded && x.status === 'queued' && x.dependsOn.every((d) => done.has(d)));
 }
 
 /** Ids of queued nodes that may start now, in array order, filling the free parallel slots. */
@@ -41,7 +46,7 @@ export function readyToStart(nodes: SchedNode[], maxParallel: number): string[] 
 export function wakeReason(
   parentId: string, nodes: SchedNode[], pendingReports: number, barrier: boolean,
 ): 'reports' | 'idle' | null {
-  const children = nodes.filter((x) => x.parentId === parentId);
+  const children = nodes.filter((x) => x.parentId === parentId && isWork(x));
   const quiet = !children.some(isActive) && startable(nodes, children).length === 0;
   if (pendingReports > 0) return !barrier || quiet ? 'reports' : null;
   return quiet ? 'idle' : null;

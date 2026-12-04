@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { NodeRecord } from '../../src/core/types.js';
 import { PAUSE, runNodeUntilGate } from '../../src/graph/nodeRunner.js';
+import { tag } from '../../src/graph/prompts.js';
 import { addWorktree } from '../../src/git/git.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { countMetrics, createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
@@ -255,4 +256,132 @@ test('the policy runs after the check commands and before the commit', async () 
   expect(r).toMatchObject({ status: 'passed' });
   expect(headAtPolicy).toBe(head);
   expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: node2.cwd, encoding: 'utf8' }).trim()).not.toBe(head);
+});
+
+const headOf = (cwd: string): string => execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+const dirtyOf = (cwd: string): string => execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8' }).trim();
+/** The review tests run several gates and commits: more than the default 5 s under load. */
+const SLOW = 30_000;
+type Review = NonNullable<Parameters<typeof runNodeUntilGate>[3]['review']>;
+
+test("a flagged review sends the reviewer's evidence back to the same session and counts as an attempt", async () => {
+  const node = await mkNode();
+  let i = 0;
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': `ok ${i++}` } }));
+  const seen: string[] = [];
+  const review: Review = async (_n, commit) => {
+    seen.push(commit);
+    return seen.length === 1 ? { status: 'flag', evidence: tag('kernel', 'REVIEW EVIDENCE') } : { status: 'pass', rounds: 2 };
+  };
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ review }));
+  expect(r).toMatchObject({ status: 'passed', review: { outcome: 'pass', rounds: 2 } });
+  expect(exec.calls).toHaveLength(2);
+  expect(exec.calls[1]!.resume).toBe(true);
+  expect(exec.calls[1]!.node.sessionId).toBe('s-k1');
+  expect(exec.calls[1]!.prompt).toBe(tag('kernel', `A reviewer found problems (attempt 1 of 2):\n\n${tag('kernel', 'REVIEW EVIDENCE')}`));
+  expect(getNode(db, node.id)!.gateAttempts).toBe(1);
+  expect(countMetrics(db, taskId).gate_fail).toBe(1);
+  const detail = db.prepare("SELECT detail_json FROM metric_events WHERE kind = 'gate_fail'").get() as { detail_json: string };
+  expect(JSON.parse(detail.detail_json)).toEqual({ check: 'review' });
+  // Each review sees the commit the gate just made: the full SHA of HEAD.
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).toMatch(/^[0-9a-f]{40}$/);
+  expect(seen[1]).toBe(headOf(node.cwd));
+  expect(seen[1]).not.toBe(seen[0]);
+}, SLOW);
+
+test('a review error passes the node with a note', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const review: Review = async () => ({ status: 'error', error: 'the reviewer did not call review_submit, even after a reminder' });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ review }));
+  expect(r).toMatchObject({ status: 'passed', commit: expect.stringMatching(/^[0-9a-f]{40}$/),
+    review: { outcome: 'error', rounds: 0, note: 'the reviewer did not call review_submit, even after a reminder' } });
+  expect(exec.calls).toHaveLength(1);
+  expect(countMetrics(db, taskId).gate_fail).toBe(0);
+  expect(getNode(db, node.id)!.status).toBe('verifying');
+});
+
+test('review runs after the check commands, the policy and the commit', async () => {
+  const order: string[] = [];
+  // The check commands fail: no policy, no review.
+  const failing = await mkNode();
+  const r0 = await runNodeUntilGate({ db, exec: scriptedExecutor(async () => ({})) }, failing, { prompt: 'b', resume: false }, cfg({
+    gateFixMax: 0, policy: async () => { order.push('policy'); return null; }, review: async () => { order.push('review'); return { status: 'pass', rounds: 1 }; },
+  }));
+  expect(r0.status).toBe('failed');
+  expect(order).toEqual([]);
+  // The policy fails first: no review in that round.
+  const node = await mkNode();
+  const base = headOf(node.cwd);
+  let policies = 0;
+  const r = await runNodeUntilGate({ db, exec: scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } })) }, node, { prompt: 'b', resume: false }, cfg({
+    policy: async () => { order.push(`policy@${headOf(node.cwd) === base ? 'base' : 'moved'}`); return policies++ === 0 ? 'POLICY' : null; },
+    review: async (n, commit) => {
+      order.push(`review@${commit === headOf(node.cwd) && commit !== base ? 'commit' : 'other'}:${dirtyOf(node.cwd) === '' ? 'clean' : 'dirty'}`);
+      expect(n.id).toBe(node.id);
+      return { status: 'pass', rounds: 1 };
+    },
+  }));
+  expect(r).toMatchObject({ status: 'passed', review: { outcome: 'pass', rounds: 1 } });
+  expect(order).toEqual(['policy@base', 'policy@base', 'review@commit:clean']);
+  // Nothing left to commit: the review gets HEAD as it is.
+  const idle = await mkNode({ doneCommands: [`node -e "process.exit(0)"`] });
+  let got = '';
+  const r2 = await runNodeUntilGate({ db, exec: scriptedExecutor(async () => ({})) }, idle, { prompt: 'b', resume: false }, cfg({
+    review: async (_n, commit) => { got = commit; return { status: 'pass', rounds: 0 }; },
+  }));
+  expect(r2).toMatchObject({ status: 'passed', commit: null });
+  expect(got).toBe(headOf(idle.cwd));
+  // A read-only node is never reviewed; without a review the writing node's result says it was skipped.
+  const reader = await mkNode({ readOnly: true });
+  let asked = false;
+  const r3 = await runNodeUntilGate({ db, exec: scriptedExecutor(async () => ({})) }, reader, { prompt: 'b', resume: false }, cfg({
+    review: async () => { asked = true; return { status: 'pass', rounds: 1 }; },
+  }));
+  expect(r3.status).toBe('passed');
+  expect(asked).toBe(false);
+  expect(r3.status === 'passed' && r3.review).toBeUndefined();
+  const plain = await mkNode();
+  const r4 = await runNodeUntilGate({ db, exec: scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } })) }, plain, { prompt: 'b', resume: false }, cfg());
+  expect(r4).toMatchObject({ status: 'passed', review: { outcome: 'skipped', rounds: 0 } });
+}, SLOW);
+
+test('attempts used up by reviews fail the node with all evidence, after at most gateFixMax + 1 reviews', async () => {
+  const node = await mkNode();
+  let i = 0;
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': `ok ${i++}` } }));
+  let reviews = 0;
+  const review: Review = async () => ({ status: 'flag', evidence: `EVIDENCE ${++reviews}` });
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ review }));
+  expect(reviews).toBe(3); // gateFixMax 2: the first review and two re-reviews
+  expect(exec.calls).toHaveLength(3);
+  expect(r).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts', gate: { passed: true },
+    review: { outcome: 'flag', rounds: 3, note: 'EVIDENCE 3' } });
+  expect(exec.calls[2]!.prompt).toContain('A reviewer found problems (attempt 2 of 2):');
+  expect(exec.calls[2]!.prompt).toContain('EVIDENCE 2');
+  expect(getNode(db, node.id)).toMatchObject({ status: 'failed', gateAttempts: 2 });
+  expect(countMetrics(db, taskId).gate_fail).toBe(3);
+  // Command failures and reviews share the attempts: never more than gateFixMax + 1 reviews.
+  const mixed = await mkNode();
+  let j = 0;
+  const exec2 = scriptedExecutor(async () => (j++ === 0 ? {} : { writes: { 'ok.txt': `ok ${j}` } }));
+  let reviews2 = 0;
+  const r2 = await runNodeUntilGate({ db, exec: exec2 }, mixed, { prompt: 'brief', resume: false }, cfg({
+    review: async () => ({ status: 'flag', evidence: `MIXED ${++reviews2}` }),
+  }));
+  expect(r2).toMatchObject({ status: 'failed', error: 'gate failed after 2 fix attempts', review: { outcome: 'flag', rounds: 2, note: 'MIXED 2' } });
+  expect(reviews2).toBe(2);
+  expect(exec2.calls).toHaveLength(3);
+}, SLOW);
+
+test('a review stopped by a pause leaves the node paused', async () => {
+  const node = await mkNode();
+  const ac = new AbortController();
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const review: Review = async () => { ac.abort(PAUSE); return { status: 'stopped' }; };
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ review, signal: ac.signal }));
+  expect(r).toEqual({ status: 'paused' });
+  expect(getNode(db, node.id)!.status).toBe('paused');
+  expect(countMetrics(db, taskId).gate_fail).toBe(0);
 });

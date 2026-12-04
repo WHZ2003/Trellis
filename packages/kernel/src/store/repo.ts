@@ -17,7 +17,8 @@ const now = (): string => new Date().toISOString();
 
 interface TaskRow { id: string; title: string; description: string; repo_path: string; mode: RunMode;
   status: TaskStatus; error: string | null; created_at: string; finished_at: string | null;
-  target_branch: string | null; base_commit: string | null; plan_json: string | null; merged_to_target: number | null }
+  target_branch: string | null; base_commit: string | null; plan_json: string | null; merged_to_target: number | null;
+  review_enabled: number | null }
 interface NodeRow { id: string; task_id: string; parent_id: string | null; version: number; role: string;
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
   session_id: string | null; error: string | null; created_at: string; finished_at: string | null;
@@ -28,7 +29,8 @@ interface NodeRow { id: string; task_id: string; parent_id: string | null; versi
 const toTask = (r: TaskRow): TaskRecord => ({ id: r.id, title: r.title, description: r.description, repoPath: r.repo_path,
   mode: r.mode, status: r.status, error: r.error, createdAt: r.created_at, finishedAt: r.finished_at,
   targetBranch: r.target_branch, baseCommit: r.base_commit, planJson: r.plan_json,
-  mergedToTarget: r.merged_to_target === null ? null : r.merged_to_target !== 0 });
+  mergedToTarget: r.merged_to_target === null ? null : r.merged_to_target !== 0,
+  reviewEnabled: r.review_enabled === null ? null : r.review_enabled !== 0 });
 function parseOwns(json: string): Owns {
   try {
     const o = JSON.parse(json) as Partial<Owns>;
@@ -76,6 +78,13 @@ export function setTaskGitInfo(db: Db, taskId: string, info: { targetBranch: str
 /** Records how the run ended: whether its result was merged into the target branch. */
 export function setTaskMerged(db: Db, taskId: string, merged: boolean): void {
   if (db.prepare('UPDATE tasks SET merged_to_target = ? WHERE id = ?').run(merged ? 1 : 0, taskId).changes > 0) {
+    emitStoreChange(db, { taskId, kind: 'task' });
+  }
+}
+
+/** Whether the run reviews the work of its writing nodes (`--no-review` turns it off). */
+export function setTaskReview(db: Db, taskId: string, enabled: boolean): void {
+  if (db.prepare('UPDATE tasks SET review_enabled = ? WHERE id = ?').run(enabled ? 1 : 0, taskId).changes > 0) {
     emitStoreChange(db, { taskId, kind: 'task' });
   }
 }

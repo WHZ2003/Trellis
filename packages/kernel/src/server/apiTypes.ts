@@ -1,5 +1,5 @@
 // Types only: the web app imports this file with `import type`, so nothing here may exist at run time.
-import type { NodeStatus, Owns, Vendor } from '../core/types.js';
+import type { NodeKind, NodeStatus, Owns, Vendor } from '../core/types.js';
 import type { ApprovalKind } from '../graph/human.js';
 import type { StoreChangeKind } from '../store/changes.js';
 import type { StoredEvent } from '../core/types.js';
@@ -18,16 +18,21 @@ export type {
 } from '../memory/types.js';
 export type { Role, RoleView, Route, RoleAutonomy, RoleReview } from '../roles/types.js';
 export type { EntryAction, ProposalAction, EntryEdit } from '../memory/lifecycle.js';
+export type { ReviewRecord, ReviewFinding, ReviewPairStats } from '../review/types.js';
 
 /** What one node read, wrote and was asked to remember. */
 export interface NodeMemoryView { reads: (MemoryRead & { title: string; trust: Trust })[]; written: MemoryEntry[]; cards: MemoryCard[] }
 /** A proposal with the current content of the entries it concerns. */
 export interface ProposalView extends MemoryProposal { entries: MemoryEntry[] }
 
-/** What the page sends to start a task (the same rules as the command line's graph mode). */
+/**
+ * What the page sends to start a task (the same rules as the command line's graph mode). `review`: the cross-vendor
+ * review of the nodes that write code (§10); on unless false (the command line's `--no-review`).
+ */
 export interface NewTaskRequest {
   title?: string; text: string; masterVendor: Vendor; vendors: Vendor[];
   models?: Partial<Record<Vendor, string>>; autonomy?: 'edits' | 'full'; maxParallel?: number; gateFixMax?: number;
+  review?: boolean;
 }
 
 export type TaskStatusName = 'running' | 'done' | 'failed' | 'canceled';
@@ -37,8 +42,9 @@ export interface TaskSummary {
   costUsd: number | null; doneNodes: number; totalNodes: number;
 }
 
+/** `kind`: `review` for a node that reviews the work of its parent (§10), drawn with a `review` edge from that parent. */
 export interface NodeView {
-  id: string; key: string | null; title: string; parentId: string | null; depth: number; role: string;
+  id: string; key: string | null; title: string; parentId: string | null; depth: number; role: string; kind: NodeKind;
   vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; version: number;
   /** A newer version of this node exists. */
   superseded: boolean;

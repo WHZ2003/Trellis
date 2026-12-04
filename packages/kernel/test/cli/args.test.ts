@@ -55,7 +55,7 @@ test('single modes have no graph args', () => {
 
 test('graph mode parses its flags with defaults', () => {
   expect(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human']).graph).toEqual(
-    { master: 'claude', vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480, sessions: 'persistent' });
+    { master: 'claude', vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480, sessions: 'persistent', review: true });
 });
 test.each([
   [['--mode', 'graph', '--no-human', '--model', 'x'], /--claude-model/],
@@ -67,9 +67,10 @@ test.each([
 test('graph mode parses explicit values', () => {
   const g = parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--master', 'codex',
     '--vendors', 'codex', '--codex-model', 'gpt-x', '--max-parallel', '8', '--gate-fix-max', '0',
-    '--task-timeout-min', '35791', '--timeout-min', '30', '--autonomy', 'full']);
+    '--task-timeout-min', '35791', '--timeout-min', '30', '--autonomy', 'full', '--no-review']);
   expect(g.graph).toEqual({
     master: 'codex', vendors: ['codex'], models: { codex: 'gpt-x' }, maxParallel: 8, gateFixMax: 0, taskTimeoutMin: 35791, sessions: 'persistent',
+    review: false,
   });
   expect(g).toMatchObject({ mode: 'graph', timeoutMin: 30, autonomy: 'full' });
   expect(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--vendors', ' codex , claude,codex ',
@@ -170,4 +171,17 @@ test('--memory-model parses for graph and serve and is a usage error when malfor
   }
   expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', '--memory-model', 'claude']))
     .toThrow('--memory-model is only for --mode graph');
+});
+
+test('--no-review sets review false; it is only for graph mode', () => {
+  expect(graph().graph?.review).toBe(true);
+  expect(graph('--no-human').graph?.review).toBe(true);
+  expect(graph('--no-review').graph?.review).toBe(false);
+  expect(graph('--no-human', '--no-review').graph?.review).toBe(false);
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', '--no-review']))
+    .toThrow('--no-review is only for --mode graph');
+  expect(() => graph('--no-review=yes')).toThrow(UsageError);
+  // The graph usage line names it, and says what it does.
+  expect(USAGE).toMatch(/--mode graph \[--no-human\] \[--no-review\]/);
+  expect(USAGE).toContain('--no-review: no cross-vendor review of the nodes that write code');
 });

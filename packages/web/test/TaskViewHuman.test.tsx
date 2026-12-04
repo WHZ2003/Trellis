@@ -13,7 +13,7 @@ afterEach(cleanup);
 
 const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   id, key: id, title: `节点${id}`, parentId: null, depth: 0, role: 'worker', vendor: 'claude', model: null, status: 'running', version: 1,
-  superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
+  kind: 'work', superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
   hasOpenRequest: false, ...over,
 });
 const plan: PlanSpec = { nodes: [{ key: 'api', title: '接口', goal: 'g', deliverables: 'd', doneCommands: ['t'] }] };
@@ -70,7 +70,7 @@ test('the bar offers cancel while running, and the metrics toggle swaps the work
   const metrics = { taskId: 't1', mode: 'graph', status: 'running', durationMs: 1000, error: null, mergedToTarget: false, keptWorktrees: false,
     summary: null, totals: { turns: 1, inputTokens: 2, outputTokens: 3, cachedInputTokens: 0, costUsd: null, toolCalls: 0, fileChanges: 0 },
     counters: { humanNudges: 0, userInterventions: 0, kernelNudges: 0, autoApprovals: 0, askHuman: 0, gateFailures: 0, mergeConflicts: 0,
-      reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 }, memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null }, ownership: { overlaps: 0 }, channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] }, waitCycles: 0, nodes: [] } satisfies GraphMetricsJson;
+      reworks: 0, stalls: 0, replans: 0, nodesAdded: 0 }, memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null }, ownership: { overlaps: 0 }, channels: { asks: 0, answered: 0, refused: 0, failed: 0, provisionalDecisions: 0, repeated: [] }, waitCycles: 0, review: { enabled: false, rounds: 0, flagged: 0, errors: 0, pairs: [] }, nodes: [] } satisfies GraphMetricsJson;
   const api = mount(snap([]), { getMetrics: vi.fn(async () => metrics) });
   expect(await screen.findByRole('button', { name: S.taskBar.cancel })).toBeTruthy();
   const toggle = screen.getByRole('button', { name: S.taskBar.metrics });

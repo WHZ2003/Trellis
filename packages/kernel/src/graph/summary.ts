@@ -4,10 +4,36 @@ import type { GateResult } from '../gate/doneGate.js';
 export const SUMMARY_MAX_CHARS = 6000;
 export const FILES_MAX = 50;
 
-/** `skippedArtefacts`: build artefacts (their roots) the kernel did not commit; present only when there are some. */
+/**
+ * `skippedArtefacts`: build artefacts (their roots) the kernel did not commit; present only when there are some.
+ * `review`: one line on the cross-vendor review of the work (§10), e.g. "Review: passed (another vendor, 2 rounds)";
+ * absent when the work was not reviewed on purpose (review off, a read-only node).
+ */
 export interface ChildReport {
   nodeId: string; key: string; title: string; status: 'done' | 'failed' | 'canceled';
   summary: string; changedFiles: string[]; gate: GateResult | null; error?: string; skippedArtefacts?: string[];
+  review?: string;
+}
+
+/** How a node's review went, as the node runner reports it (see `NodeReview` and `NodeReviewFlag`). */
+export interface ReviewOutcomeLine { outcome: 'pass' | 'flag' | 'error' | 'skipped'; rounds: number; note?: string }
+
+const rounds = (n: number): string => `${n} round${n === 1 ? '' : 's'}`;
+
+/**
+ * The report's review line: who reviewed (`sameVendor`: the reviewer's vendor is the author's) and how it ended; undefined
+ * when the work was not reviewed on purpose. A flag is the review whose problems were not fixed in time, with the
+ * reviewer's evidence.
+ */
+export function reviewLine(r: ReviewOutcomeLine | undefined, sameVendor: boolean): string | undefined {
+  if (!r) return undefined;
+  const who = sameVendor ? 'same vendor' : 'another vendor';
+  switch (r.outcome) {
+    case 'skipped': return undefined;
+    case 'pass': return `Review: passed (${who}, ${rounds(r.rounds)})`;
+    case 'error': return `Review: not completed (${r.note ?? 'unknown error'}); the work was not reviewed`;
+    case 'flag': return `Review: problems found (${who}, ${rounds(r.rounds)}) were not fixed within the fix attempts. The reviewer's last findings:\n${r.note ?? ''}`;
+  }
 }
 
 /** At most FILES_MAX entries, then one "… and N more" entry. */
@@ -18,7 +44,7 @@ export function cappedList(list: string[]): string[] {
 /** Builds the bounded report the parent receives about a finished child. */
 export function buildChildReport(input: {
   node: NodeRecord; finalText?: string; changedFiles: string[]; gate: GateResult | null; error?: string;
-  status: ChildReport['status']; skippedArtefacts?: string[];
+  status: ChildReport['status']; skippedArtefacts?: string[]; review?: string;
 }): ChildReport {
   const text = (input.finalText ?? '').trim();
   let summary = text === '' ? '(no summary was produced)' : text;
@@ -29,5 +55,6 @@ export function buildChildReport(input: {
   };
   if (input.error !== undefined) report.error = input.error;
   if (input.skippedArtefacts?.length) report.skippedArtefacts = cappedList(input.skippedArtefacts);
+  if (input.review !== undefined) report.review = input.review;
   return report;
 }
