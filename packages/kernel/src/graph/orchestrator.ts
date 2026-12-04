@@ -1,10 +1,11 @@
 import type { InterjectResult } from '../adapters/session.js';
 import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../core/types.js';
 import { canTransition, isTerminal } from '../core/stateMachine.js';
-import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
+import { checkPolicy, renderPolicyEvidence } from '../gate/policy.js';
+import { branchName, changedFilesSince, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
 import { capAutonomy, listRoles, roleOrDefault } from '../roles/store.js';
 import { NO_OWNS } from '../registry/types.js';
-import { beat, buildCard, grantLeases, putCard, releaseLeases } from '../registry/store.js';
+import { beat, buildCard, grantLeases, liveLeases, putCard, releaseLeases } from '../registry/store.js';
 import { startMemoryRun, type MemoryRun } from '../memory/service.js';
 import type { Drafter } from '../memory/types.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
@@ -640,6 +641,21 @@ class GraphRun implements StepInHost {
     return capAutonomy(this.input.autonomy, role);
   }
 
+  /** D7: the done gate's permission and ownership check; evidence text, or null when it passes (or does not apply). */
+  private async policyFor(node: NodeRecord): Promise<string | null> {
+    if (node.readOnly || !node.baseCommit) return null;
+    const files = await changedFilesSince(node.cwd, node.baseCommit);
+    const { role } = roleOrDefault(this.db, node.role);
+    const leases = liveLeases(this.db, node.taskId, this.now()).filter((l) => l.kind === 'path');
+    const keyOf = new Map(listNodes(this.db, node.taskId).map((n) => [n.id, n.key ?? n.id.slice(0, 8)]));
+    const violations = checkPolicy({
+      files, writablePaths: role.writablePaths, roleName: role.name, caseInsensitive: process.platform === 'win32',
+      ownPaths: leases.filter((l) => l.nodeId === node.id).map((l) => l.pattern),
+      foreign: leases.filter((l) => l.nodeId !== node.id).map((l) => ({ key: keyOf.get(l.nodeId) ?? l.nodeId, pattern: l.pattern })),
+    });
+    return violations.length === 0 ? null : renderPolicyEvidence(violations, role.name, role.writablePaths);
+  }
+
   /** Starts a run of the child to its gate; refused (false, nothing started) while the child has a run (R10). */
   launch(node: NodeRecord, first: { prompt: string; resume: boolean }): boolean {
     const { input } = this;
@@ -659,6 +675,7 @@ class GraphRun implements StepInHost {
       signal: AbortSignal.any([this.ac.signal, ac.signal]),
       awaitingAnswer: () => this.steps.awaitsAnswer(node.id),
       onEvent: (e) => memory.observe(node.id, e),
+      policy: (n) => this.policyFor(n),
       ...(memory.coreFile ? { systemPromptFile: memory.coreFile } : {}),
       ...(approve ? { approve } : {}),
     }).then((result) => this.queue.push({ kind: 'node', nodeId: node.id, result })));

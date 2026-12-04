@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
-  GitError, abortMerge, addWorktree, branchName, changedFiles, commitAll, deleteBranch, finishMerge,
+  GitError, abortMerge, addWorktree, branchName, changedFiles, changedFilesSince, commitAll, deleteBranch, finishMerge,
   headCommit, inspectRepo, mergeBranch, mergeInProgress, removeWorktree,
 } from '../../src/git/git.js';
 import { cleanupTempRepos, makeTempRepo, tempWorktreePath } from '../helpers/gitRepo.js';
@@ -105,6 +105,27 @@ describe('worktrees, commits and merges', () => {
     fs.writeFileSync(path.join(wt, 'b.txt'), 'b');
     const c = (await commitAll(wt, 'zb')).commit!;
     expect(await changedFiles(wt, r.head!, c)).toEqual(['b.txt', 'z.txt']);
+  });
+
+  test('changedFilesSince includes committed, staged, unstaged and untracked files but not ignored ones, and both paths of a rename', async () => {
+    const r = await makeTempRepo();
+    const wt = tempWorktreePath(r.dir, 'wt since');
+    await addWorktree(r.dir, wt, { branch: 'trellis/t1/since-v1', base: r.head! });
+    const w = (f: string, c: string) => { fs.mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }); fs.writeFileSync(path.join(wt, f), c); };
+    w('old name.txt', 'some content that is long enough to detect a rename\n'.repeat(5));
+    w('tracked.txt', 'one');
+    w('.gitignore', 'ignored.log\n');
+    await commitAll(wt, 'seed');
+    const base = await headCommit(wt);
+    w('committed file.txt', 'c');
+    await commitAll(wt, 'more');
+    g(wt, 'mv', 'old name.txt', 'new name.txt');
+    w('tracked.txt', 'two');
+    w('staged.txt', 's'); g(wt, 'add', 'staged.txt');
+    w("untracked it's.txt", 'u');
+    w('ignored.log', 'x');
+    expect(await changedFilesSince(wt, base)).toEqual(
+      ['committed file.txt', 'new name.txt', 'old name.txt', 'staged.txt', 'tracked.txt', "untracked it's.txt"]);
   });
 
   test('mergeBranch with nothing new returns the current HEAD (R5)', async () => {

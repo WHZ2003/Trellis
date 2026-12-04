@@ -209,3 +209,50 @@ test('a turn that ends while the node awaits an answer leaves it waiting_input w
     cfg({ awaitingAnswer: () => awaiting }));
   expect(again.status).toBe('failed'); // now the gate runs
 });
+
+test('a policy failure sends the evidence back to the same session and counts as a gate attempt', async () => {
+  const node = await mkNode();
+  let i = 0;
+  const exec = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const policy = async (): Promise<string | null> => (i++ === 0 ? 'POLICY EVIDENCE' : null);
+  const r = await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg({ policy }));
+  expect(r.status).toBe('passed');
+  expect(exec.calls).toHaveLength(2);
+  expect(exec.calls[1]!.resume).toBe(true);
+  expect(exec.calls[1]!.prompt.startsWith('[from: kernel]')).toBe(true);
+  expect(exec.calls[1]!.prompt).toContain('POLICY EVIDENCE');
+  expect(getNode(db, node.id)!.gateAttempts).toBe(1);
+  expect(countMetrics(db, taskId).gate_fail).toBe(1);
+  const detail = db.prepare("SELECT detail_json FROM metric_events WHERE kind = 'gate_fail'").get() as { detail_json: string };
+  expect(JSON.parse(detail.detail_json)).toEqual({ check: 'policy' });
+});
+
+test('a failed command gate records check commands', async () => {
+  const node = await mkNode();
+  let i = 0;
+  const exec = scriptedExecutor(async () => (i++ === 0 ? {} : { writes: { 'ok.txt': 'ok' } }));
+  await runNodeUntilGate({ db, exec }, node, { prompt: 'brief', resume: false }, cfg());
+  const detail = db.prepare("SELECT detail_json FROM metric_events WHERE kind = 'gate_fail'").get() as { detail_json: string };
+  expect(JSON.parse(detail.detail_json)).toEqual({ check: 'commands' });
+});
+
+test('the policy runs after the check commands and before the commit', async () => {
+  const node = await mkNode();
+  const exec = scriptedExecutor(async () => ({}));
+  let ran = false;
+  const failing = await runNodeUntilGate({ db, exec }, node, { prompt: 'b', resume: false }, cfg({
+    policy: async () => { ran = true; return null; }, gateFixMax: 0,
+  }));
+  expect(failing.status).toBe('failed');
+  expect(ran).toBe(false); // the gate command fails while ok.txt is missing
+  const node2 = await mkNode();
+  const exec2 = scriptedExecutor(async () => ({ writes: { 'ok.txt': 'ok' } }));
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: node2.cwd, encoding: 'utf8' }).trim();
+  let headAtPolicy = '';
+  const r = await runNodeUntilGate({ db, exec: exec2 }, node2, { prompt: 'b', resume: false }, cfg({
+    policy: async () => { headAtPolicy = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: node2.cwd, encoding: 'utf8' }).trim(); return null; },
+  }));
+  expect(r).toMatchObject({ status: 'passed' });
+  expect(headAtPolicy).toBe(head);
+  expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: node2.cwd, encoding: 'utf8' }).trim()).not.toBe(head);
+});

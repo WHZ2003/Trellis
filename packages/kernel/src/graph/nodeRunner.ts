@@ -132,7 +132,9 @@ type Cfg = { autonomy: Autonomy; mcp?: McpEndpoint; noSubagents: boolean; gateFi
   approve?: ApproveFn;
   /** Passed into each turn: the shared-memory core block file and the consumer of the turn's events. */
   systemPromptFile?: string;
-  onEvent?: (e: AgentEvent) => void };
+  onEvent?: (e: AgentEvent) => void;
+  /** Called after the check commands pass and before the commit; the evidence text (failure) or null (pass). */
+  policy?: (node: NodeRecord) => Promise<string | null> };
 type Finish = (to: 'canceled' | 'failed' | 'paused', error: string, gate: GateResult | null, finalText?: string) => NodeRunResult;
 
 /**
@@ -214,7 +216,18 @@ async function loop(
     const gate = await runGate(current.doneCommands, current.cwd, { timeoutMs: cfg.checkTimeoutMs, signal: cfg.signal });
     state.gate = gate;
     if (cfg.signal.aborted || gate.checks.some((c) => c.canceled)) return stopped(gate);
-    if (gate.passed) {
+    let evidence: string | null = null;
+    let check: 'commands' | 'policy' = 'commands';
+    if (gate.passed && cfg.policy) {
+      try {
+        evidence = await cfg.policy(current);
+      } catch (err) {
+        return finish('failed', `permission check failed: ${err instanceof Error ? err.message : String(err)}`, gate, outcome.finalText);
+      }
+      if (cfg.signal.aborted) return stopped(gate);
+      check = 'policy';
+    }
+    if (gate.passed && evidence === null) {
       let committed: { commit: string | null; skipped: string[] } = { commit: null, skipped: [] };
       if (!current.readOnly) {
         try {
@@ -226,14 +239,14 @@ async function loop(
       return { status: 'passed', finalText: outcome.finalText ?? '', gate, ...committed };
     }
 
-    recordMetric(db, { taskId: node.taskId, nodeId: node.id, kind: 'gate_fail' });
+    recordMetric(db, { taskId: node.taskId, nodeId: node.id, kind: 'gate_fail', detail: { check } });
     const attempts = getNode(db, node.id)?.gateAttempts ?? current.gateAttempts;
     if (attempts >= cfg.gateFixMax) {
       return finish('failed', `gate failed after ${cfg.gateFixMax} fix attempts`, gate, outcome.finalText);
     }
     updateNode(db, node.id, { gateAttempts: attempts + 1 });
     transitionNode(db, node.id, 'running');
-    prompt = tag('kernel', renderFixPrompt(gateEvidence(gate), attempts + 1, cfg.gateFixMax));
+    prompt = tag('kernel', renderFixPrompt(evidence ?? gateEvidence(gate), attempts + 1, cfg.gateFixMax));
     resume = true;
   }
 }

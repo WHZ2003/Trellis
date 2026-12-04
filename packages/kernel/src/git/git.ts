@@ -352,6 +352,26 @@ export async function changedFiles(dir: string, base: string, head = 'HEAD'): Pr
   return out.split('\0').filter((f) => f.length > 0).sort();
 }
 
+/**
+ * Files changed relative to `base`: committed, staged, unstaged and untracked (not ignored); both paths of a rename.
+ * Repo-relative, `/`-separated, de-duplicated and sorted.
+ */
+export async function changedFilesSince(dir: string, base: string): Promise<string[]> {
+  const tracked = await gitOk(dir, ['diff', '--name-status', '-M', '-z', base], `diff against ${base}`);
+  const untracked = await gitOk(dir, ['ls-files', '--others', '--exclude-standard', '-z'], 'list untracked files');
+  const files = new Set<string>();
+  const parts = tracked.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const status = parts[i] ?? '';
+    if (status.length === 0) continue;
+    const paths = status[0] === 'R' || status[0] === 'C' ? 2 : 1; // a rename or copy has an old and a new path
+    for (const p of parts.slice(i + 1, i + 1 + paths)) if (p) files.add(p);
+    i += paths;
+  }
+  for (const f of untracked.split('\0')) if (f) files.add(f);
+  return [...files].sort();
+}
+
 /** Remove a worktree created by Trellis (forced: discards uncommitted changes in it). */
 export async function removeWorktree(repo: string, dir: string): Promise<void> {
   await gitOk(repo, ['worktree', 'remove', '--force', dir], `remove worktree ${dir}`);
