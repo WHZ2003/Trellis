@@ -12,6 +12,7 @@ const metrics: GraphMetricsJson = {
   counters: { humanNudges: 2, userInterventions: 4, kernelNudges: 1, autoApprovals: 0, askHuman: 1, gateFailures: 3, mergeConflicts: 0,
     reworks: 2, stalls: 1, replans: 1, nodesAdded: 5 },
   memory: { hits: 0, recurrences: 0, writes: 0, draftCostUsd: null },
+  ownership: { overlaps: 0 },
   nodes: [
     { nodeId: 'n1', key: 'master', title: '主节点', parentId: null, depth: 0, vendor: 'claude', model: 'opus', version: 1, status: 'done', gateAttempts: 0,
       metrics: { durationMs: 4000, turns: 3, inputTokens: 600, outputTokens: 100, cachedInputTokens: 10, costUsd: 0.5, toolCalls: 4, fileChanges: 0 } },

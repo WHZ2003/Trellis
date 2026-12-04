@@ -4,7 +4,7 @@ import { layoutGraph, NODE_HEIGHT, NODE_WIDTH } from '../src/graph/layout';
 
 const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   id, key: id, title: id, parentId: null, depth: 0, role: 'worker', vendor: 'claude', model: null, status: 'queued', version: 1,
-  superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, costUsd: null, durationMs: null,
+  superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
   hasOpenRequest: false, ...over,
 });
 

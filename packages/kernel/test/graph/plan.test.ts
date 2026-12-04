@@ -85,3 +85,13 @@ test('a plan node with an unknown role is rejected with the list of roles', () =
   expect(r.ok).toBe(false);
   if (!r.ok) expect(r.errors).toContain('Node "api" uses role "ghost", which does not exist; use one of: general-engineer, reviewer.');
 });
+
+test("owns with an absolute path or .. is rejected with the node's key", () => {
+  const abs = validatePlan({ nodes: [{ ...base, owns: { paths: ['/etc/passwd'] } }] }, ctx);
+  expect(abs.ok).toBe(false);
+  if (!abs.ok) expect(abs.errors.join('\n')).toMatch(/node "api".*owns path "\/etc\/passwd"/);
+  const up = validatePlan({ nodes: [{ ...base, owns: { paths: ['../x'], interfaces: ['ok-api'] } }] }, ctx);
+  expect(up.ok).toBe(false);
+  if (!up.ok) expect(up.errors.join('\n')).toMatch(/node "api".*owns path "\.\.\/x"/);
+  expect(validatePlan({ nodes: [{ ...base, owns: { paths: ['src/**'], interfaces: ['auth-api'] } }] }, ctx)).toEqual({ ok: true });
+});

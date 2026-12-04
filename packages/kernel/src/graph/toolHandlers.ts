@@ -2,7 +2,10 @@ import { canTransition } from '../core/stateMachine.js';
 import type { LedgerEntry, NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import type { ToolHandlers, ToolReply } from '../mcp/toolServer.js';
 import type { MemoryRun } from '../memory/service.js';
+import { buildCard, getCard, lookup, putCard } from '../registry/store.js';
+import { cleanOwns } from '../registry/globs.js';
 import { listRoles, listRoutes, resolveVendorModel, roleOrDefault } from '../roles/store.js';
+import type { AgentCard } from '../registry/types.js';
 import { DEFAULT_ROLE } from '../roles/types.js';
 import type { Db } from '../store/db.js';
 import { inTransaction } from '../store/changes.js';
@@ -16,7 +19,7 @@ import {
 } from './human.js';
 import type { Delivery, HumanFlow, Outcome } from './humanFlow.js';
 import { applyRoleDefaults, doneCommandsErrors, validatePlan, type PlanSpec } from './plan.js';
-import { chatAnswer, renderBrief, renderDecision, tag } from './prompts.js';
+import { chatAnswer, renderBrief, renderDecision, renderLookupReply, tag } from './prompts.js';
 import { needsApproval, type GraphLimits } from './scheduler.js';
 
 export interface FinishRequest { outcome: 'done' | 'failed'; summary: string }
@@ -51,6 +54,8 @@ export interface HandlerContext {
    */
   flow: HumanFlow | null;
   notice: (text: string) => void;
+  /** The clock (ms); defaults to Date.now. Tests inject one. */
+  now?: () => number;
   /** Roles whose route was ignored and already noticed in this run. */
   toldRoutes?: Set<string>;
   /** The run's shared memory; without it the memory tools say so and hooks answer nothing. */
@@ -114,8 +119,15 @@ function baseHandlers(ctx: HandlerContext): ToolHandlers {
     memorySearch: async (nodeId, a) => ctx.memory ? ctx.memory.tools.search(nodeId, a) : NO_MEMORY,
     memoryGet: async (nodeId, a) => ctx.memory ? ctx.memory.tools.get(nodeId, a) : NO_MEMORY,
     memoryWrite: async (nodeId, a) => ctx.memory ? ctx.memory.tools.write(nodeId, a) : NO_MEMORY,
+    registryLookup: async (nodeId, a) => registryLookup(ctx, a),
     hook: async (nodeId, body) => ctx.memory ? ctx.memory.hook(nodeId, body) : {},
   };
+}
+
+/** `registry_lookup`: the owner of what the query names, with its card wrapped as data. */
+function registryLookup(ctx: HandlerContext, a: { query: string }): ToolReply {
+  const query = typeof a?.query === 'string' ? a.query : '';
+  return { ok: true, text: renderLookupReply(query, lookup(ctx.db, ctx.taskId, query, (ctx.now ?? Date.now)(), process.platform === 'win32')) };
 }
 
 const NO_MEMORY: ToolReply = { ok: false, text: 'Shared memory is not available in this run.' };
@@ -142,6 +154,7 @@ ${pending}` };
     taskFinish: wrap(h.taskFinish), askHuman: wrap(h.askHuman), reportProgress: wrap(h.reportProgress),
     permission: h.permission,
     memorySearch: wrap(h.memorySearch), memoryGet: wrap(h.memoryGet), memoryWrite: wrap(h.memoryWrite),
+    registryLookup: wrap(h.registryLookup),
     hook: h.hook,
   };
 }
@@ -366,11 +379,14 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
         ctx.notice(`the route of role "${roleName}" points to ${ignoredRoute.vendor}, which this task does not use; it is ignored and the node runs on ${vendor}`);
       }
       const siblings = plan.nodes.filter((o) => o !== spec).map((o) => ({ key: o.key, title: o.title, goal: o.goal }));
+      const { role } = roleOrDefault(db, roleName);
+      const owns = cleanOwns(spec.owns);
       const node = createNode(db, {
         taskId, parentId, role: roleName, vendor, model,
-        brief: renderBrief(spec, siblings, process.platform, roleOrDefault(db, roleName).role), cwd: '',
-        key: spec.key, title: spec.title, depth, readOnly: spec.readOnly ?? false, doneCommands: spec.doneCommands,
+        brief: renderBrief(spec, siblings, process.platform, role), cwd: '',
+        key: spec.key, title: spec.title, depth, readOnly: spec.readOnly ?? false, doneCommands: spec.doneCommands, owns,
       });
+      putCard(db, node, buildCard(node, spec.goal, owns, role));
       idByKey.set(spec.key, node.id);
       addEdge(db, { taskId, from: parentId, to: node.id, kind: 'dispatch' });
       if (fresh) ctx.state.fresh.add(node.id);
@@ -522,8 +538,9 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges
     const created = createNode(db, {
       taskId, parentId: old.parentId, role: changes.role ?? old.role, vendor, model, brief: rerunBrief(old, changes, roleChange(db, old, changes)), cwd: '',
       key: old.key ?? undefined, title: old.title, depth: old.depth, readOnly: old.readOnly,
-      doneCommands: changes.doneCommands ?? old.doneCommands, version: old.version + 1, supersedes: old.id,
+      doneCommands: changes.doneCommands ?? old.doneCommands, version: old.version + 1, supersedes: old.id, owns: old.owns,
     });
+    putCard(db, created, rerunCard(db, old, created, changes.role));
     addEdge(db, { taskId, from: old.parentId!, to: created.id, kind: 'dispatch' });
     // Same dependencies as before, each on the latest version of that node.
     for (const e of listEdges(db, taskId).filter((x) => x.kind === 'depends_on' && x.from === old.id)) {
@@ -535,6 +552,20 @@ function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges
     if (fresh) ctx.state.fresh.add(created.id);
     return transitionNode(db, created.id, 'queued');
   });
+}
+
+/**
+ * A rerun's card: the old card with the new version (a changed role replaces the role skill); built from the title when
+ * the old version has none.
+ */
+function rerunCard(db: Db, old: NodeRecord, created: NodeRecord, newRole: string | undefined): AgentCard {
+  const { role } = roleOrDefault(db, newRole ?? created.role);
+  const fresh = buildCard(created, '', created.owns, role);
+  const card = getCard(db, old.id);
+  if (!card) return fresh;
+  const skills = newRole === undefined || newRole === old.role ? card.skills
+    : [...card.skills.filter((s) => !s.id.startsWith('role:')), ...fresh.skills.filter((s) => s.id.startsWith('role:'))];
+  return { ...card, version: String(created.version), skills };
 }
 
 /** The kernel's line that tells a rerun node its role changed (the old brief's Role section is stale). */

@@ -1,5 +1,5 @@
 // Types only: the web app imports this file with `import type`, so nothing here may exist at run time.
-import type { NodeStatus, Vendor } from '../core/types.js';
+import type { NodeStatus, Owns, Vendor } from '../core/types.js';
 import type { ApprovalKind } from '../graph/human.js';
 import type { StoreChangeKind } from '../store/changes.js';
 import type { StoredEvent } from '../core/types.js';
@@ -46,6 +46,12 @@ export interface NodeView {
   stale: boolean;
   readOnly: boolean; dependsOn: string[]; gateAttempts: number;
   costUsd: number | null; durationMs: number | null; hasOpenRequest: boolean;
+  /** What the node owns. */
+  owns: Owns;
+  /** Keys of the other nodes whose live ownership overlaps this node's. */
+  overlaps: string[];
+  /** The node is working but its status lease ran out: the kernel stopped hearing from it. */
+  lost: boolean;
 }
 
 export interface HumanRequestView {

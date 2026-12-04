@@ -4,12 +4,14 @@ export interface GraphLimits {
   maxDepth: number; maxFanout: number; maxTotalNodes: number; autoMaxFanout: number; autoMaxTotal: number;
   maxParallel: number; gateFixMax: number; stallThreshold: number; maxReplans: number; maxMasterRounds: number;
   planNudges: number; finishNudges: number; checkTimeoutMs: number; barrier: boolean;
+  /** How often the kernel renews the status leases of running nodes (ms). */
+  heartbeatMs: number;
 }
 
 export const DEFAULT_LIMITS: GraphLimits = {
   maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, autoMaxFanout: 4, autoMaxTotal: 8, maxParallel: 2,
   gateFixMax: 2, stallThreshold: 3, maxReplans: 2, maxMasterRounds: 30, planNudges: 2, finishNudges: 2,
-  checkTimeoutMs: 600_000, barrier: true,
+  checkTimeoutMs: 600_000, barrier: true, heartbeatMs: 60_000,
 };
 
 export interface SchedNode {

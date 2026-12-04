@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   id, key: id, title: id, parentId: 'm', depth: 1, role: 'worker', vendor: 'claude', model: null, status: 'running', version: 1,
-  superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, costUsd: null, durationMs: null,
+  superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
   hasOpenRequest: false, ...over,
 });
 const snapshot = (over: { status?: TaskSnapshot['task']['status']; nodes?: NodeView[]; costUsd?: number | null; estimateUsd?: number | null;

@@ -3,10 +3,13 @@ import type { Autonomy, McpEndpoint, NodeRecord, TurnOutcome, Vendor } from '../
 import { canTransition, isTerminal } from '../core/stateMachine.js';
 import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git.js';
 import { capAutonomy, listRoles, roleOrDefault } from '../roles/store.js';
+import { NO_OWNS } from '../registry/types.js';
+import { beat, buildCard, grantLeases, putCard, releaseLeases } from '../registry/store.js';
 import { startMemoryRun, type MemoryRun } from '../memory/service.js';
 import type { Drafter } from '../memory/types.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
 import type { Db } from '../store/db.js';
+import { inTransaction } from '../store/changes.js';
 import {
   createNode, createTask, getNode, listEdges, listNodes, recordMetric, setNodeSession, setTaskGitInfo, setTaskMerged, setTaskStatus,
   transitionNode, updateNode,
@@ -40,6 +43,8 @@ export interface GraphRunInput {
   onControl?: (c: GraphControl, taskId: string) => void;
   /** The drafting model (for the curator); without it no curator runs at the end of the task. */
   drafter?: Drafter;
+  /** The clock (ms) for status and ownership leases; Date.now unless a test injects one. */
+  now?: () => number;
 }
 
 export interface GraphRunResult {
@@ -69,6 +74,10 @@ type TurnKind = 'plan' | 'wake' | 'nudge' | 'replan' | 'conflict' | 'user' | 'hu
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** setTimeout fires at once for delays above 2^31-1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+/** Ownership paths compare without regard to case where the file system does not (Windows). */
+const CASE_INSENSITIVE = process.platform === 'win32';
+/** The master is not in the role library; its card names this role. */
+const ORCHESTRATOR_ROLE = { name: 'orchestrator', title: 'Orchestrator', description: 'Plans the task, coordinates the worker nodes and merges their work.' };
 
 class EventQueue {
   private readonly items: LoopEvent[] = [];
@@ -144,6 +153,8 @@ class GraphRun implements StepInHost {
     (a) => recordMetric(this.db, { taskId: this.taskId, nodeId: a.nodeId, kind: 'user_intervention', detail: { action: a.kind } }));
   /** Sessions being closed (D2); the run waits for them before it returns. */
   private readonly releasing = new Set<Promise<void>>();
+  /** Renews the status leases of the nodes that run (see `heartbeat`). */
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly input: GraphRunInput, private readonly repo: { branch: string; head: string }) {
     this.turns = new TurnScopes(input.db, input.exec, { keep: (r) => this.flow?.keeps(r) ?? false });
@@ -159,6 +170,7 @@ class GraphRun implements StepInHost {
   takeUndelivered(nodeId: string): string[] { return this.turns.executor.takeUndelivered?.(nodeId) ?? []; }
   quarantineMemory(nodeIds: string[]): void { this.memory?.quarantine(nodeIds); }
   private get limits(): GraphLimits { return this.input.limits; }
+  private now(): number { return this.input.now?.() ?? Date.now(); }
   /** The kernel's own approvals (replan, final merge) belong to the run, not to a node's turn. */
   private get kernelAsks(): HumanContext { return { taskId: this.taskId, nodeId: null, signal: this.ac.signal }; }
 
@@ -186,6 +198,7 @@ class GraphRun implements StepInHost {
       }
     } finally {
       clearTimeout(timer);
+      this.stopHeartbeat();
       this.input.signal.removeEventListener('abort', onAbort);
       await this.releaseAll();
       await this.host?.close().catch(() => undefined);
@@ -248,6 +261,7 @@ class GraphRun implements StepInHost {
     this.masterBranch = branchName(task.id, 'master', 1);
     await ws.create(master.id, dir, this.masterBranch, repo.head);
     updateNode(db, master.id, { branch: this.masterBranch, baseCommit: repo.head });
+    putCard(db, master, buildCard(master, '', NO_OWNS, ORCHESTRATOR_ROLE));
     this.stall = new StallWatch(db, task.id, master.id, this.limits);
     this.merges = new ChildMerges({ db, taskId: task.id }, (child, report) => this.childMerged(child, report));
     this.flow = input.human.headless ? null : new HumanFlow(db, task.id, this.ac.signal, (e) => this.queue.push(e));
@@ -260,11 +274,70 @@ class GraphRun implements StepInHost {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
       masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, state: this.state,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
-      toldRoutes: new Set(), memory: this.memory,
+      toldRoutes: new Set(), memory: this.memory, now: () => this.now(),
     };
     this.host = await input.startTools(createToolHandlers(this.handlers));
     this.plannerEndpoint = this.host.register(master.id, 'planner');
     for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, master.id, s);
+    this.heartbeat();
+    if (this.limits.heartbeatMs > 0) this.heartbeatTimer = setInterval(() => this.heartbeat(), Math.min(this.limits.heartbeatMs, MAX_TIMER_MS));
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
+  /**
+   * Renews the status lease of the master and of every child with a run in flight. The master counts while the run is
+   * live, not only while it has a turn: it works as long as the kernel waits for its children. A node that stops being
+   * renewed (the kernel died or hung) reads as lost once its lease runs out.
+   */
+  private heartbeat(): void {
+    try {
+      const nodes = [this.masterId, ...this.runs.keys()].flatMap((id) => {
+        const n = getNode(this.db, id);
+        return n && !isTerminal(n.status) ? [n] : [];
+      });
+      beat(this.db, nodes, this.now());
+    } catch { /* a failing heartbeat must not break the run; the lease just runs out */ }
+  }
+
+  /** Gives the node a fresh status lease and its ownership leases; each overlap with a live lease is told once and counted. */
+  private claim(node: NodeRecord): void {
+    try {
+      const at = this.now();
+      const found = inTransaction(this.db, () => {
+        beat(this.db, [node], at);
+        return grantLeases(this.db, node, at, CASE_INSENSITIVE);
+      });
+      const keyOf = (id: string): string => { const n = getNode(this.db, id); return n?.key ?? id.slice(0, 8); };
+      for (const o of found) {
+        const a = keyOf(o.nodeA);
+        const b = keyOf(o.nodeB);
+        recordMetric(this.db, { taskId: this.taskId, nodeId: o.nodeB, kind: 'ownership_overlap',
+          detail: { nodeA: a, nodeB: b, kind: o.kind, patternA: o.patternA, patternB: o.patternB } });
+        this.notice(`Nodes "${a}" and "${b}" both claim ${o.patternA} / ${o.patternB}; one of them may undo the other's work. Pause or revert one of them, or let them finish and check the merge.`);
+      }
+    } catch (e) {
+      this.notice(`Trellis could not record the ownership of node ${node.key ?? node.id.slice(0, 8)}: ${errText(e)}`);
+    }
+  }
+
+  /** Ends the ownership of every node that is over (failed, canceled, done or reverted); releasing twice does nothing. */
+  private releaseEnded(): void {
+    try {
+      const at = this.now();
+      for (const n of listNodes(this.db, this.taskId)) if (isTerminal(n.status)) releaseLeases(this.db, n.id, at);
+    } catch { /* leases of a lost node stop counting anyway */ }
+  }
+
+  /** The task is over: no lease of it stays open. */
+  private releaseTaskLeases(): void {
+    try {
+      const at = this.now();
+      for (const n of listNodes(this.db, this.taskId)) releaseLeases(this.db, n.id, at);
+    } catch { /* nothing more can be done */ }
   }
 
   /** The loop is over: controls still pending are refused, and so is every later one; node requests expire. */
@@ -397,6 +470,7 @@ class GraphRun implements StepInHost {
    * word first (whatever the barrier), else with the reports, else nudge it to finish unless it waits for the user.
    */
   private async step(): Promise<Ending | null> {
+    this.releaseEnded();
     if (!this.masterTurn) {
       const conflict = await this.merges!.drain();
       if (conflict) {
@@ -404,6 +478,7 @@ class GraphRun implements StepInHost {
         if (ending) return ending;
       }
     }
+    this.releaseEnded(); // a merge that just finished made its child `done`: its ownership ends before the next nodes claim theirs
     if (!this.ac.signal.aborted) {
       for (const [id, message] of this.reopenQueue.splice(0)) this.reopen(id, message);
       for (const id of readyToStart(this.schedNodes(), this.limits.maxParallel)) await this.startNode(id);
@@ -572,6 +647,7 @@ class GraphRun implements StepInHost {
       this.notice(`Trellis internal error: node ${node.key ?? node.id} already has a run; no second run was started`);
       return false;
     }
+    this.claim(node);
     const mcp = this.host!.register(node.id, 'worker');
     const ac = new AbortController();
     this.runAcs.set(node.id, ac);
@@ -629,6 +705,7 @@ class GraphRun implements StepInHost {
     setTaskMerged(this.db, this.taskId, false);
     setTaskStatus(this.db, this.taskId, status, error);
     await this.releaseAll();
+    this.releaseTaskLeases();
     // A canceled or stopped task gets no curator; a failed one does (interactive runs only).
     await this.memory?.end({ interactive: !this.input.human.headless, canceled: ending.kind === 'stop' });
     return this.result(status, { error, summary, mergedToTarget: false, keptWorktrees: this.ws?.keptWorktrees ?? false });
@@ -664,6 +741,7 @@ class GraphRun implements StepInHost {
     setTaskMerged(db, this.taskId, problem === null);
     setTaskStatus(db, this.taskId, 'done');
     this.closeOpenNodes('canceled'); // nothing is left open after a done finish; this releases the endpoints
+    this.releaseTaskLeases();
     await this.releaseAll();
     await this.memory?.end({ interactive: !this.input.human.headless, canceled: false });
     return this.result('done', { summary, mergedToTarget: problem === null, keptWorktrees: this.ws!.keptWorktrees });

@@ -1,4 +1,5 @@
-import type { Vendor } from '../core/types.js';
+import type { Owns, Vendor } from '../core/types.js';
+import { ownsErrors } from '../registry/globs.js';
 import { DEFAULT_ROLE, type Role } from '../roles/types.js';
 
 export interface PlanNodeSpec {
@@ -6,6 +7,8 @@ export interface PlanNodeSpec {
   resources?: string; boundaries?: string;
   doneCommands: string[]; dependsOn?: string[]; readOnly?: boolean;
   vendor?: Vendor; model?: string; role?: string;
+  /** What the node owns: repo-relative path globs and interface tags (each at most 20). */
+  owns?: Partial<Owns>;
 }
 export interface PlanSpec { nodes: PlanNodeSpec[]; notes?: string }
 export interface PlanLimits { maxDepth: number; maxFanout: number; maxTotalNodes: number; vendors: readonly Vendor[] }
@@ -64,6 +67,7 @@ export function validatePlan(plan: PlanSpec, ctx: PlanContext): { ok: true } | {
       if (o[f] !== undefined && typeof o[f] !== 'string') shape.push(`${label}: ${f} must be a text.`);
     }
     if (o.readOnly !== undefined && typeof o.readOnly !== 'boolean') shape.push(`${label}: readOnly must be true or false.`);
+    shape.push(...ownsErrors(label, o.owns));
     clean.push(node);
   });
   const notes = (plan as { notes?: unknown }).notes;

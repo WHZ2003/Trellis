@@ -17,7 +17,7 @@ afterEach(cleanup);
 
 const node = (over: Partial<NodeView> = {}): NodeView => ({
   id: 'n1', key: 'k1', title: '写测试', parentId: 'm', depth: 1, role: 'worker', vendor: 'codex', model: 'gpt-5', status: 'running',
-  version: 1, superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, costUsd: null,
+  version: 1, superseded: false, stale: false, readOnly: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
   durationMs: null, hasOpenRequest: false, ...over,
 });
 const master = node({ id: 'm', key: 'm', title: '主控', parentId: null, depth: 0, vendor: 'claude', model: null });

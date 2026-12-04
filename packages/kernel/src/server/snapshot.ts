@@ -2,6 +2,7 @@ import type { NodeRecord, TaskRecord, Vendor } from '../core/types.js';
 import { estimatePlanUsd } from '../graph/estimate.js';
 import type { ApprovalKind } from '../graph/human.js';
 import type { PlanSpec } from '../graph/plan.js';
+import { listOverlaps, statusRecord } from '../registry/store.js';
 import { countEntries } from '../memory/store.js';
 import type { Db } from '../store/db.js';
 import { getTask, listEdges, listHumanRequests, listNodes, listTasks, type HumanRequestRecord } from '../store/repo.js';
@@ -96,6 +97,13 @@ export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapsho
   const dependsOn = new Map<string, string[]>();
   for (const e of edges) if (e.kind === 'depends_on') dependsOn.set(e.from, [...(dependsOn.get(e.from) ?? []), e.to]);
   const stale = staleIds(nodes, dependsOn);
+  const nowMs = Date.now();
+  const keyOf = new Map(nodes.map((n) => [n.id, n.key ?? n.id.slice(0, 8)]));
+  const overlaps = new Map<string, Set<string>>();
+  for (const o of listOverlaps(db, taskId, nowMs)) {
+    (overlaps.get(o.nodeA) ?? overlaps.set(o.nodeA, new Set()).get(o.nodeA)!).add(keyOf.get(o.nodeB)!);
+    (overlaps.get(o.nodeB) ?? overlaps.set(o.nodeB, new Set()).get(o.nodeB)!).add(keyOf.get(o.nodeA)!);
+  }
   const withRequest = new Set(open.flatMap((r) => (r.nodeId === null ? [] : [r.nodeId])));
 
   const views: NodeView[] = nodes.map((n) => {
@@ -104,7 +112,8 @@ export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapsho
     return { id: n.id, key: n.key, title: n.title, parentId: n.parentId, depth: n.depth, role: n.role, vendor: n.vendor,
       model: n.model, status: n.status, version: n.version, superseded: superseded.has(n.id), stale: stale.has(n.id),
       readOnly: n.readOnly, dependsOn: dependsOn.get(n.id) ?? [], gateAttempts: n.gateAttempts,
-      costUsd: s?.costUsd ?? null, durationMs: s ? end - Date.parse(s.firstAt!) : null, hasOpenRequest: withRequest.has(n.id) };
+      costUsd: s?.costUsd ?? null, durationMs: s ? end - Date.parse(s.firstAt!) : null, hasOpenRequest: withRequest.has(n.id),
+      owns: n.owns, overlaps: [...(overlaps.get(n.id) ?? [])], lost: statusRecord(db, n, nowMs).lost };
   });
   const cost = sum(views.map((v) => v.costUsd));
   return {

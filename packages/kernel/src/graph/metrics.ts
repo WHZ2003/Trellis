@@ -16,6 +16,7 @@ export interface GraphMetricsJson {
   counters: { humanNudges: number; userInterventions: number; kernelNudges: number; autoApprovals: number; askHuman: number; gateFailures: number;
     mergeConflicts: number; reworks: number; stalls: number; replans: number; nodesAdded: number };
   memory: { hits: number; recurrences: number; writes: number; draftCostUsd: number | null };
+  ownership: { overlaps: number };
   nodes: { nodeId: string; key: string | null; title: string; parentId: string | null; depth: number; vendor: string;
     model: string | null; version: number; status: NodeStatus; gateAttempts: number; metrics: NodeMetrics }[];
 }
@@ -89,6 +90,7 @@ export function computeGraphMetrics(db: Db, result: MetricsSource, startedAtMs: 
       hits: n('memory_hit'), recurrences: n('memory_recurrence'), writes: n('memory_write'),
       draftCostUsd: result.taskId === '' ? null : memoryDraftCost(db, result.taskId),
     },
+    ownership: { overlaps: n('ownership_overlap') },
     nodes,
   };
 }
