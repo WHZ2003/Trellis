@@ -7,7 +7,7 @@ import { ChangesTab } from './ChangesTab';
 import { NodeMemoryTab } from '../memory/NodeMemoryTab';
 import { useRoles } from '../roles/useRoles';
 import { useNodeMemory } from '../memory/useMemory';
-import { Conversation } from './Conversation';
+import { Conversation, type NodeNameFn } from './Conversation';
 
 export type PanelApi = Pick<Api, 'roles' | 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'> & Partial<Pick<Api, 'setFindingVerdict'>>;
 /** The pinned second conversation; its state lives in the task view. */
@@ -20,9 +20,9 @@ const vendorLabel = (v: NodeView['vendor']): string => (v === 'fake' ? 'fake' : 
 
 function NodeColumn(props: {
   api: PanelApi; taskId: string; node: NodeView; taskRunning: boolean; requests: HumanRequestView[]; pin: PinControl;
-  renderRequest?: (request: HumanRequestView) => ReactNode;
+  nodeName: NodeNameFn; renderRequest?: (request: HumanRequestView) => ReactNode;
 }) {
-  const { api, node, taskRunning, requests, pin, renderRequest } = props;
+  const { api, node, taskRunning, requests, pin, nodeName, renderRequest } = props;
   const [tab, setTab] = useState<Tab>('conversation');
   const [draft, setDraft] = useState<Draft>({ role: node.role, model: node.model ?? '' });
   const choices = node.vendor === 'claude' ? MODEL_CHOICES.claude : [];
@@ -41,8 +41,8 @@ function NodeColumn(props: {
           <h3 className="node-header-title">{node.title}</h3>
           <span className="vendor-mark">{vendorLabel(node.vendor)}</span>
           <span className={`status-tag status-${node.status}`}><span className="status-dot" aria-hidden="true" />{S.node.status[node.status]}</span>
-          {node.parentId === null && <span className="node-badge">{S.panel.master}</span>}
-          {node.kind === 'review' && <span className="node-badge">{S.node.review}</span>}
+          {node.parentId === null && <span className="node-badge" title={S.panel.master}>{S.panel.master}</span>}
+          {node.kind === 'review' && <span className="node-badge" title={S.node.review}>{S.node.review}</span>}
           <button type="button" className="btn btn-quiet" onClick={() => (pinned ? pin.onUnpin() : pin.onPin(node.id))}>
             {pinned ? S.panel.unpin : S.panel.pin}
           </button>
@@ -81,7 +81,7 @@ function NodeColumn(props: {
       </div>
       {TABS.filter((t) => t === 'conversation' || t === tab).map((t) => (
         <div key={t} role="tabpanel" id={`tabpanel-${node.id}-${t}`} aria-labelledby={`tab-${node.id}-${t}`} className="tabpanel" hidden={tab !== t}>
-          {t === 'conversation' && <Conversation api={api} nodeId={node.id} cards={memory.data?.cards ?? []} onRemember={onRemember} onCardsChanged={memory.reload} />}
+          {t === 'conversation' && <Conversation api={api} nodeId={node.id} cards={memory.data?.cards ?? []} onRemember={onRemember} onCardsChanged={memory.reload} nodeName={nodeName} />}
           {t === 'changes' && <ChangesTab api={api} nodeId={node.id} />}
           {t === 'memory' && <NodeMemoryTab data={memory.data} error={memory.error} />}
         </div>
@@ -103,12 +103,16 @@ export function NodePanel(props: {
   const node = selectedId === null ? undefined : snapshot.nodes.find((n) => n.id === selectedId);
   const pinnedNode = pin.pinnedId === null || pin.pinnedId === selectedId ? undefined : snapshot.nodes.find((n) => n.id === pin.pinnedId);
   if (!node && !pinnedNode) return <p className="muted placeholder">{S.taskView.panelPlaceholder}</p>;
+  const nodeName: NodeNameFn = (id) => {
+    const n = snapshot.nodes.find((x) => x.id === id);
+    return n === undefined ? undefined : n.key ?? n.title;
+  };
 
   return (
     <div className="node-panel">
       {node
         ? <NodeColumn key={node.id} api={api} taskId={snapshot.task.id} node={node} taskRunning={snapshot.task.status === 'running' && snapshot.live}
-            requests={snapshot.requests.filter((r) => r.nodeId === node.id)} pin={pin} {...(renderRequest ? { renderRequest } : {})} />
+            requests={snapshot.requests.filter((r) => r.nodeId === node.id)} pin={pin} nodeName={nodeName} {...(renderRequest ? { renderRequest } : {})} />
         : <p className="muted placeholder node-column">{S.taskView.panelPlaceholder}</p>}
       {pinnedNode && (
         <section className="node-column pinned-column" aria-label={S.panel.pinnedTitle(pinnedNode.title)}>
@@ -119,7 +123,7 @@ export function NodePanel(props: {
               <button type="button" className="btn btn-quiet" onClick={pin.onUnpin}>{S.panel.unpin}</button>
             </div>
           </header>
-          <Conversation key={pinnedNode.id} api={api} nodeId={pinnedNode.id} />
+          <Conversation key={pinnedNode.id} api={api} nodeId={pinnedNode.id} nodeName={nodeName} />
         </section>
       )}
     </div>

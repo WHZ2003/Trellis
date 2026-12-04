@@ -229,6 +229,16 @@ test('R1: node memory reloads for a memory change of project level, its task or 
   await waitFor(() => expect(a.getNodeMemory).toHaveBeenCalledTimes(4));
 });
 
+test("a review card in the conversation names the review node by its key from the snapshot, not by its id", async () => {
+  const reviewer = node({ id: '70d8e0fc-1111-2222-3333-444455556666', key: 'k1-review', title: 'Review: 写测试', parentId: 'n1', depth: 2, kind: 'review' });
+  const a = api();
+  a.getEvents.mockImplementation(async () => ({ events: [{ seq: 1, at: '2026-01-01T00:00:00Z', event: {
+    kind: 'review' as const, reviewId: 'r1', round: 1, outcome: 'pass' as const, reviewNodeId: reviewer.id, findings: [], addedFiles: [] } }], nextAfter: null }));
+  render(<NodePanel api={a} snapshot={snapshot([master, node(), reviewer])} selectedId="n1" pin={noPin} />);
+  expect(await screen.findByText(S.review.summary(S.review.verdict.pass, 1, 'k1-review'))).toBeTruthy();
+  expect(screen.queryByText(/70d8e0fc/)).toBeNull();
+});
+
 test('the header names what the node owns, and a review node shows its badge and only a message box', () => {
   const owner = node({ owns: { paths: ['src/auth/**'], interfaces: ['auth-api'] } });
   const { unmount } = render(<NodePanel api={api()} snapshot={snapshot([master, owner])} selectedId="n1" pin={noPin} />);

@@ -26,9 +26,12 @@ export function TopBar(props: {
   );
 }
 
-/** Done and total nodes of a task as the bar counts them: the master (no parent) and superseded versions are left out. */
+/**
+ * Done and total nodes of a task as the bar counts them: the master (no parent), superseded versions and review nodes
+ * (they check a node's work, they are not work of their own) are left out.
+ */
 export function countProgress(nodes: NodeView[]): { done: number; total: number } {
-  const counted = nodes.filter((n) => n.parentId !== null && !n.superseded);
+  const counted = nodes.filter((n) => n.parentId !== null && !n.superseded && n.kind !== 'review');
   return { done: counted.filter((n) => n.status === 'done').length, total: counted.length };
 }
 

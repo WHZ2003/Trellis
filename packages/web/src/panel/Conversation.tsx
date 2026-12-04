@@ -90,8 +90,12 @@ function RememberButton({ text, seq, onRemember }: { text: string; seq: number; 
 type RememberFn = (text: string, seq: number) => void | Promise<void>;
 
 type VerdictFn = Api['setFindingVerdict'];
+/** The display name of a node of the task (its key), when it is known. */
+export type NodeNameFn = (id: string) => string | undefined;
 
-function Item({ item, onRemember, setVerdict }: { item: ConversationItem; onRemember?: RememberFn | undefined; setVerdict?: VerdictFn | undefined }) {
+function Item({ item, onRemember, setVerdict, nodeName }: {
+  item: ConversationItem; onRemember?: RememberFn | undefined; setVerdict?: VerdictFn | undefined; nodeName?: NodeNameFn | undefined;
+}) {
   switch (item.type) {
     case 'prompt':
       return (
@@ -104,7 +108,8 @@ function Item({ item, onRemember, setVerdict }: { item: ConversationItem; onReme
       );
     case 'text': return <div className="conv-text">{item.text}</div>;
     case 'tool': return <ToolItem item={item} />;
-    case 'review': return <ReviewCard event={item.event} {...(setVerdict ? { api: { setFindingVerdict: setVerdict } } : {})} />;
+    case 'review':
+      return <ReviewCard event={item.event} reviewer={nodeName?.(item.event.reviewNodeId)} {...(setVerdict ? { api: { setFindingVerdict: setVerdict } } : {})} />;
     case 'channel': {
       const e = item.event;
       const C = S.conversation.channel;
@@ -159,9 +164,9 @@ function placeCards(items: ConversationItem[], cards: MemoryCard[]): Map<number,
 type EventsApi = Pick<Api, 'getEvents'> & Partial<Pick<Api, 'setFindingVerdict'>>;
 /**
  * Cards and "remember this" need the card actions: passing `cards` requires an api that can save and ignore them
- * (and without `cards` none show).
+ * (and without `cards` none show). `nodeName` names other nodes the conversation mentions (a review's review node).
  */
-export type ConversationProps = { nodeId: string; onCardsChanged?: () => void } & (
+export type ConversationProps = { nodeId: string; onCardsChanged?: () => void; nodeName?: NodeNameFn } & (
   | { api: EventsApi; cards?: undefined; onRemember?: RememberFn }
   | { api: EventsApi & Pick<Api, 'saveCard' | 'ignoreCard'>; cards: MemoryCard[]; onRemember: RememberFn });
 
@@ -170,7 +175,7 @@ export type ConversationProps = { nodeId: string; onCardsChanged?: () => void } 
  * "show earlier" button or by scrolling to the top. Stays at the bottom while new events arrive.
  */
 export function Conversation(props: ConversationProps) {
-  const { nodeId, onRemember, onCardsChanged } = props;
+  const { nodeId, onRemember, onCardsChanged, nodeName } = props;
   const api = props.api;
   const cardActions = props.cards !== undefined && 'saveCard' in api && 'ignoreCard' in api
     ? { saveCard: api.saveCard, ignoreCard: api.ignoreCard } : null;
@@ -210,7 +215,7 @@ export function Conversation(props: ConversationProps) {
       )}
       {items.map((item) => (
         <Fragment key={item.seq}>
-          <Item item={item} onRemember={onRemember} setVerdict={api.setFindingVerdict} />
+          <Item item={item} onRemember={onRemember} setVerdict={api.setFindingVerdict} nodeName={nodeName} />
           {renderCards(item.seq)}
         </Fragment>
       ))}

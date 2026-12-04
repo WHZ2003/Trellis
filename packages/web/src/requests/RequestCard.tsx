@@ -50,7 +50,9 @@ export function RequestCard(props: { api: Pick<Api, 'respond'>; request: HumanRe
 
   return (
     <div className="request-card">
-      {request.approvalKind !== null && <span className="node-badge">{S.requests.approvalKind[request.approvalKind]}</span>}
+      {request.approvalKind !== null && (
+        <span className="node-badge" title={S.requests.approvalKind[request.approvalKind]}>{S.requests.approvalKind[request.approvalKind]}</span>
+      )}
       <p className="request-text">{field(request.detail, 'text')}</p>
       <div className="form-actions">
         <button type="button" className="btn" disabled={off} onClick={() => void submit({ approved: false })}>{S.requests.reject}</button>

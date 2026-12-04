@@ -92,6 +92,15 @@ test('overlap and lost badges name the other node', () => {
   expect(screen.getByText(S.node.lost)).toBeTruthy();
 });
 
+test('every badge carries its full text as a tooltip, for when the card cuts it short', () => {
+  const keys = ['a-very-long-node-key-one', 'a-very-long-node-key-two', 'a-very-long-node-key-three'];
+  const { container } = show(node({ overlaps: keys, lost: true, stale: true, hasOpenRequest: true, version: 3, kind: 'review' }));
+  const badges = [...container.querySelectorAll('.node-badge')];
+  expect(badges).toHaveLength(6);
+  for (const b of badges) expect(b.getAttribute('title')).toBe(b.textContent);
+  expect(badges.some((b) => b.getAttribute('title') === S.node.overlap(keys))).toBe(true);
+});
+
 test('a plain node has none of these badges', () => {
   show(node());
   expect(screen.queryByText(S.node.review)).toBeNull();

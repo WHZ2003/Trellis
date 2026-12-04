@@ -11,6 +11,11 @@ export interface NodeCardProps {
   onToggle(id: string): void;
 }
 
+/** A badge on the card; too long for it, the text ends in an ellipsis and the tooltip has it whole. */
+function Badge({ text, warn = false }: { text: string; warn?: boolean }) {
+  return <span className={warn ? 'node-badge node-badge-warn' : 'node-badge'} title={text}>{text}</span>;
+}
+
 /** One task node: vendor-coloured left border, status dot and label, badges. Pure markup; React Flow handles are added by the graph. */
 export function NodeCard({ node, hasChildren, collapsed, selected, onSelect, onToggle }: NodeCardProps) {
   const label = S.node.status[node.status];
@@ -28,12 +33,12 @@ export function NodeCard({ node, hasChildren, collapsed, selected, onSelect, onT
         <span className="node-status"><span className="status-dot" aria-hidden="true" />{label}</span>
         <span className="node-badges">
           <span className="node-cost">{S.node.cost(node.costUsd)}</span>
-          {node.version > 1 && <span className="node-badge">{S.node.version(node.version)}</span>}
-          {node.stale && <span className="node-badge node-badge-warn">{S.node.stale}</span>}
-          {node.kind === 'review' && <span className="node-badge">{S.node.review}</span>}
-          {node.lost && <span className="node-badge node-badge-warn">{S.node.lost}</span>}
-          {node.overlaps.length > 0 && <span className="node-badge node-badge-warn">{S.node.overlap(node.overlaps)}</span>}
-          {node.hasOpenRequest && <span className="node-badge node-badge-warn">{S.node.openRequest}</span>}
+          {node.version > 1 && <Badge text={S.node.version(node.version)} />}
+          {node.stale && <Badge text={S.node.stale} warn />}
+          {node.kind === 'review' && <Badge text={S.node.review} />}
+          {node.lost && <Badge text={S.node.lost} warn />}
+          {node.overlaps.length > 0 && <Badge text={S.node.overlap(node.overlaps)} warn />}
+          {node.hasOpenRequest && <Badge text={S.node.openRequest} warn />}
         </span>
       </button>
       {hasChildren && (

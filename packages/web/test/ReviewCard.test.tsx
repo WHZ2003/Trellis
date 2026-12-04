@@ -31,6 +31,12 @@ test('a review card lists confirmed red flags with their check output and commen
   expect(screen.getByText('test/a.spec.ts')).toBeTruthy();
 });
 
+test('the review node is named by the name it is given, else by its id', () => {
+  render(<ReviewCard event={event()} reviewer="adder-review" />);
+  expect(screen.getByText(S.review.summary(S.review.verdict.flag, 2, 'adder-review'))).toBeTruthy();
+  expect(screen.queryByText(/rv-node/)).toBeNull();
+});
+
 test('agent text is shown as plain text, never as markup', () => {
   const { container } = render(<ReviewCard event={event({ findings: [{ ...comment, title: '<img src=x onerror=alert(1)>' }] })} />);
   expect(container.querySelector('img')).toBeNull();

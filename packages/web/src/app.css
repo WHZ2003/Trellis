@@ -91,7 +91,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .status-waiting_input .status-dot, .status-stalled .status-dot, .status-paused .status-dot { background: var(--status-waiting); }
 .status-waiting_input .node-status { color: var(--status-waiting); font-weight: 600; }
 .node-badges { display: flex; flex-wrap: wrap; gap: 3px; color: var(--text-muted); }
-.node-badge { padding: 0 4px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; line-height: 16px; }
+.node-badge { padding: 0 4px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; line-height: 16px;
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-badge-warn { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
 .node-toggle { position: absolute; right: 2px; top: 2px; width: 18px; height: 18px; padding: 0; line-height: 1; border: 1px solid var(--border);
   border-radius: 50%; background: var(--surface-2); cursor: pointer; font-size: 12px; }

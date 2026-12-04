@@ -47,15 +47,18 @@ function RedFinding(props: { finding: Finding; index: number; reviewId: string; 
   );
 }
 
-/** One review round on the reviewed node: the verdict, the confirmed red flags, the comments and the files the reviewer added. */
-export function ReviewCard(props: { event: ReviewEvent; api?: Pick<Api, 'setFindingVerdict'> }) {
+/**
+ * One review round on the reviewed node: the verdict, the confirmed red flags, the comments and the files the reviewer
+ * added. `reviewer` names the review node (its key, from the snapshot); without it the node's id stands in.
+ */
+export function ReviewCard(props: { event: ReviewEvent; api?: Pick<Api, 'setFindingVerdict'>; reviewer?: string | undefined }) {
   const { event: e, api } = props;
   const indexed = e.findings.map((f, index) => ({ f, index }));
   const reds = indexed.filter(({ f }) => f.severity === 'red' && f.confirmed === true);
   const comments = indexed.filter(({ f }) => !(f.severity === 'red' && f.confirmed === true));
   return (
     <section className={`review-card review-${e.outcome}`} aria-label={R.label}>
-      <p className="review-summary">{R.summary(R.verdict[e.outcome], e.round, e.reviewNodeId)}</p>
+      <p className="review-summary">{R.summary(R.verdict[e.outcome], e.round, props.reviewer ?? e.reviewNodeId)}</p>
       {e.outcome === 'error' && <p className="notice notice-warn">{R.errorNote(e.error ?? '')}</p>}
       {reds.length > 0 && (
         <section aria-label={R.redTitle}>

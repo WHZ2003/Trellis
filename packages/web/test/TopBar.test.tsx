@@ -33,6 +33,17 @@ test('progress counts done over total, without the master and without superseded
   expect(countProgress([])).toEqual({ done: 0, total: 0 });
 });
 
+test('progress leaves review nodes out', () => {
+  const nodes = [
+    node('m', { parentId: null, status: 'running' }),
+    node('a', { status: 'done' }),
+    node('a-review', { parentId: 'a', kind: 'review', status: 'done' }),
+    node('b', { status: 'running' }),
+    node('b-review', { parentId: 'b', kind: 'review', status: 'running' }),
+  ];
+  expect(countProgress(nodes)).toEqual({ done: 1, total: 2 });
+});
+
 test('the bar shows title, progress from the nodes, spent over estimate', () => {
   const nodes = [node('m', { parentId: null, status: 'done' }), node('a', { status: 'done' }), node('b')];
   render(<TaskTopBar snapshot={snapshot({ nodes })} api={{ cancelTask: vi.fn() }} onBack={() => {}} />);
