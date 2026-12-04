@@ -17,7 +17,8 @@ export interface Availability { pause: boolean; resume: boolean; message: boolea
 
 // A child waiting for an answer is not running: the kernel refuses to pause it (F10).
 const PAUSABLE = new Set(['running', 'verifying']);
-// A canceled child (reverted by the user) can be brought back as a new version (F3).
+// A canceled child (reverted by the user) can be brought back as a new version (F3). A delegating node is also rerun
+// while it is `running`, its usual state while it waits for its sub-nodes (the kernel refuses while it is finishing).
 const RERUNNABLE = new Set(['failed', 'done', 'paused', 'canceled']);
 const REVERTABLE = new Set(['running', 'paused', 'failed', 'verifying']);
 
@@ -36,7 +37,7 @@ export function actionAvailability(node: NodeView, taskRunning: boolean): Availa
     pause: !master && !node.mayDelegate && PAUSABLE.has(node.status),
     resume: !master && !node.mayDelegate && node.status === 'paused',
     message: master || node.status !== 'canceled',
-    rerun: !master && RERUNNABLE.has(node.status),
+    rerun: !master && (RERUNNABLE.has(node.status) || (node.mayDelegate && node.status === 'running')),
     revert: !master && REVERTABLE.has(node.status),
   };
 }
@@ -171,8 +172,10 @@ export function Actions(props: { api: Pick<Api, 'nodeAction'>; node: NodeView; t
         <label className="field"><span>{S.actions.message}</span>
           <textarea rows={2} value={message} placeholder={S.actions.messagePlaceholder} disabled={!can.message}
             onChange={(e) => setMessage(e.target.value)} /></label>
-        {/* D3: only a child takes the message into its turn in flight; the master hears it at its next turn (R10). */}
-        {!master && (node.status === 'running' || node.status === 'needs_attention') && <p className="muted">{S.actions.interjectHint}</p>}
+        {/* D3: only a child takes the message into its turn in flight; the master, and a node that delegates (D9), hear it
+            at their next turn (R10). */}
+        {!master && (node.status === 'running' || node.status === 'needs_attention')
+          && <p className="muted">{node.mayDelegate ? S.actions.nextTurnHint : S.actions.interjectHint}</p>}
         <div className="form-actions">
           <button type="submit" className="btn btn-primary" disabled={busy || !can.message || message.trim() === ''}>{S.actions.send}</button>
         </div>

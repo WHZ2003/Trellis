@@ -268,6 +268,7 @@ export const S = {
     message: '发消息', messagePlaceholder: '输入要发给这个节点的话', send: '发送',
     subtreeNote: '撤销和重跑会作用于它的整棵子树',
     interjectHint: '节点正在运行：消息会在它当前这一轮里送到，不会打断它。',
+    nextTurnHint: '可再拆分的节点会在它的下一轮收到你的消息，不会打断它。',
     rerunInstructions: '改指令重跑', rerunModel: '换模型重跑',
     revert: '撤销本分支', revertDoneHint: '已合并，只能重跑',
     revertAsk: '撤销会丢弃这个节点的全部改动，并删除它的工作区和分支。确定吗？',
@@ -329,9 +330,12 @@ export const S = {
     deleteRow: (n: number): string => `删除第 ${n} 行`,
     start: '开始',
     revise: '让主 agent 修改',
+    /** On a delegating node's sub-plan: the node revises it, not the master. */
+    subRevise: '让节点修改',
     regenerate: '重新生成',
     feedback: '修改意见（必填）',
     regenerateFeedback: '请重新规划整个任务。',
+    subRegenerateFeedback: '请重新规划你的子计划。',
     emptyPlan: '计划里没有节点。',
   },
   metrics: {

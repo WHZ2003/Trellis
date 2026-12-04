@@ -140,6 +140,32 @@ test('"让主 agent 修改" needs feedback and sends it; "重新生成" sends th
   await waitFor(() => expect(again).toHaveBeenCalledWith('r1', { decision: 'revise', feedback: '请重新规划整个任务。' }));
 });
 
+test("a sub-plan's review asks the node, not the master: its own revise label and regenerate text", async () => {
+  const sub = (respond: (id: string, r: unknown) => Promise<unknown>) => {
+    const fn = vi.fn(respond);
+    const roles = vi.fn(async () => ({ roles: [], routes: [] }));
+    render(<PlanReview api={{ respond: fn, roles } as never} request={request({ plan, estimateUsd: 1 })} ownerKey="lead" />);
+    return fn;
+  };
+  let respond = sub(async () => ({ ok: true }));
+  expect(screen.queryByRole('button', { name: S.plan.revise })).toBeNull();
+  fireEvent.change(screen.getByLabelText(S.plan.feedback), { target: { value: '拆得更细一点' } });
+  fireEvent.click(btn(S.plan.subRevise));
+  await waitFor(() => expect(respond).toHaveBeenCalledWith('r1', { decision: 'revise', feedback: '拆得更细一点' }));
+  cleanup();
+  respond = sub(async () => ({ ok: true }));
+  fireEvent.click(btn(S.plan.regenerate));
+  await waitFor(() => expect(respond).toHaveBeenCalledWith('r1', { decision: 'revise', feedback: '请重新规划你的子计划。' }));
+  expect(S.plan.subRevise).toBe('让节点修改');
+  // The master's own review keeps its texts.
+  cleanup();
+  const master = mount();
+  expect(btn('让主 agent 修改')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: S.plan.subRevise })).toBeNull();
+  fireEvent.click(btn(S.plan.regenerate));
+  await waitFor(() => expect(master).toHaveBeenCalledWith('r1', { decision: 'revise', feedback: '请重新规划整个任务。' }));
+});
+
 test('after a successful submit the buttons stay disabled and a queued reply text is shown', async () => {
   const respond = mount(undefined, async () => ({ ok: true, queued: true, text: '已排队，稍后处理' }));
   fireEvent.click(btn(S.plan.start));

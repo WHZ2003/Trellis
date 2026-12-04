@@ -74,11 +74,14 @@ const blankRow = (uid: number): Row => ({
 
 /**
  * The review of a proposed plan: an editable table of its nodes, the cost estimate, and the three ways to answer
- * (start with the edited plan, send the master written feedback, or ask for a whole new plan). Give it a `key` of the
+ * (start with the edited plan, send the planner written feedback, or ask for a whole new plan); the planner is the master,
+ * or for a sub-plan the delegating node that owns it. Give it a `key` of the
  * request id (`ownerKey`: the key of the delegating node whose sub-plan this is; none for the master's own plan): a plan that comes back with validation errors is a new request and starts from its own plan.
  */
 export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api, 'roles'>>; request: HumanRequestView; ownerKey?: string | null; disabled?: boolean }) {
   const { api, request } = props;
+  /** A delegating node's sub-plan: the node, not the master, revises it. */
+  const sub = Boolean(props.ownerKey);
   const detail = useMemo(() => parsePlanDetail(request.detail), [request.detail]);
   const nextUid = useRef(0);
   const [rows, setRows] = useState<Row[]>(() => {
@@ -113,7 +116,7 @@ export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api
   return (
     <section className="plan-review" role="region" aria-label={S.plan.title}>
       <header className="plan-head">
-        <h2 className="plan-title">{props.ownerKey ? S.plan.subTitle(props.ownerKey) : S.plan.masterTitle}</h2>
+        <h2 className="plan-title">{sub ? S.plan.subTitle(props.ownerKey!) : S.plan.masterTitle}</h2>
         <span className="muted">{S.plan.estimate(detail.estimateUsd)}</span>
       </header>
 
@@ -194,11 +197,12 @@ export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api
       <label className="field"><span>{S.plan.feedback}</span>
         <textarea rows={2} value={feedback} disabled={off} onChange={(e) => setFeedback(e.target.value)} /></label>
       <div className="form-actions">
-        <button type="button" className="btn" disabled={off} onClick={() => void submit({ decision: 'revise', feedback: S.plan.regenerateFeedback })}>
+        <button type="button" className="btn" disabled={off}
+          onClick={() => void submit({ decision: 'revise', feedback: sub ? S.plan.subRegenerateFeedback : S.plan.regenerateFeedback })}>
           {S.plan.regenerate}
         </button>
         <button type="button" className="btn" disabled={off || feedback.trim() === ''}
-          onClick={() => void submit({ decision: 'revise', feedback: feedback.trim() })}>{S.plan.revise}</button>
+          onClick={() => void submit({ decision: 'revise', feedback: feedback.trim() })}>{sub ? S.plan.subRevise : S.plan.revise}</button>
         <button type="button" className="btn btn-primary" disabled={off} onClick={() => void submit({ decision: 'approve', plan })}>{S.plan.start}</button>
       </div>
       <RespondOutcome state={state} />

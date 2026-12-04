@@ -222,3 +222,27 @@ test('a delegating node shows its badge and offers no pause or resume', async ()
   expect(screen.queryByText(S.actions.subtreeNote)).toBeNull();
   expect(btn(S.actions.pause)).toBeTruthy();
 });
+
+test('a running delegating node (waiting for its sub-nodes) can be rerun; a running leaf still cannot', async () => {
+  expect(actionAvailability(node({ status: 'running', mayDelegate: true }), true).rerun).toBe(true);
+  expect(actionAvailability(node({ status: 'running' }), true).rerun).toBe(false);
+  expect(actionAvailability(node({ status: 'running', mayDelegate: true, parentId: null }), true).rerun).toBe(false);
+  const nodeAction = mount(node({ status: 'running', mayDelegate: true }));
+  expect(btn(S.actions.rerunInstructions)!.disabled).toBe(false);
+  expect(btn(S.actions.rerunModel)!.disabled).toBe(false);
+  fireEvent.click(btn(S.actions.rerunModel)!);
+  fireEvent.click(btn(S.actions.submit)!);
+  await waitFor(() => expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'codex' } }));
+});
+
+test('a running delegating node gets the next-turn hint instead of the current-turn one', () => {
+  for (const status of ['running', 'needs_attention'] as const) {
+    mount(node({ status, mayDelegate: true }));
+    expect(screen.getByText(S.actions.nextTurnHint)).toBeTruthy();
+    expect(screen.queryByText(S.actions.interjectHint)).toBeNull();
+    cleanup();
+  }
+  mount(node({ status: 'running' }));
+  expect(screen.queryByText(S.actions.nextTurnHint)).toBeNull();
+  expect(screen.getByText(S.actions.interjectHint)).toBeTruthy();
+});
