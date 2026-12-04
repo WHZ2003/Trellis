@@ -655,9 +655,19 @@ function settleAnswer(ctx: HandlerContext, nodeId: string, question: string, o: 
   return { text: tag('user', o.value), note: chatAnswer(key, question, o.value) };
 }
 
+/** The round of the caller's own parent state, else of its nearest ancestor that has one (the root as a last resort). */
+function roundOf(ctx: HandlerContext, nodeId: string): number {
+  for (let id: string | null | undefined = nodeId, hops = 0; id && hops < 64; hops++) {
+    const ps = ctx.parents.get(id);
+    if (ps) return ps.round;
+    id = getNode(ctx.db, id)?.parentId;
+  }
+  try { return ctx.parents.root().round; } catch { return 0; }
+}
+
 /** Stored in the caller's progress ledger; the master's `looping` feeds the stall check. */
 async function reportProgress(ctx: HandlerContext, nodeId: string, entry: LedgerEntry): Promise<ToolReply> {
-  appendLedger(ctx.db, { taskId: ctx.taskId, parentNodeId: nodeId, round: ctx.parents.get(nodeId)?.round ?? 0, source: 'agent', entry });
+  appendLedger(ctx.db, { taskId: ctx.taskId, parentNodeId: nodeId, round: roundOf(ctx, nodeId), source: 'agent', entry });
   const ps = ctx.parents.get(nodeId);
   if (ps) ps.looping = entry.looping === true;
   return { ok: true, text: 'Progress recorded.' };

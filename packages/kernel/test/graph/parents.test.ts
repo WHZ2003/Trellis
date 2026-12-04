@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { headlessHuman } from '../../src/graph/human.js';
 import { DEFAULT_LIMITS } from '../../src/graph/scheduler.js';
 import { openDb } from '../../src/store/db.js';
-import { createNode, createTask } from '../../src/store/repo.js';
+import { createNode, createTask, listLedger } from '../../src/store/repo.js';
 import { Parents } from '../../src/graph/parents.js';
 import { createToolHandlers, type HandlerContext } from '../../src/graph/toolHandlers.js';
 
@@ -67,5 +67,28 @@ describe('Parents', () => {
     expect(ok.ok).toBe(true);
     expect(a.finish).toEqual({ outcome: 'failed', summary: 's' });
     expect(b.finish).toBeNull();
+  });
+
+  it("a child's progress entry keeps its parent's round", async () => {
+    const parents = new Parents();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'parents-'));
+    cleanup.push(tmp);
+    const db = openDb(path.join(tmp, 'ga.db'));
+    dbs.push(db);
+    const taskId = createTask(db, { title: 't', description: 'd', repoPath: tmp, mode: 'graph' }).id;
+    const master = createNode(db, { taskId, parentId: null, role: 'orchestrator', vendor: 'claude', model: null, brief: 'b', cwd: tmp });
+    const child = createNode(db, { taskId, parentId: master.id, role: 'worker', vendor: 'claude', model: null, brief: 'b', cwd: tmp });
+    parents.add(master.id, true).round = 3;
+    const ctx: HandlerContext = {
+      db, taskId, masterId: master.id, human: headlessHuman(), limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
+      parents, signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
+    };
+    const h = createToolHandlers(ctx);
+    const entry = { satisfied: false, looping: true, progressing: false, next: 'n' };
+    await h.reportProgress(child.id, entry);
+    await h.reportProgress(master.id, entry);
+    expect(listLedger(db, taskId, child.id).map((l) => l.round)).toEqual([3]);
+    expect(listLedger(db, taskId, master.id).map((l) => l.round)).toEqual([3]);
+    expect(parents.root().looping).toBe(true);
   });
 });
