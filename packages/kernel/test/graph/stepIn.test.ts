@@ -266,3 +266,18 @@ describe('StepIn retune', () => {
     expect(listEvents(db, n.id).map((e) => e.event)).toContainEqual(expect.objectContaining({ kind: 'notice', message: expect.stringContaining(why.trim()) }));
   });
 });
+
+describe('the master role', () => {
+  it('a rerun cannot give a node the master role', async () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    f.parents.add(m.id);
+    const a = node(m.id, 'a', 1, 'running');
+    const steps = new StepIn(f.host);
+    const r = await say(steps, { kind: 'rerun', nodeId: a.id, edits: { role: 'orchestrator' } });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain('master');
+    expect(getNode(db, a.id)).toMatchObject({ version: 1, status: 'running' });
+    expect(f.launched).toEqual([]);
+  });
+});

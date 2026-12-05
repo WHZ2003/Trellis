@@ -6,6 +6,7 @@ import type { Db } from '../store/db.js';
 import { lineage } from '../registry/store.js';
 import { effortProblem, modelProblem } from '../models/catalog.js';
 import { getRole } from '../roles/store.js';
+import { ORCHESTRATOR_ROLE } from '../roles/types.js';
 import { appendEvent, getNode, listNodes, recordMetric, transitionNode, updateNode } from '../store/repo.js';
 import { refuse, type ControlAction, type ControlReply, type RerunEdits, type RetuneEdits } from './control.js';
 import type { Delivery, HumanEvent, HumanFlow } from './humanFlow.js';
@@ -447,6 +448,7 @@ export class StepIn {
     const leads = run.isParent(node.id);
     const why = leads ? null : this.between(node);
     if (why) return refuse(why);
+    if (edits.role === ORCHESTRATOR_ROLE) return refuse(`role "${ORCHESTRATOR_ROLE}" is the master's role; a node cannot take it`);
     if (edits.role !== undefined && !getRole(this.run.db, edits.role)) return refuse(`role "${edits.role}" does not exist`);
     const vendor = edits.vendor ?? node.vendor;
     const model = edits.model !== undefined ? edits.model

@@ -7,7 +7,9 @@ import { branchName, headCommit, inspectRepo, mergeInProgress } from '../git/git
 import { ReviewRunner, type ReviewHost } from '../review/runner.js';
 import { makeReviewHost, pickReviewer, reviewOn } from '../review/wiring.js';
 import { reviewedBySameVendor } from '../review/store.js';
-import { capAutonomy, listRoles, roleOrDefault } from '../roles/store.js';
+import { capAutonomy, getRole, listRoutes, noticeDroppedEffort, roleOrDefault, workerRoles } from '../roles/store.js';
+import { masterSettings } from '../roles/master.js';
+import { ORCHESTRATOR_ROLE } from '../roles/types.js';
 import { NO_OWNS } from '../registry/types.js';
 import { buildCard, putCard } from '../registry/store.js';
 import { startMemoryRun, type MemoryRun } from '../memory/service.js';
@@ -40,6 +42,8 @@ import { TaskWorkspace } from './workspace.js';
 
 export interface GraphRunInput {
   db: Db; repoPath: string; dataDir: string; taskTitle: string; taskText: string; masterVendor: Vendor;
+  /** The master's own model and effort; without them the 主控 card's route, then the task's defaults, decide. */
+  masterModel?: string; masterEffort?: string;
   /** The task's default model and effort per vendor (§5.3), already checked against `catalog`. */
   vendors: Vendor[]; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>; autonomy: Exclude<Autonomy, 'read'>;
   /** The models and efforts offered when the task starts: the planner is told them, and new values are checked against them. */
@@ -85,7 +89,6 @@ const label = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
 /** setTimeout fires at once for delays above 2^31-1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 /** The master is not in the role library; its card names this role. */
-const ORCHESTRATOR_ROLE = { name: 'orchestrator', title: 'Orchestrator', description: 'Plans the task, coordinates the worker nodes and merges their work.' };
 
 class EventQueue {
   private readonly items: LoopEvent[] = [];
@@ -295,17 +298,21 @@ class GraphRun implements StepInHost {
     setTaskGitInfo(db, task.id, { targetBranch: repo.branch, baseCommit: repo.head });
     const ws = this.ws = new TaskWorkspace(input.repoPath, input.dataDir, task.id, (t) => this.notice(t));
     const dir = ws.dirFor('master', 1);
+    const settings = masterSettings(listRoutes(db), { ...input });
     const master = createNode(db, {
-      taskId: task.id, parentId: null, role: 'orchestrator', vendor: input.masterVendor,
-      model: input.models[input.masterVendor] ?? null, effort: input.efforts[input.masterVendor] ?? null,
+      taskId: task.id, parentId: null, role: ORCHESTRATOR_ROLE, vendor: settings.vendor,
+      model: settings.model, effort: settings.effort,
       brief: input.taskText, cwd: dir, key: 'master', title: input.taskTitle, depth: 0,
     });
     this.masterId = master.id;
+    if (settings.droppedEffort) {
+      noticeDroppedEffort(this.told, (t) => this.notice(t), { ...settings.droppedEffort, role: ORCHESTRATOR_ROLE, vendor: settings.vendor, model: settings.model, node: 'master' });
+    }
     const rootState = this.parents.add(master.id, true);
     this.masterBranch = branchName(task.id, 'master', 1);
     await ws.create(master.id, dir, this.masterBranch, repo.head);
     updateNode(db, master.id, { branch: this.masterBranch, baseCommit: repo.head });
-    putCard(db, master, buildCard(master, '', NO_OWNS, ORCHESTRATOR_ROLE));
+    putCard(db, master, buildCard(master, '', NO_OWNS, getRole(db, ORCHESTRATOR_ROLE)!));
     this.coordinators.set(master.id, new Coordinator(this.coordinatorHost(), rootState, { label: 'master', mustPlan: true }));
     this.merges = new ChildMerges({ db, taskId: task.id }, (child, report) => this.childMerged(child, report));
     this.flow = input.human.headless ? null : new HumanFlow(db, task.id, this.ac.signal, (e) => this.queue.push(e));
@@ -363,7 +370,8 @@ class GraphRun implements StepInHost {
     const planner = tag('kernel', renderPlannerPrompt({
       taskText: input.taskText,
       limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: input.vendors },
-      platform: process.platform, roles: listRoles(this.db), catalog: input.catalog,
+      platform: process.platform, roles: workerRoles(this.db), catalog: input.catalog,
+      planning: getRole(this.db, ORCHESTRATOR_ROLE)!.description,
     }));
     const root = this.coordinators.get(this.masterId);
     if (!root) throw new Error('the master has no coordinator');

@@ -47,7 +47,7 @@ test('brief shows placeholders for missing optional fields and no siblings', () 
 });
 
 test('planner prompt names the tools and the rules', () => {
-  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK });
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK, planning: 'Plan it.' });
   for (const s of ['plan_submit', 'report_progress', 'knownFacts', 'openQuestions', 'task_finish', 'node_message',
     'node_rerun', 'node_add', 'claude', 'codex', '[from: user]', 'Build X']) expect(p).toContain(s);
   expect(p).toMatch(/node_rerun[^\n]*doneCommands/); // a wrong check can be corrected
@@ -58,7 +58,7 @@ const SHELL_RULES = "in the node's working directory; it must exit 0 to pass. Av
 
 test('planner prompt and brief name the shell that runs the checks on this platform', () => {
   for (const [platform, shell, other] of [['win32', 'cmd.exe', '/bin/sh'], ['linux', '/bin/sh', 'cmd.exe'], ['darwin', '/bin/sh', 'cmd.exe']] as const) {
-    const texts = [renderPlannerPrompt({ taskText: 'Build X', limits, platform, roles: ROLES, catalog: FALLBACK }), renderBrief(base, [], platform, R)];
+    const texts = [renderPlannerPrompt({ taskText: 'Build X', limits, platform, roles: ROLES, catalog: FALLBACK, planning: 'Plan it.' }), renderBrief(base, [], platform, R)];
     for (const t of texts) {
       expect(t).toContain(`The kernel runs each check with the system shell, ${shell}, ${SHELL_RULES}`);
       expect(t).not.toContain(other);
@@ -136,25 +136,25 @@ test("the planner prompt lists the models and efforts of the task's vendors only
   const head = 'Models and efforts you may set on a node (leave them out to use the defaults):';
   const claude = '- claude: models fable, opus, sonnet, haiku; efforts low, medium, high, xhigh, max';
   const cat = catalogWith([codexModel('gpt-a', ['low', 'high']), codexModel('gpt-b', ['medium'])]);
-  const both = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: cat });
+  const both = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: cat, planning: 'Plan it.' });
   const lines = both.split('\n');
   const at = lines.findIndex((l) => l.startsWith('Available vendors for nodes:'));
   expect(lines.slice(at + 1, at + 4)).toEqual([head, claude, '- codex: model gpt-a (efforts low, high), model gpt-b (efforts medium)']);
   expect(lines[at + 4]).toBe('');
   // Codex's list could not be fetched: only its default model.
-  const fallback = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK });
+  const fallback = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK, planning: 'Plan it.' });
   expect(fallback).toContain(`${head}\n${claude}\n- codex: only the default model; efforts low, medium, high\n`);
   // Only the task's vendors, in the task's order.
-  const codexOnly = renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, vendors: ['codex'] }, platform: 'linux', roles: ROLES, catalog: cat });
+  const codexOnly = renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, vendors: ['codex'] }, platform: 'linux', roles: ROLES, catalog: cat, planning: 'Plan it.' });
   expect(codexOnly).toContain(`${head}\n- codex: model gpt-a`);
   expect(codexOnly).not.toContain('- claude:');
-  const claudeOnly = renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, vendors: ['claude'] }, platform: 'linux', roles: ROLES, catalog: cat });
+  const claudeOnly = renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, vendors: ['claude'] }, platform: 'linux', roles: ROLES, catalog: cat, planning: 'Plan it.' });
   expect(claudeOnly).toContain(`${head}\n${claude}\n\n`);
   expect(claudeOnly).not.toContain('- codex:');
 });
 
 test('the planner prompt lists the roles', () => {
-  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK });
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK, planning: 'Plan it.' });
   expect(p).toContain('- general-engineer: Implements the work.\n');
   expect(p).not.toContain('Then reports');
   expect(p).toContain('- reviewer: Reviews work.');
@@ -164,7 +164,7 @@ test('the planner prompt lists the roles', () => {
 test('the planner prompt shortens a Chinese role description at its first full stop, with no space after it', () => {
   const roles = [{ name: 'docs', description: '编写文档。不改代码！其余照常' }, { name: 'qa', description: '只读检查？然后报告' },
     { name: 'mixed', description: 'Fixes bugs.Then more' }, { name: 'plain', description: '没有句号的描述' }];
-  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles, catalog: FALLBACK });
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles, catalog: FALLBACK, planning: 'Plan it.' });
   expect(p).toContain('- docs: 编写文档。\n');
   expect(p).not.toContain('不改代码');
   expect(p).toContain('- qa: 只读检查？\n');
@@ -173,15 +173,15 @@ test('the planner prompt shortens a Chinese role description at its first full s
 });
 
 test("the planner prompt mentions mayDelegate only when maxDepth > 1; a delegating node's brief has a Delegation section that briefTouchText leaves out", () => {
-  const one = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK });
-  const two = renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, maxDepth: 2 }, platform: 'linux', roles: ROLES, catalog: FALLBACK });
+  const one = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK, planning: 'Plan it.' });
+  const two = renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, maxDepth: 2 }, platform: 'linux', roles: ROLES, catalog: FALLBACK, planning: 'Plan it.' });
   const rule = '- Mark mayDelegate: true only on a node that owns a large, independent part of the work and should split it further; it may then plan its own sub-nodes (at most 2 levels in total).';
   expect(one).not.toContain('mayDelegate');
   expect(two).toContain(rule);
   // Beyond the level count, the rule is the only change.
   expect(two.split('\n').filter((l) => l !== rule).join('\n')).toBe(one.replace('at most 1 level(s) of nodes', 'at most 2 level(s) of nodes'));
   expect(two.indexOf(rule)).toBeGreaterThan(two.indexOf('- By default split into one level only.'));
-  expect(renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, maxDepth: 3 }, platform: 'linux', roles: ROLES, catalog: FALLBACK })).toContain('(at most 3 levels in total)');
+  expect(renderPlannerPrompt({ taskText: 'Build X', limits: { ...limits, maxDepth: 3 }, platform: 'linux', roles: ROLES, catalog: FALLBACK, planning: 'Plan it.' })).toContain('(at most 3 levels in total)');
 
   const spec = { ...base, mayDelegate: true, owns: { paths: ['src/api/**'] } };
   const b = renderBrief(spec, [], 'linux', R);
@@ -226,11 +226,20 @@ test("a delegating node's brief lists the models and efforts it may set, like th
   const spec = { ...base, mayDelegate: true };
   const cat = catalogWith([codexModel('gpt-x', ['low', 'high'])]);
   const b = renderBrief(spec, [], 'linux', R, { vendors: ['claude', 'codex'], catalog: cat });
-  const planner = renderPlannerPrompt({ taskText: 't', limits, platform: 'linux', roles: ROLES, catalog: cat });
+  const planner = renderPlannerPrompt({ taskText: 't', limits, platform: 'linux', roles: ROLES, catalog: cat, planning: 'Plan it.' });
   const block = planner.slice(planner.indexOf('Models and efforts you may set'), planner.indexOf('\n\nRoles a node can have'));
   const del = b.indexOf('## Delegation');
   expect(b.slice(del, b.indexOf('## Done criteria'))).toContain(block);
   expect(block).toContain('gpt-x');
   expect(briefTouchText(b, spec.doneCommands)).not.toContain('gpt-x');
   expect(renderBrief({ ...base, mayDelegate: false }, [], 'linux', R, { vendors: ['claude'], catalog: cat })).not.toContain('Models and efforts');
+});
+
+test("the planner prompt carries the user's planning instructions after the rules", () => {
+  const p = renderPlannerPrompt({ taskText: 'Build X', limits, platform: 'linux', roles: ROLES, catalog: FALLBACK, planning: 'Use two levels.' });
+  const heading = 'Planning instructions from the user. Follow them where they do not conflict with the rules above:';
+  const at = p.indexOf(`${heading}
+${tag('user', 'Use two levels.')}`);
+  expect(at).toBeGreaterThan(p.indexOf('Rules for the plan:'));
+  expect(p.indexOf('When you are woken up')).toBeGreaterThan(at);
 });

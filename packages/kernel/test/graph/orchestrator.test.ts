@@ -12,6 +12,8 @@ import type { ToolHandlers, ToolReply } from '../../src/mcp/toolServer.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { countMetrics, getNode, getTask, listEdges, listNodes } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
+import { getCard } from '../../src/registry/store.js';
+import { saveRole, setRoute, getRole } from '../../src/roles/store.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 
 const T = 30_000;
@@ -558,3 +560,31 @@ test('a setup failure after the registry exists concludes the task as failed and
   expect(r.status).toBe('failed');
   expect(r.error).toBe('internal error: no tools');
 });
+
+test("the master runs on the 主控 card's route and plans by its description", async () => {
+  setRoute(db, { role: 'orchestrator', vendor: 'claude', model: 'opus', effort: 'high' }, FALLBACK);
+  const card = getRole(db, 'orchestrator')!;
+  saveRole(db, { ...card, description: 'Use two levels.' });
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile);
+  const r = await runGraphTask(h.input);
+  expect(r.status).toBe('done');
+  expect(getNode(db, r.masterNodeId)).toMatchObject({ role: 'orchestrator', model: 'opus', effort: 'high' });
+  const first = h.masterCalls()[0]!.prompt;
+  expect(first).toContain('Use two levels.');
+  expect(first).not.toMatch(/^- orchestrator:/m);
+  expect(getCard(db, r.masterNodeId)!.skills.find((k) => k.id === 'role:orchestrator')).toMatchObject({ name: '主控', description: 'Use two levels.' });
+}, T);
+
+test("a card effort the master's model does not support becomes the default, with a notice on the master", async () => {
+  const catalog = structuredClone(FALLBACK);
+  catalog.claude.models.find((m) => m.value === 'haiku')!.efforts = ['low', 'medium', 'high'];
+  setRoute(db, { role: 'orchestrator', vendor: 'claude', model: null, effort: 'max' }, catalog);
+  const notices: { text: string; masterNodeId: string }[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile,
+    { catalog, masterModel: 'haiku', onNotice: (text, at) => notices.push({ text, masterNodeId: at.masterNodeId }) });
+  const r = await runGraphTask(h.input);
+  expect(getNode(db, r.masterNodeId)).toMatchObject({ model: 'haiku', effort: null });
+  const n = notices.find((x) => x.text.includes('"max"'));
+  expect(n).toBeDefined();
+  expect(n!.masterNodeId).toBe(r.masterNodeId);
+}, T);

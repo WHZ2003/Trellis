@@ -224,3 +224,11 @@ test('a rerun drops a kept or default effort its new model does not support, wit
   expect(byKey('k')).toMatchObject({ version: 2, model: 'gpt-legacy', effort: 'xhigh' });
   expect(notices).toHaveLength(2);
 });
+
+test('a plan node with the master role is rejected', async () => {
+  const h = createToolHandlers(context());
+  const r = await h.planSubmit(master.id, { nodes: [spec('a', { role: 'orchestrator' })] });
+  expect(r.ok).toBe(false);
+  expect(r.text).toContain('orchestrator');
+  expect(listNodes(db, taskId)).toHaveLength(1);
+});

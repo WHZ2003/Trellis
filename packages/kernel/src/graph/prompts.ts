@@ -54,6 +54,8 @@ export function renderPlannerPrompt(input: {
   taskText: string; limits: PlanLimits; platform: NodeJS.Platform; roles: Pick<Role, 'name' | 'description'>[];
   /** The models and efforts of the task's vendors, listed for the plan's nodes. */
   catalog: ModelCatalog;
+  /** The 主控 card's description: the user's planning instructions. */
+  planning: string;
 }): string {
   const { limits } = input;
   return [
@@ -83,6 +85,9 @@ export function renderPlannerPrompt(input: {
     `- Every node that writes code must give check commands in doneCommands. They must be non-interactive and finish within 10 minutes. ${checkShellNote(input.platform)}`,
     '- Use a read-only node (readOnly: true, no doneCommands) for research.',
     '- Do not write code yourself unless you are explicitly asked to resolve a merge conflict.',
+    '',
+    'Planning instructions from the user. Follow them where they do not conflict with the rules above:',
+    tag('user', input.planning),
     '',
     'When you are woken up with child reports, first call `report_progress` with the facts you know (`knownFacts`) and the questions that are still open (`openQuestions`). Then choose exactly one kind of action: `task_finish` when the task is complete, `node_message` to send a failed child new instructions, `node_rerun` to run a failed child again (with corrected `doneCommands` if its check command was wrong), or `node_add` to add new nodes.',
   ].join('\n');
