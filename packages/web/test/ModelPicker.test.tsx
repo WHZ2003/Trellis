@@ -71,3 +71,13 @@ test('effortOptions and keepEffort', () => {
   expect(keepEffort(null, 'claude', 'haiku', 'high')).toBe('high'); // unknown catalog: leave it
   expect(keepEffort(catalog, 'claude', 'opus', null)).toBeNull();
 });
+
+test('noGroupDefault hides the CLI default option', () => {
+  render(<ModelPicker label="模型" catalog={catalog} vendors={['codex']} value={{ vendor: null, model: null }} onChange={vi.fn()} allowUnset unsetLabel="不设" noGroupDefault />);
+  expect(opts(screen.getByLabelText('模型'))).toEqual([['', '不设'], ['codex|gpt-5', 'GPT-5']]);
+});
+
+test('EffortPicker shows unsetLabel for the empty option', () => {
+  render(<EffortPicker label="强度" catalog={catalog} vendor="codex" model="gpt-5" value={null} onChange={vi.fn()} unsetLabel="按卡" />);
+  expect(opts(screen.getByLabelText('强度'))[0]).toEqual(['', '按卡']);
+});

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import type { ModelCatalog, NewTaskRequest } from '@trellis/api';
+import type { ModelCatalog, NewTaskRequest, RoleView } from '@trellis/api';
 import { ApiError } from '../src/api/client';
 import { NewTaskForm } from '../src/app/NewTaskForm';
 import { S } from '../src/strings';
@@ -117,4 +117,84 @@ test('new task: model and effort pickers per vendor; the request carries models 
     text: 'x', masterVendor: 'claude', vendors: ['claude'], models: { claude: 'opus' }, efforts: { claude: 'low' },
     autonomy: 'edits', maxParallel: 2, gateFixMax: 2,
   });
+});
+
+// ---- the master's model and effort, defaulting to the 主控 card ----
+const MASTER = { name: 'orchestrator', title: '主控', master: true } as unknown as RoleView;
+const CARD_ROUTES = [{ role: 'orchestrator', vendor: 'codex', model: 'gpt-x', effort: 'high' }] as const;
+const setupRoles = (roles: () => Promise<{ roles: RoleView[]; routes: unknown[] }>) => {
+  const createTask = vi.fn(async (_r: NewTaskRequest) => ({ taskId: 't1' }));
+  render(<NewTaskForm api={{ createTask, getModels: vi.fn(async () => catalog), roles: roles as never }} onCreated={vi.fn()} />);
+  return { createTask };
+};
+const cardRoles = () => Promise.resolve({ roles: [MASTER], routes: [...CARD_ROUTES] });
+const first = (label: string): string => (screen.getByLabelText(label) as HTMLSelectElement).options[0]!.textContent ?? '';
+
+test('主控厂商 starts at the card\'s vendor', async () => {
+  setupRoles(cardRoles);
+  await waitFor(() => expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('codex'));
+});
+
+test('the master pickers\' unset options name the card', async () => {
+  setupRoles(cardRoles);
+  await waitFor(() => expect(first(S.newTask.masterModel)).toBe(S.newTask.byCard('gpt-x')));
+  expect(first(S.newTask.masterEffort)).toBe(S.newTask.byCard('high'));
+  fireEvent.change(screen.getByLabelText(S.newTask.master), { target: { value: 'claude' } });
+  expect(first(S.newTask.masterModel)).toBe(S.newTask.byTask);
+  expect(first(S.newTask.masterEffort)).toBe(S.newTask.byTask);
+});
+
+test('an untouched form sends no master model or effort', async () => {
+  const { createTask } = setupRoles(cardRoles);
+  await waitFor(() => expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('codex'));
+  type(S.newTask.text, 'x');
+  submit();
+  await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+  const req = createTask.mock.calls[0]![0];
+  expect(req.masterVendor).toBe('codex');
+  expect(req).not.toHaveProperty('masterModel');
+  expect(req).not.toHaveProperty('masterEffort');
+});
+
+test('a picked master model and effort are sent, the per-vendor models unchanged', async () => {
+  const { createTask } = setupRoles(cardRoles);
+  await screen.findAllByRole('option', { name: 'GPT-5' });
+  await waitFor(() => expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('codex'));
+  type(`${S.vendor.claude} ${S.newTask.model}`, 'claude|opus');
+  type(S.newTask.masterModel, 'codex|gpt-5');
+  type(S.newTask.masterEffort, 'low');
+  type(S.newTask.text, 'x');
+  submit();
+  await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+  expect(createTask.mock.calls[0]![0]).toMatchObject({ masterVendor: 'codex', masterModel: 'gpt-5', masterEffort: 'low', models: { claude: 'opus' } });
+});
+
+test('switching 主控厂商 clears the master model and effort', async () => {
+  const { createTask } = setupRoles(cardRoles);
+  await screen.findAllByRole('option', { name: 'GPT-5' });
+  await waitFor(() => expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('codex'));
+  type(S.newTask.masterModel, 'codex|gpt-5');
+  type(S.newTask.masterEffort, 'low');
+  type(S.newTask.master, 'claude');
+  type(S.newTask.text, 'x');
+  submit();
+  await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+  const req = createTask.mock.calls[0]![0];
+  expect(req.masterVendor).toBe('claude');
+  expect(req).not.toHaveProperty('masterModel');
+  expect(req).not.toHaveProperty('masterEffort');
+});
+
+test('a 主控厂商 the user chose is not overwritten when roles load late', async () => {
+  let release!: () => void;
+  setupRoles(() => new Promise((res) => { release = () => res({ roles: [MASTER], routes: [...CARD_ROUTES] }); }));
+  type(S.newTask.master, 'claude');
+  release();
+  await waitFor(() => expect(first(S.newTask.masterModel)).toBe(S.newTask.byTask));
+  expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('claude');
+});
+
+test('without roles in the api the form starts at Claude', () => {
+  setup();
+  expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('claude');
 });

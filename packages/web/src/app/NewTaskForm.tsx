@@ -4,6 +4,7 @@ import type { Api } from '../api/client';
 import { EffortPicker, ModelPicker } from '../models/ModelPicker';
 import { keepEffort } from '../models/options';
 import { useModels } from '../models/useModels';
+import { useRoles } from '../roles/useRoles';
 import { S } from '../strings';
 
 const VENDORS: readonly Vendor[] = ['claude', 'codex'];
@@ -21,7 +22,7 @@ const isInt = (raw: string, min: number, max: number): boolean => {
 
 /** The same rules as the command line's graph mode; returns the request, or the first problem found. */
 function build(f: {
-  title: string; text: string; master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>;
+  title: string; text: string; master: Vendor; masterModel: string; masterEffort: string; vendors: Vendor[]; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>;
   autonomy: 'edits' | 'full'; maxParallel: string; gateFixMax: string; maxDepth: string; review: boolean;
 }): { request: NewTaskRequest } | { error: string } {
   if (f.text.trim() === '') return { error: S.newTask.errTextRequired };
@@ -45,15 +46,27 @@ function build(f: {
   if (f.title.trim() !== '') request.title = f.title.trim();
   if (!f.review) request.review = false;
   if (Number(f.maxDepth) !== 1) request.maxDepth = Number(f.maxDepth); // 1 is the kernel's default
+  if (f.masterModel !== '') request.masterModel = f.masterModel;
+  if (f.masterEffort !== '') request.masterEffort = f.masterEffort;
   if (Object.keys(models).length > 0) request.models = models;
   if (Object.keys(efforts).length > 0) request.efforts = efforts;
   return { request };
 }
 
-export function NewTaskForm(props: { api: Pick<Api, 'createTask'> & Partial<Pick<Api, 'getModels'>>; onCreated: (taskId: string) => void; onCancel?: () => void }) {
+export function NewTaskForm(props: { api: Pick<Api, 'createTask'> & Partial<Pick<Api, 'getModels' | 'roles'>>; onCreated: (taskId: string) => void; onCancel?: () => void }) {
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
-  const [master, setMaster] = useState<Vendor>('claude');
+  // null until the user picks one: then the vendor follows the 主控 card's route (once the roles have loaded)
+  const [masterPick, setMasterPick] = useState<Vendor | null>(null);
+  const [masterModel, setMasterModel] = useState('');
+  const [masterEffort, setMasterEffort] = useState('');
+  const rolesData = useRoles(props.api as Pick<Api, 'roles'>).data;
+  const masterRole = rolesData?.roles.find((r) => r.master === true);
+  const route = masterRole === undefined ? undefined : rolesData?.routes.find((r) => r.role === masterRole.name);
+  const master: Vendor = masterPick ?? (route?.vendor as Vendor | undefined) ?? 'claude';
+  const onCard = route !== undefined && route.vendor === master;
+  const cardModel = onCard ? route.model : undefined;
+  const cardEffort = onCard ? route.effort : undefined;
   const [vendors, setVendors] = useState<Vendor[]>([...VENDORS]);
   const [models, setModels] = useState<Partial<Record<Vendor, string>>>({});
   const [efforts, setEfforts] = useState<Partial<Record<Vendor, string>>>({});
@@ -72,7 +85,7 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'> & Partial<Pick
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    const built = build({ title, text, master, vendors, models, efforts, autonomy, maxParallel, gateFixMax, maxDepth, review });
+    const built = build({ title, text, master, masterModel, masterEffort, vendors, models, efforts, autonomy, maxParallel, gateFixMax, maxDepth, review });
     if ('error' in built) { setError(built.error); return; }
     setError(null);
     setBusy(true);
@@ -97,10 +110,24 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'> & Partial<Pick
       </label>
       <label className="field">
         <span>{S.newTask.master}</span>
-        <select value={master} onChange={(e) => setMaster(e.target.value as Vendor)}>
+        <select value={master} onChange={(e) => { setMasterPick(e.target.value as Vendor); setMasterModel(''); setMasterEffort(''); }}>
           {VENDORS.map((v) => <option key={v} value={v}>{S.vendor[v]}</option>)}
         </select>
       </label>
+      <div className="field-row">
+        <ModelPicker label={S.newTask.masterModel} catalog={catalog} vendors={[master]} allowUnset noGroupDefault
+          unsetLabel={cardModel ? S.newTask.byCard(cardModel) : S.newTask.byTask}
+          value={{ vendor: masterModel === '' ? null : master, model: masterModel === '' ? null : masterModel }}
+          onChange={(c) => {
+            const m = c.vendor === null ? '' : (c.model ?? '');
+            setMasterModel(m);
+            setMasterEffort((cur) => keepEffort(catalog, master, m === '' ? (cardModel ?? models[master] ?? null) : m, cur || null) ?? '');
+          }} />
+        <EffortPicker label={S.newTask.masterEffort} catalog={catalog} vendor={master}
+          model={masterModel || cardModel || models[master] || null}
+          unsetLabel={cardEffort ? S.newTask.byCard(cardEffort) : S.newTask.byTask}
+          value={masterEffort || null} onChange={(e) => setMasterEffort(e ?? '')} />
+      </div>
       <fieldset className="field">
         <legend>{S.newTask.vendors}</legend>
         {VENDORS.map((v) => (
