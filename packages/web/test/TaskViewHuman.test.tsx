@@ -41,7 +41,7 @@ test('an open plan review shows without any selection, with its plan drawn as pe
   const api = mount(snap([planReview]), {}, (_s, sel) => { seen.push(sel); return <p>panel</p>; });
   expect(await screen.findByRole('region', { name: S.plan.title })).toBeTruthy();
   expect(screen.getByLabelText(S.plan.cell(S.plan.col.key, 1))).toBeTruthy();
-  const pending = screen.getByRole('button', { name: S.node.aria('接口', S.node.status.pending) });
+  const pending = await screen.findByRole('button', { name: S.node.aria('接口', S.node.status.pending) });
   expect(pending.closest('.node-card')!.classList.contains('is-pending')).toBe(true);
   fireEvent.click(pending);
   expect(seen.every((s) => s === null)).toBe(true);
@@ -110,5 +110,5 @@ test('the earliest plan review is shown; a sub-plan names its node and its cards
   const later: HumanRequestView = { ...planReview, createdAt: '2026-01-02T00:00:00Z' };
   mount(snap([later, subReview]));
   expect(await screen.findByRole('heading', { name: S.plan.subTitle('a') })).toBeTruthy();
-  expect(screen.getByRole('button', { name: S.node.aria('孙子', S.node.status.pending) })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: S.node.aria('孙子', S.node.status.pending) })).toBeTruthy(); // React Flow mounts its cards after its first render
 });
