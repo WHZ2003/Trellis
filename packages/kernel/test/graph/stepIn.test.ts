@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { FALLBACK } from '../helpers/catalog.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { NodeRecord, NodeStatus } from '../../src/core/types.js';
 import type { ControlAction, ControlReply } from '../../src/graph/control.js';
 import { chatAnswer, chatMessage, FINISH_WITHDRAWN, NODE_FINISH_WITHDRAWN, renderChatNote, tag } from '../../src/graph/prompts.js';
-import { StepIn, type StepInHost } from '../../src/graph/stepIn.js';
+import { REVIEW_NODE_MESSAGE_ONLY, StepIn, type StepInHost } from '../../src/graph/stepIn.js';
 import type { ChildReport } from '../../src/graph/summary.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { countMetrics, createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
@@ -47,7 +48,7 @@ interface Fake {
 function fake(): Fake {
   const f: Omit<Fake, 'host'> = { parents: new Set(), busy: new Set(), reports: new Map(), launched: [], notices: [] };
   const host: StepInHost = {
-    db, taskId, flow: null, handlers: null, ws: null, models: {},
+    db, taskId, flow: null, handlers: null, ws: null, models: {}, catalog: FALLBACK,
     isParent: (id) => f.parents.has(id),
     parentBusy: (id) => f.busy.has(id),
     inGate: () => false,
@@ -204,5 +205,31 @@ describe('StepIn per parent', () => {
     steps.parentEnded(m.id);
     expect(steps.mailFor(m.id)).toBeNull();
     expect(f.notices).toHaveLength(1);
+  });
+});
+
+describe('StepIn retune', () => {
+  it('is refused on a review node', async () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    f.parents.add(m.id);
+    const w = node(m.id, 'w', 1, 'running');
+    const review = createNode(db, { taskId, parentId: w.id, role: 'reviewer', vendor: 'codex', model: null, brief: 'review', cwd: tmp, key: 'w-review', depth: 2, kind: 'review' });
+    for (const s of PATH.running!) transitionNode(db, review.id, s);
+    const steps = new StepIn(f.host);
+    expect(await say(steps, { kind: 'retune', nodeId: review.id, edits: { effort: 'high' } })).toEqual({ ok: false, text: REVIEW_NODE_MESSAGE_ONLY });
+    expect(getNode(db, review.id)).toMatchObject({ effort: null });
+  });
+
+  it('changes only what is given, on a node not started yet too', async () => {
+    const f = fake();
+    const m = node(null, 'master', 0, 'running');
+    f.parents.add(m.id);
+    const n = createNode(db, { taskId, parentId: m.id, role: 'worker', vendor: 'claude', model: 'sonnet', effort: 'low', brief: 'b', cwd: tmp, key: 'n', title: 'N', depth: 1 });
+    const steps = new StepIn(f.host);
+    expect(await say(steps, { kind: 'retune', nodeId: n.id, edits: { effort: 'high' } })).toEqual({
+      ok: true, text: 'Node n uses effort high from its next turn; its work and conversation are kept.',
+    });
+    expect(getNode(db, n.id)).toMatchObject({ model: 'sonnet', effort: 'high', version: 1 });
   });
 });

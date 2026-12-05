@@ -4,15 +4,17 @@ import type { NodeRecord, NodeStatus, Vendor } from '../core/types.js';
 import { inTransaction } from '../store/changes.js';
 import type { Db } from '../store/db.js';
 import { lineage } from '../registry/store.js';
+import { effortProblem, modelProblem } from '../models/catalog.js';
 import { getRole } from '../roles/store.js';
-import { getNode, listNodes, recordMetric, transitionNode, updateNode } from '../store/repo.js';
-import { refuse, type ControlAction, type ControlReply, type RerunEdits } from './control.js';
+import { appendEvent, getNode, listNodes, recordMetric, transitionNode, updateNode } from '../store/repo.js';
+import { refuse, type ControlAction, type ControlReply, type RerunEdits, type RetuneEdits } from './control.js';
 import type { Delivery, HumanEvent, HumanFlow } from './humanFlow.js';
 import type { NodeRunResult } from './nodeRunner.js';
 import { doneCommandsErrors } from './plan.js';
 import { chatAnswer, chatMessage, chatUndelivered, FINISH_WITHDRAWN, NODE_FINISH_WITHDRAWN, renderChatNote, tag } from './prompts.js';
 import { buildChildReport, type ChildReport } from './summary.js';
 import { rerunChild, supersededIds, type HandlerContext } from './toolHandlers.js';
+import type { ModelCatalog } from '../server/apiTypes.js';
 import type { TaskWorkspace } from './workspace.js';
 
 /** What the step-in code uses of the run (the orchestrator). Everything here runs inside the orchestrator's loop. */
@@ -23,6 +25,8 @@ export interface StepInHost {
   readonly handlers: HandlerContext | null;
   readonly ws: TaskWorkspace | null;
   readonly models: Partial<Record<Vendor, string>>;
+  /** The models and efforts new values are checked against. */
+  readonly catalog: ModelCatalog;
   /** The node plans and coordinates children of its own (the master, or a node that delegates): it has turns, not runs. */
   isParent(nodeId: string): boolean;
   /** The parent's turn is in flight. */
@@ -263,6 +267,8 @@ export class StepIn {
     if (!node || node.taskId !== run.taskId) return answer(refuse(`no node ${a.nodeId} in this task`));
     const finishing = run.finishing(node.id);
     if (finishing) return answer(refuse(finishing.parentId === null ? 'the task is finishing' : `node ${label(finishing)} is finishing`));
+    // A retune goes to the node as it is, whatever it does now: a turn in flight is not stopped or waited for (D10).
+    if (a.kind === 'retune') return answer(this.retune(node, a.edits));
     if (run.isParent(node.id)) return answer(await this.toParent(node, q));
     if (node.kind === 'review') return answer(this.toReview(node, q));
     // The part of a node that led a sub-plan and ended is over: nothing below it may go on until it leads again.
@@ -343,7 +349,7 @@ export class StepIn {
     const root = node.parentId === null;
     const key = label(node);
     if (root && a.kind !== 'message') {
-      const verb = { pause: 'paused', resume: 'resumed', rerun: 'rerun', revert: 'reverted' }[a.kind];
+      const verb = { pause: 'paused', resume: 'resumed', rerun: 'rerun', retune: 'retuned', revert: 'reverted' }[a.kind];
       return refuse(`the master can't be ${verb}; cancel the task or message it instead`);
     }
     if (a.kind === 'pause' || a.kind === 'resume') return refuse(`Node ${key} leads sub-nodes: pause them instead, or revert it.`);
@@ -366,6 +372,7 @@ export class StepIn {
       case 'resume': return this.resume(node);
       case 'message': return this.message(node, q.texts);
       case 'rerun': return this.rerun(node, a.edits);
+      case 'retune': return this.retune(node, a.edits);
       case 'revert': return this.revert(node);
     }
   }
@@ -441,6 +448,11 @@ export class StepIn {
     const why = leads ? null : this.between(node);
     if (why) return refuse(why);
     if (edits.role !== undefined && !getRole(this.run.db, edits.role)) return refuse(`role "${edits.role}" does not exist`);
+    const vendor = edits.vendor ?? node.vendor;
+    const model = edits.model !== undefined ? edits.model
+      : edits.vendor !== undefined && edits.vendor !== node.vendor ? run.models[edits.vendor] ?? null : node.model;
+    const problems = this.settingsProblems(vendor, edits.model, edits.effort, model);
+    if (problems.length > 0) return refuse(['The rerun was refused:', ...problems.map((e) => `- ${e}`)].join('\n'));
     if (edits.doneCommands !== undefined) {
       const errors = doneCommandsErrors(`Node "${key}"`, node.readOnly, edits.doneCommands);
       if (errors.length > 0) return refuse(['The rerun was refused:', ...errors.map((e) => `- ${e}`)].join('\n'));
@@ -450,18 +462,61 @@ export class StepIn {
       old = this.stop(node, 'replaced by a new version');
       if (!leads) void run.release(node.id); // D2: the old version has ended (one that leads: with its subtree, below)
     }
-    const vendor = edits.vendor ?? old.vendor;
-    const model = edits.model ?? (edits.vendor !== undefined && edits.vendor !== old.vendor ? run.models[edits.vendor] ?? null : old.model);
     // The new version exists before anything is awaited: while the subtree is torn down, the old version is already
     // replaced, so a parent's node_rerun of it (its handler runs outside the loop) finds the new one and makes no other.
     // The loop waits here meanwhile, so the new version cannot start before its predecessor's subtree has stopped.
     const next = rerunChild(run.handlers!, old, {
-      vendor, model, note: edits.note, doneCommands: edits.doneCommands, from: 'user', role: edits.role, brief: edits.brief,
+      vendor, model, effort: edits.effort, note: edits.note, doneCommands: edits.doneCommands, from: 'user', role: edits.role, brief: edits.brief,
     }, false);
     if (leads) await this.discard(await run.endSubtree(node.id, REVERTED));
     const changed = Object.keys(edits).filter((k) => k !== 'note');
     this.noteFor(node, `The user reran ${key} as version ${next.version}${changed.length > 0 ? ` (changed: ${changed.join(', ')})` : ''}.`);
     return ok(`Node ${key} runs again as version ${next.version}.`);
+  }
+
+  /** What a new model or effort breaks in the catalog of `vendor`; the effort is judged with `model`, the one the node will use. */
+  private settingsProblems(vendor: Vendor | 'fake', model: string | null | undefined, effort: string | null | undefined,
+    resulting: string | null): string[] {
+    if (vendor === 'fake') return [];
+    const { catalog } = this.run;
+    const modelErr = model === undefined || model === null ? null : modelProblem(catalog, vendor, model);
+    const effortErr = effort === undefined || effort === null ? null : effortProblem(catalog, vendor, modelErr ? null : resulting, effort);
+    return [modelErr, effortErr].filter((p): p is string => p !== null);
+  }
+
+  /**
+   * "Keep the work" (D10): the node's model or effort changes, and nothing else. Its version, session, worktree and
+   * conversation stay; the node's next turn reads the new values from the database, and a session that was started with
+   * other ones is replaced by one that resumes it (the executor's `spawnKey`). A turn in flight is not touched. The
+   * master and a node that delegates take it as well; a review node and an ended node do not.
+   */
+  private retune(node: NodeRecord, edits: RetuneEdits): ControlReply {
+    const { run } = this;
+    const key = label(node);
+    if (node.kind === 'review') return refuse(REVIEW_NODE_MESSAGE_ONLY);
+    if (isTerminal(node.status)) return refuse(`node ${key} has ended; use rerun`);
+    const model = edits.model !== undefined ? edits.model : node.model;
+    const effort = edits.effort !== undefined ? edits.effort : node.effort;
+    const problems = this.settingsProblems(node.vendor, edits.model, edits.effort, model);
+    if (problems.length > 0) return refuse(problems.join('\n'));
+    if (model === node.model && effort === node.effort) return refuse('nothing to change');
+    // A new model keeps the node's effort only if it can run it.
+    if (edits.effort === undefined && edits.model !== undefined && effort !== null && node.vendor !== 'fake') {
+      const p = effortProblem(run.catalog, node.vendor, model, effort);
+      if (p) return refuse(`${p} Give an effort the new model supports as well.`);
+    }
+    const patch: { model?: string | null; effort?: string | null } = {};
+    if (edits.model !== undefined) patch.model = edits.model;
+    if (edits.effort !== undefined) patch.effort = edits.effort;
+    updateNode(run.db, node.id, patch);
+    const what = [
+      ...(edits.model !== undefined ? [edits.model === null ? 'the default model' : `model ${edits.model}`] : []),
+      ...(edits.effort !== undefined ? [edits.effort === null ? 'the default effort' : `effort ${edits.effort}`] : []),
+    ].join(', ');
+    appendEvent(run.db, node.id, { kind: 'notice', level: 'info', message: `The user switched to ${what}, keeping the work so far.` });
+    this.noteFor(node, `The user switched ${key} to ${what}, keeping its work.`);
+    return ok(node.parentId === null ? `The master uses ${what} from its next turn.`
+      : `Node ${key} uses ${what} from its next turn; its work and conversation are kept.`);
   }
 
   /**

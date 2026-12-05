@@ -208,7 +208,7 @@ test('node actions call GraphControl and return its reply; no running task -> 40
 test('a node action that the task does not answer within the cap is 202 queued', async () => {
   const never = new Promise<{ ok: boolean; text: string }>(() => {});
   const control: GraphControl = {
-    pause: () => never, resume: () => never, message: () => never, rerun: () => never, revert: () => never, cancel: () => {},
+    pause: () => never, resume: () => never, message: () => never, rerun: () => never, retune: () => never, revert: () => never, cancel: () => {},
   };
   const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn, {
     replyTimeoutMs: 80, runner: (r) => ({ ...r, control: () => control }),
@@ -219,6 +219,24 @@ test('a node action that the task does not answer within the cap is 202 queued',
   const r = await call(e, 'POST', `/api/nodes/${nodeId}/actions`, { action: 'pause' });
   expect(r).toEqual({ status: 202, json: { ok: true, queued: true, text: 'queued — the node will act on it when its current step ends' } });
   expect(Date.now() - started).toBeLessThan(3000);
+}, T);
+
+test("POST /api/nodes/:id/actions {action:'retune'} reaches the control and returns its reply", async () => {
+  const seen: unknown[] = [];
+  const reply = (text: string) => Promise.resolve({ ok: true, text });
+  const never = new Promise<{ ok: boolean; text: string }>(() => {});
+  const control: GraphControl = {
+    pause: () => never, resume: () => never, message: () => never, rerun: () => never, revert: () => never, cancel: () => {},
+    retune: (nodeId, edits) => { seen.push([nodeId, edits]); return reply('Node a uses effort high from its next turn; its work and conversation are kept.'); },
+  };
+  const e = await setup(masterPlans({ nodes: [spec('a')] }), writeOwn, { runner: (r) => ({ ...r, control: () => control }) });
+  const taskId = (await call(e, 'POST', '/api/tasks', NEW)).json.taskId as string;
+  const nodeId = listNodes(e.db, taskId)[0]!.id;
+
+  const r = await call(e, 'POST', `/api/nodes/${nodeId}/actions`, { action: 'retune', model: null, effort: 'high' });
+  expect(r).toEqual({ status: 200, json: { ok: true, text: 'Node a uses effort high from its next turn; its work and conversation are kept.' } });
+  expect((await call(e, 'POST', `/api/nodes/${nodeId}/actions`, { action: 'retune', effort: 'low' })).status).toBe(200);
+  expect(seen).toEqual([[nodeId, { model: null, effort: 'high' }], [nodeId, { effort: 'low' }]]);
 }, T);
 
 test('a reply that blocks past the cap is 202 queued', async () => {

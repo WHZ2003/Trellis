@@ -16,7 +16,7 @@ import { saveRole } from '../../src/roles/store.js';
 import { BUILTIN_ROLES } from '../../src/roles/types.js';
 import { onStoreChange } from '../../src/store/changes.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { countMetrics, getNode, getTask, listNodes, setNodeSession } from '../../src/store/repo.js';
+import { countMetrics, getNode, getTask, listEvents, listNodes, setNodeSession, updateNode } from '../../src/store/repo.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 
@@ -1120,5 +1120,185 @@ test('messages to the master are never interjected (R10)', async () => {
   expect(h.masterCalls().map((c) => turnKind(c.prompt))).toEqual(['plan', 'user', 'wake']);
   expect(h.masterCalls()[1]).toMatchObject({ resume: true, prompt: tag('user', 'Also keep a changelog.') });
   expect(countMetrics(db, r.taskId)).toMatchObject({ human_nudge: 1, user_intervention: 1 });
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+// ---- Plan 6a Task 4: rerun with an effort, and retune ----
+
+const versions = (taskId: string, key: string): NodeRecord[] => listNodes(db, taskId).filter((n) => n.key === key && n.kind !== 'review');
+const infoNotices = (nodeId: string): string[] =>
+  listEvents(db, nodeId).flatMap((e) => (e.event.kind === 'notice' && e.event.level === 'info' ? [e.event.message] : []));
+
+test("rerun takes effort, including null for the default; on another vendor without an effort it takes the new vendor's task default", async () => {
+  const replies: ControlReply[] = [];
+  let wakes = 0;
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha', { doneCommands: [exists('ok.txt')] })] });
+    else if (isWake(i.prompt)) {
+      wakes += 1;
+      const alpha = h.node('alpha').id;
+      if (wakes === 1) {
+        replies.push(await control.rerun(alpha, { vendor: 'codex', effort: 'max' })); // codex does not offer max
+        replies.push(await control.rerun(alpha, { effort: 'high' }));
+      } else if (wakes === 2) replies.push(await control.rerun(alpha, { effort: null }));
+      else if (wakes === 3) replies.push(await control.rerun(alpha, { vendor: 'codex', doneCommands: [exists('alpha.txt')] }));
+      else await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, writeOwnFile, { efforts: { claude: 'low', codex: 'medium' } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies.map((x) => x.ok)).toEqual([false, true, true, true]);
+  expect(replies[0]!.text).toContain('effort "max" is not supported by codex');
+  expect(versions(r.taskId, 'alpha').map((n) => [n.version, n.vendor, n.effort])).toEqual([
+    [1, 'claude', 'low'], [2, 'claude', 'high'], [3, 'claude', null], [4, 'codex', 'medium'],
+  ]);
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('a rerun that changes only the effort of a node with a legacy model name is accepted', async () => {
+  const replies: ControlReply[] = [];
+  let wakes = 0;
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha', { doneCommands: [exists('ok.txt')] })] });
+    else if (isWake(i.prompt)) {
+      wakes += 1;
+      const alpha = h.node('alpha');
+      if (wakes === 1) {
+        updateNode(db, alpha.id, { model: 'claude-opus-4-1' }); // typed by hand before the dropdowns
+        replies.push(await control.rerun(alpha.id, { effort: 'high' }));
+      } else await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, writeOwnFile);
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies).toEqual([{ ok: true, text: 'Node alpha runs again as version 2.' }]);
+  expect(versions(r.taskId, 'alpha').map((n) => [n.version, n.model, n.effort])).toEqual([[1, 'claude-opus-4-1', null], [2, 'claude-opus-4-1', 'high']]);
+}, T);
+
+test('retune checks its arguments: at least one of model and effort, texts or null, nothing else', async () => {
+  const submitted: ControlAction[] = [];
+  const c = createGraphControl(async (a) => { submitted.push(a); return { ok: true, text: 'applied' }; }, () => {}, ['claude']);
+  const bad: [string, Promise<ControlReply>][] = [
+    ['empty id', c.retune('', { model: 'opus' })],
+    ['no edits', c.retune('n1', null as never)],
+    ['nothing given', c.retune('n1', {})],
+    ['blank model', c.retune('n1', { model: ' ' })],
+    ['model not a text', c.retune('n1', { model: 3 as never })],
+    ['effort not a text', c.retune('n1', { effort: false as never })],
+    ['empty effort', c.retune('n1', { effort: '' })],
+  ];
+  for (const [what, p] of bad) expect((await p).ok, what).toBe(false);
+  const unknown = await c.retune('n1', { vendor: 'codex', model: 'opus' } as never);
+  expect(unknown).toEqual({ ok: false, text: 'unknown edit field(s): vendor' });
+  expect(submitted).toEqual([]);
+  expect((await c.retune('n1', { model: null })).ok).toBe(true);
+  expect((await c.retune('n1', { model: 'opus', effort: null })).ok).toBe(true);
+  expect((await c.retune('n1', { effort: 'high' })).ok).toBe(true);
+  expect(submitted).toEqual([
+    { kind: 'retune', nodeId: 'n1', edits: { model: null } },
+    { kind: 'retune', nodeId: 'n1', edits: { model: 'opus', effort: null } },
+    { kind: 'retune', nodeId: 'n1', edits: { effort: 'high' } },
+  ]);
+  const r = createGraphControl(async (a) => { submitted.push(a); return { ok: true, text: 'applied' }; }, () => {}, ['claude']);
+  expect((await r.rerun('n1', { model: null, effort: null })).ok).toBe(true);
+  expect((await r.rerun('n1', { effort: '' })).ok).toBe(false);
+});
+
+test('retune on a running node keeps its version, applies from its next turn and resumes the same session; an accepted retune adds an info notice and a note for its parent', async () => {
+  const replies: ControlReply[] = [];
+  const wakes: string[] = [];
+  const h = harness(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+    else if (isWake(i.prompt)) {
+      wakes.push(i.prompt);
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, async (i, _tools, control) => {
+    if (i.node.version === 1 && h.childCalls('alpha').length === 1) {
+      // First turn, in flight: the turn goes on with the values it started with.
+      replies.push(await control.retune(i.node.id, { model: 'opus', effort: 'high' }));
+      replies.push(await control.retune(i.node.id, { model: 'opus', effort: 'high' })); // nothing changes now
+      expect(getNode(db, i.node.id)).toMatchObject({ model: 'opus', effort: 'high', version: 1 });
+      return {}; // no file: its gate fails and its fix turn follows
+    }
+    return writeOwnFile(i);
+  }, { limits: { gateFixMax: 1 } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies).toEqual([
+    { ok: true, text: 'Node alpha uses model opus, effort high from its next turn; its work and conversation are kept.' },
+    { ok: false, text: 'nothing to change' },
+  ]);
+  const [first, fix] = h.childCalls('alpha');
+  expect(first!.node).toMatchObject({ model: null, effort: null, version: 1 });
+  expect(fix!).toMatchObject({ resume: true });
+  expect(fix!.node).toMatchObject({ model: 'opus', effort: 'high', version: 1, sessionId: 's-alpha', id: first!.node.id });
+  expect(versions(r.taskId, 'alpha')).toHaveLength(1);
+  expect(infoNotices(first!.node.id)).toEqual(['The user switched to model opus, effort high, keeping the work so far.']);
+  expect(wakes[0]).toContain('The user switched alpha to model opus, effort high, keeping its work.');
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
+test('retune works on the master while the task runs, and the default is spelled out', async () => {
+  const replies: ControlReply[] = [];
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) {
+      await tools.planSubmit(i.node.id, { nodes: [spec('alpha')] });
+      replies.push(await control.retune(i.node.id, { effort: 'high' }));
+    } else if (isWake(i.prompt)) {
+      replies.push(await control.retune(i.node.id, { model: null, effort: null }));
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, writeOwnFile, { models: { claude: 'sonnet' } });
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies).toEqual([
+    { ok: true, text: 'The master uses effort high from its next turn.' },
+    { ok: true, text: 'The master uses the default model, the default effort from its next turn.' },
+  ]);
+  const [plan, wake] = h.masterCalls();
+  expect(plan!.node).toMatchObject({ model: 'sonnet', effort: null });
+  expect(wake!.node).toMatchObject({ model: 'sonnet', effort: 'high' });
+  expect(getNode(db, r.masterNodeId)).toMatchObject({ model: null, effort: null });
+  expect(infoNotices(r.masterNodeId)).toEqual([
+    'The user switched to effort high, keeping the work so far.',
+    'The user switched to the default model, the default effort, keeping the work so far.',
+  ]);
+}, T);
+
+test("retune is refused on a review node, on an ended node, for values the node's vendor does not offer, and when nothing changes", async () => {
+  const replies: Record<string, ControlReply> = {};
+  const h = harness(async (i, tools, control) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('alpha', { vendor: 'codex' })] });
+    else if (isWake(i.prompt)) {
+      const alpha = h.node('alpha');
+      replies.ended = await control.retune(alpha.id, { effort: 'low' });
+      await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    }
+    return {};
+  }, async (i, _tools, control) => {
+    replies.model = await control.retune(i.node.id, { model: 'opus' }); // a Claude alias on a Codex node
+    replies.effort = await control.retune(i.node.id, { effort: 'max' }); // Codex has no max
+    replies.same = await control.retune(i.node.id, { model: null });
+    return writeOwnFile(i);
+  });
+
+  const r = await runGraphTask(h.input);
+
+  expect(replies.model!.ok).toBe(false);
+  expect(replies.model!.text).toContain('model "opus" is not available on codex');
+  expect(replies.effort!.ok).toBe(false);
+  expect(replies.effort!.text).toContain('effort "max" is not supported by codex');
+  expect(replies.same).toEqual({ ok: false, text: 'nothing to change' });
+  expect(replies.ended).toEqual({ ok: false, text: 'node alpha has ended; use rerun' });
+  expect(getNode(db, h.node('alpha').id)).toMatchObject({ model: null });
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
 }, T);

@@ -211,7 +211,7 @@ export const S = {
     usage: (inTok: number, outTok: number, cost: number | null): string =>
       `用量：输入 ${inTok}，输出 ${outTok}${cost === null ? '' : `，$${cost.toFixed(4)}`}`,
     turnFailed: (error: string): string => `本轮失败：${error}`,
-    notice: { warning: '警告', error: '错误' },
+    notice: { info: '说明', warning: '警告', error: '错误' },
     remember: '记下来',
     rememberFailed: (msg: string): string => `记下失败：${msg}`,
     memoryInjected: (via: string, items: string): string => `已注入记忆（${via}）：${items}`,

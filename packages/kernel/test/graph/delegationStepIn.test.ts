@@ -164,6 +164,40 @@ test('a message to a delegating node reaches it as its next turn', async () => {
   expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
 }, T);
 
+test('retune works on a delegating node while the task runs: its next turn uses the new values and resumes its session', async () => {
+  const wakes: string[] = [];
+  let retune: ControlReply | undefined;
+  let release!: () => void;
+  const go = new Promise<void>((r) => { release = r; });
+  const h = harness({
+    master: master({ nodes: [lead('k', { doneCommands: [exists('k-a.txt')] })] }, wakes),
+    k: async (i, tools) => {
+      if (isBrief(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('k-a')] });
+      else if (isWake(i.prompt)) await tools.nodeFinish(i.node.id, { outcome: 'done', summary: 'k-a is in' });
+      return {};
+    },
+    'k-a': async (i) => {
+      await go;
+      return writeOwnFile(i);
+    },
+  });
+
+  const run = runGraphTask(h.input);
+  await until(() => h.calls('k').length === 1);
+  await sleep(150); // its first turn has ended: it waits for k-a
+  retune = await h.control().retune(h.node('k').id, { model: 'opus', effort: 'high' });
+  release();
+  const r = await run;
+
+  expect(retune).toEqual(ok('Node k uses model opus, effort high from its next turn; its work and conversation are kept.'));
+  const [first, next] = h.calls('k');
+  expect(first!.node).toMatchObject({ model: null, effort: null });
+  expect(next!.node).toMatchObject({ model: 'opus', effort: 'high', sessionId: expect.stringMatching(/^s-k/) });
+  expect(next!.resume).toBe(true);
+  expect(wakes[0]).toContain('The user switched k to model opus, effort high, keeping its work.');
+  expect(r).toMatchObject({ status: 'done', mergedToTarget: true });
+}, T);
+
 test("the user's exchange with a grandchild is noted for the grandchild's own parent, not for the master", async () => {
   const wakes: string[] = [];
   let kWake = '';

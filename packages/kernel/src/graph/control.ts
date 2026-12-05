@@ -2,8 +2,15 @@ import type { Vendor } from '../core/types.js';
 
 export type ControlReply = { ok: boolean; text: string };
 
-/** What the user changes when running a node again; what is left out stays as it was. */
-export interface RerunEdits { vendor?: Vendor; model?: string; role?: string; brief?: string; doneCommands?: string[]; note?: string }
+/**
+ * What the user changes when running a node again; what is left out stays as it was. `model` and `effort` may be `null`:
+ * back to the default (D2). Left out, the effort is the new vendor's task default when the vendor changes, else the old one.
+ */
+export interface RerunEdits {
+  vendor?: Vendor; model?: string | null; effort?: string | null; role?: string; brief?: string; doneCommands?: string[]; note?: string;
+}
+/** What the user switches on a node that keeps its work and conversation; `null`: the default. At least one is given. */
+export interface RetuneEdits { model?: string | null; effort?: string | null }
 
 /**
  * The user's step-in controls for a running graph task (§7.5). Each call becomes an event of the orchestrator's loop
@@ -14,6 +21,8 @@ export interface GraphControl {
   resume(nodeId: string): Promise<ControlReply>;
   message(nodeId: string, text: string): Promise<ControlReply>;
   rerun(nodeId: string, edits: RerunEdits): Promise<ControlReply>;
+  /** Switches the node's model or effort from its next turn on, keeping its work and conversation (D10). */
+  retune(nodeId: string, edits: RetuneEdits): Promise<ControlReply>;
   revert(nodeId: string): Promise<ControlReply>;
   /** Stops the whole task, like Ctrl+C. */
   cancel(): void;
@@ -23,12 +32,31 @@ export interface GraphControl {
 export type ControlAction =
   | { kind: 'pause' | 'resume' | 'revert'; nodeId: string }
   | { kind: 'message'; nodeId: string; text: string }
-  | { kind: 'rerun'; nodeId: string; edits: RerunEdits };
+  | { kind: 'rerun'; nodeId: string; edits: RerunEdits }
+  | { kind: 'retune'; nodeId: string; edits: RetuneEdits };
 
 export const refuse = (text: string): ControlReply => ({ ok: false, text });
 
-const EDIT_FIELDS = new Set(['vendor', 'model', 'role', 'brief', 'doneCommands', 'note']);
+const EDIT_FIELDS = new Set(['vendor', 'model', 'effort', 'role', 'brief', 'doneCommands', 'note']);
 const filled = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '';
+
+/** Why a `model` or `effort` in `e` cannot be used (a non-empty text, or null for the default), or null. */
+function settingsProblem(e: Record<string, unknown>): string | null {
+  for (const f of ['model', 'effort'] as const) {
+    if (e[f] !== undefined && e[f] !== null && !filled(e[f])) return `${f} must be a non-empty text or null`;
+  }
+  return null;
+}
+
+/** Why a retune's `edits` cannot be used, or null. */
+function retuneProblem(edits: unknown): string | null {
+  if (typeof edits !== 'object' || edits === null || Array.isArray(edits)) return 'edits must be an object';
+  const e = edits as Record<string, unknown>;
+  const unknown = Object.keys(e).filter((k) => k !== 'model' && k !== 'effort');
+  if (unknown.length > 0) return `unknown edit field(s): ${unknown.join(', ')}`;
+  if (e.model === undefined && e.effort === undefined) return 'give a model or an effort (or both)';
+  return settingsProblem(e);
+}
 
 /** Why `edits` cannot be used, or null. The plan rule for check commands needs the node; the loop applies it. */
 function editsProblem(edits: unknown, vendors: readonly Vendor[]): string | null {
@@ -39,9 +67,11 @@ function editsProblem(edits: unknown, vendors: readonly Vendor[]): string | null
   if (e.vendor !== undefined && !vendors.includes(e.vendor as Vendor)) {
     return `vendor "${String(e.vendor)}" is not available; use one of: ${vendors.join(', ')}`;
   }
-  for (const f of ['model', 'role', 'brief'] as const) {
+  for (const f of ['role', 'brief'] as const) {
     if (e[f] !== undefined && !filled(e[f])) return `${f} must be a non-empty text`;
   }
+  const settings = settingsProblem(e);
+  if (settings) return settings;
   if (e.note !== undefined && typeof e.note !== 'string') return 'note must be a text';
   if (e.doneCommands !== undefined && !(Array.isArray(e.doneCommands) && e.doneCommands.every((c) => typeof c === 'string'))) {
     return 'doneCommands must be an array of command strings';
@@ -111,6 +141,10 @@ export function createGraphControl(
     rerun: async (nodeId, edits) => {
       const problem = editsProblem(edits, vendors);
       return problem ? refuse(problem) : send({ kind: 'rerun', nodeId, edits });
+    },
+    retune: async (nodeId, edits) => {
+      const problem = retuneProblem(edits);
+      return problem ? refuse(problem) : send({ kind: 'retune', nodeId, edits });
     },
     cancel,
   };

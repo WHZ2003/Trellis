@@ -1,4 +1,4 @@
-import type { ControlReply, GraphControl, RerunEdits } from '../graph/control.js';
+import type { ControlReply, GraphControl, RerunEdits, RetuneEdits } from '../graph/control.js';
 import { computeGraphMetricsForTask } from '../graph/metrics.js';
 import { createModelCatalog, type CatalogSource } from '../models/catalog.js';
 import type { Db } from '../store/db.js';
@@ -29,7 +29,7 @@ export interface RouteDeps {
 
 export const DEFAULT_REPLY_TIMEOUT_MS = 5000;
 const QUEUED_TEXT = 'queued — the node will act on it when its current step ends';
-const ACTIONS = ['pause', 'resume', 'message', 'rerun', 'revert'] as const;
+const ACTIONS = ['pause', 'resume', 'message', 'rerun', 'retune', 'revert'] as const;
 type NodeAction = (typeof ACTIONS)[number];
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -61,6 +61,13 @@ function nodeAction(body: Record<string, unknown>): (c: GraphControl, nodeId: st
       const edits = body.edits ?? {};
       if (!isObject(edits)) throw new BadRequestError('edits must be an object');
       return (c, id) => c.rerun(id, edits as RerunEdits);
+    }
+    case 'retune': {
+      // `model` and `effort` may be null (the default); the control checks their values.
+      const edits: RetuneEdits = {};
+      if ('model' in body) edits.model = body.model as string | null;
+      if ('effort' in body) edits.effort = body.effort as string | null;
+      return (c, id) => c.retune(id, edits);
     }
   }
 }

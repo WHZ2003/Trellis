@@ -181,6 +181,7 @@ class GraphRun implements StepInHost {
   }
   get db(): Db { return this.input.db; }
   get models(): Partial<Record<Vendor, string>> { return this.input.models; }
+  get catalog(): ModelCatalog { return this.input.catalog; }
   /** A parent node is one with a coordinator: the master once the run is set up, a delegating node until it ends. */
   isParent(nodeId: string): boolean { return this.coordinators.has(nodeId); }
   parentBusy(nodeId: string): boolean { return this.coordinators.get(nodeId)?.busy ?? false; }

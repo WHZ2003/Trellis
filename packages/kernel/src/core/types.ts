@@ -20,7 +20,7 @@ export type AgentEvent =
   /** inputTokens = TOTAL prompt tokens processed (Claude: input + cache read + cache creation; Codex: input as reported).
    *  cachedInputTokens = cache READS only (a subset of inputTokens). */
   | { kind: 'usage'; inputTokens: number; outputTokens: number; cachedInputTokens: number; costUsd: number | null }
-  | { kind: 'notice'; level: 'warning' | 'error'; message: string }
+  | { kind: 'notice'; level: 'info' | 'warning' | 'error'; message: string }
   | { kind: 'turn_completed'; ok: boolean; resultText?: string; error?: string }
   | { kind: 'raw_unparsed'; line: string }
   /** The full prompt sent to the CLI for a turn (already carries source tags); persisted so the UI can show the conversation. */
