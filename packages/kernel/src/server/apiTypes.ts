@@ -36,6 +36,16 @@ export interface NewTaskRequest {
   review?: boolean; maxDepth?: number;
 }
 
+/** One model a CLI offers; `value` is what goes to the CLI, `efforts` the reasoning efforts it supports. */
+export interface ModelOption { value: string; label: string; efforts: string[]; defaultEffort: string | null }
+export interface VendorModels {
+  models: ModelOption[];
+  /** The efforts available when no model is chosen (the "default" model). */
+  efforts: string[];
+  source: 'builtin' | 'cli' | 'fallback';
+}
+export type ModelCatalog = Record<Vendor, VendorModels>;
+
 export type TaskStatusName = 'running' | 'done' | 'failed' | 'canceled';
 
 export interface TaskSummary {

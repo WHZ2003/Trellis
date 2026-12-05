@@ -84,7 +84,7 @@ export function codexThreadPolicy(autonomy: Autonomy, interactive: boolean):
 
 let version: string | undefined;
 /** The kernel's package version for clientInfo; package.json is three levels up from both src/ and dist/. */
-function kernelVersion(): string {
+export function kernelVersion(): string {
   if (version !== undefined) return version;
   version = '0.0.0';
   try {

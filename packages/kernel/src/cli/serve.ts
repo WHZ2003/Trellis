@@ -83,10 +83,12 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
   const { createTaskRunner } = await import('../server/taskRunner.js');
   const { startHttpServer } = await import('../server/http.js');
   const { createCardService } = await import('../memory/cards.js');
+  const { createModelCatalog } = await import('../models/catalog.js');
   const { createCliDrafter, DEFAULT_DRAFTER_MODEL } = await import('../memory/drafter.js');
   const db = openDb(path.join(opts.dataDir, 'trellis.db'));
   opts.onDb?.(db);
   const drafter = createCliDrafter({ model: opts.memoryModel ?? DEFAULT_DRAFTER_MODEL, scratchDir: path.join(opts.dataDir, 'memory', 'scratch') });
+  const catalog = createModelCatalog();
   const cards = createCardService({ db, repoPath: opts.repo, drafter });
   const runner = (opts.createRunner ?? createTaskRunner)({
     db, repoPath: opts.repo, dataDir: opts.dataDir, drafter, cards,
@@ -100,7 +102,7 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
   let code = 1;
   try {
     server = await startHttpServer({
-      db, repoPath: opts.repo, webRoot: opts.webRoot, runner, cards, ...(opts.port !== undefined ? { port: opts.port } : {}),
+      db, repoPath: opts.repo, webRoot: opts.webRoot, runner, cards, catalog, ...(opts.port !== undefined ? { port: opts.port } : {}),
     });
     code = await body({ runner, db, repo: opts.repo, dataDir: opts.dataDir, link: `${server.url}/?t=${server.token}` });
   } catch (e) { bodyError = e; }

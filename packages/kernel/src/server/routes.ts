@@ -1,5 +1,6 @@
 import type { ControlReply, GraphControl, RerunEdits } from '../graph/control.js';
 import { computeGraphMetricsForTask } from '../graph/metrics.js';
+import { createModelCatalog, type CatalogSource } from '../models/catalog.js';
 import type { Db } from '../store/db.js';
 import { getNode, getTask, listEventsBefore, listEventsPage, RequestClosedError, setTaskArchived } from '../store/repo.js';
 import type { HumanResponse } from '../human/uiChannel.js';
@@ -20,6 +21,8 @@ export interface RouteDeps {
   db: Db; repoPath: string; runner: TaskRunnerApi; serverId: string;
   /** Drafts memory cards from the messages the user sends to nodes. */
   cards?: CardService;
+  /** The models and efforts the CLIs offer; left out, only the built-in values are served (tests). */
+  catalog?: CatalogSource;
   /** How long a request waits for the running task to answer before it is told the answer is queued. */
   replyTimeoutMs?: number;
 }
@@ -91,6 +94,7 @@ function intParam(q: URLSearchParams, name: string, min: number): number | undef
 /** The API: every `/api/*` request, already authenticated, ends here. */
 export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise<RouteResponse> {
   const { db } = deps;
+  const catalog = deps.catalog ?? createModelCatalog({ loadCodex: () => Promise.reject(new Error('no catalog configured')) });
   const replyMs = deps.replyTimeoutMs ?? DEFAULT_REPLY_TIMEOUT_MS;
   const route = async (req: RouteRequest): Promise<RouteResponse> => {
     const parts = req.pathname.split('/').filter((p) => p !== '');
@@ -116,6 +120,10 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
       const info: SessionInfo = { serverId: deps.serverId, repoPath: deps.repoPath, running: deps.runner.running() };
       return ok(info);
+    }
+    if (a === 'models' && id === undefined) {
+      if (!readOnlyRoute()) return fail(405, 'method not allowed');
+      return ok(await catalog.get());
     }
     if (a === 'tasks' && id === undefined) {
       if (method === 'POST') {
