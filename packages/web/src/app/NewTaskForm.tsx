@@ -1,6 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import type { NewTaskRequest, Vendor } from '@trellis/api';
 import type { Api } from '../api/client';
+import { EffortPicker, ModelPicker } from '../models/ModelPicker';
+import { keepEffort } from '../models/options';
+import { useModels } from '../models/useModels';
 import { S } from '../strings';
 
 const VENDORS: readonly Vendor[] = ['claude', 'codex'];
@@ -18,7 +21,7 @@ const isInt = (raw: string, min: number, max: number): boolean => {
 
 /** The same rules as the command line's graph mode; returns the request, or the first problem found. */
 function build(f: {
-  title: string; text: string; master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
+  title: string; text: string; master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>;
   autonomy: 'edits' | 'full'; maxParallel: string; gateFixMax: string; maxDepth: string; review: boolean;
 }): { request: NewTaskRequest } | { error: string } {
   if (f.text.trim() === '') return { error: S.newTask.errTextRequired };
@@ -28,9 +31,12 @@ function build(f: {
   if (!isInt(f.gateFixMax, 0, 5)) return { error: S.newTask.errGateFixMax };
   if (!isInt(f.maxDepth, 1, 3)) return { error: S.newTask.errMaxDepth };
   const models: Partial<Record<Vendor, string>> = {};
+  const efforts: Partial<Record<Vendor, string>> = {};
   for (const v of f.vendors) {
-    const m = (f.models[v] ?? '').trim();
-    if (m !== '') models[v] = m;
+    const m = f.models[v];
+    if (m !== undefined && m !== '') models[v] = m;
+    const e = f.efforts[v];
+    if (e !== undefined && e !== '') efforts[v] = e;
   }
   const request: NewTaskRequest = {
     text: f.text, masterVendor: f.master, vendors: f.vendors, autonomy: f.autonomy,
@@ -40,15 +46,18 @@ function build(f: {
   if (!f.review) request.review = false;
   if (Number(f.maxDepth) !== 1) request.maxDepth = Number(f.maxDepth); // 1 is the kernel's default
   if (Object.keys(models).length > 0) request.models = models;
+  if (Object.keys(efforts).length > 0) request.efforts = efforts;
   return { request };
 }
 
-export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (taskId: string) => void; onCancel?: () => void }) {
+export function NewTaskForm(props: { api: Pick<Api, 'createTask'> & Partial<Pick<Api, 'getModels'>>; onCreated: (taskId: string) => void; onCancel?: () => void }) {
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
   const [master, setMaster] = useState<Vendor>('claude');
   const [vendors, setVendors] = useState<Vendor[]>([...VENDORS]);
   const [models, setModels] = useState<Partial<Record<Vendor, string>>>({});
+  const [efforts, setEfforts] = useState<Partial<Record<Vendor, string>>>({});
+  const catalog = useModels(props.api as Pick<Api, 'getModels'>);
   const [autonomy, setAutonomy] = useState<'edits' | 'full'>('edits');
   const [maxParallel, setMaxParallel] = useState('2');
   const [gateFixMax, setGateFixMax] = useState('2');
@@ -63,7 +72,7 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    const built = build({ title, text, master, vendors, models, autonomy, maxParallel, gateFixMax, maxDepth, review });
+    const built = build({ title, text, master, vendors, models, efforts, autonomy, maxParallel, gateFixMax, maxDepth, review });
     if ('error' in built) { setError(built.error); return; }
     setError(null);
     setBusy(true);
@@ -102,11 +111,16 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'>; onCreated: (t
         ))}
       </fieldset>
       {VENDORS.map((v) => (
-        <label key={v} className="field">
-          <span>{`${S.vendor[v]} ${S.newTask.model}`}</span>
-          <input type="text" value={models[v] ?? ''} disabled={!vendors.includes(v)}
-            onChange={(e) => setModels((cur) => ({ ...cur, [v]: e.target.value }))} />
-        </label>
+        <div key={v} className="field-row">
+          <ModelPicker label={`${S.vendor[v]} ${S.newTask.model}`} catalog={catalog} vendors={[v]} disabled={!vendors.includes(v)}
+            value={{ vendor: v, model: models[v] || null }}
+            onChange={(c) => {
+              setModels((cur) => ({ ...cur, [v]: c.model ?? '' }));
+              setEfforts((cur) => ({ ...cur, [v]: keepEffort(catalog, v, c.model, cur[v] || null) ?? '' }));
+            }} />
+          <EffortPicker label={`${S.vendor[v]} ${S.newTask.effort}`} catalog={catalog} vendor={v} model={models[v] || null} disabled={!vendors.includes(v)}
+            value={efforts[v] || null} onChange={(e) => setEfforts((cur) => ({ ...cur, [v]: e ?? '' }))} />
+        </div>
       ))}
       <label className="field">
         <span>{S.newTask.autonomy}</span>

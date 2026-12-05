@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import type { HumanRequestView, PlanSpec } from '@trellis/api';
+import type { HumanRequestView, ModelCatalog, PlanSpec } from '@trellis/api';
 import { ApiError } from '../src/api/client';
 import { PlanReview } from '../src/plan/PlanReview';
 import { S } from '../src/strings';
@@ -21,10 +21,14 @@ const libRole = (name: string, title: string) => ({
   name, title, description: '', writablePaths: [], maxAutonomy: 'full', doneCommands: [],
   review: { enabled: true, vendor: 'other', role: 'reviewer' }, builtin: false, customized: false,
 });
+const catalog: ModelCatalog = {
+  claude: { models: [{ value: 'opus', label: 'Opus', efforts: ['low', 'high'], defaultEffort: 'high' }, { value: 'haiku', label: 'Haiku', efforts: [], defaultEffort: null }], efforts: ['low', 'medium', 'high'], source: 'builtin' },
+  codex: { models: [{ value: 'gpt-5', label: 'GPT-5', efforts: ['low', 'medium'], defaultEffort: 'medium' }], efforts: ['low', 'medium', 'high'], source: 'cli' },
+};
 const mount = (detail: unknown = { plan, estimateUsd: 1.234 }, respond: (id: string, r: unknown) => Promise<unknown> = async () => ({ ok: true })) => {
   const fn = vi.fn(respond);
   const roles = vi.fn(async () => ({ roles: [libRole('general-engineer', '通用工程师'), libRole('frontend', '前端')], routes: [] }));
-  render(<PlanReview api={{ respond: fn, roles } as never} request={request(detail)} />);
+  render(<PlanReview api={{ respond: fn, roles, getModels: vi.fn(async () => catalog) } as never} request={request(detail)} vendors={['claude', 'codex']} />);
   return fn;
 };
 const cell = (label: string, n: number) => screen.getByLabelText(S.plan.cell(label, n)) as HTMLInputElement | HTMLTextAreaElement;
@@ -67,8 +71,7 @@ test('every column is editable, rows can be added, and dependencies are chosen a
   fireEvent.change(cell(S.plan.col.resources, 2), { target: { value: '设计稿' } });
   fireEvent.change(cell(S.plan.col.boundaries, 2), { target: { value: '不动后端' } });
   fireEvent.change(cell(S.plan.col.doneCommands, 2), { target: { value: 'npm test' } });
-  fireEvent.change(cell(S.plan.col.vendor, 2), { target: { value: 'codex' } });
-  fireEvent.change(cell(S.plan.col.model, 2), { target: { value: 'gpt-x' } });
+  fireEvent.change(cell(S.plan.col.model, 2), { target: { value: 'codex|gpt-5' } });
   fireEvent.change(cell(S.plan.col.role, 2), { target: { value: 'frontend' } });
   fireEvent.click(screen.getByLabelText(S.plan.dependency(2, 'api')));
   expect(screen.queryByLabelText(S.plan.dependency(2, 'web'))).toBeNull(); // a row cannot depend on itself
@@ -78,7 +81,7 @@ test('every column is editable, rows can be added, and dependencies are chosen a
     decision: 'approve',
     plan: { nodes: [expect.anything(), {
       key: 'web', title: '网页', goal: '做网页', deliverables: '网页代码', resources: '设计稿', boundaries: '不动后端',
-      doneCommands: ['npm test'], dependsOn: ['api'], vendor: 'codex', model: 'gpt-x', role: 'frontend',
+      doneCommands: ['npm test'], dependsOn: ['api'], vendor: 'codex', model: 'gpt-5', role: 'frontend',
     }] },
   });
 });
@@ -246,4 +249,43 @@ test('the plan review names whose plan it is and edits mayDelegate', async () =>
   const sent = (respond.mock.calls[0] as unknown as [string, { plan: PlanSpec }])[1].plan.nodes;
   expect(sent[0]).not.toHaveProperty('mayDelegate');
   expect(sent[1]).toMatchObject({ key: 'b', mayDelegate: true });
+});
+
+test('plan review: one model picker per row replaces vendor and model; the submitted plan carries vendor, model and effort as chosen', async () => {
+  const respond = mount();
+  await screen.findAllByRole('option', { name: 'GPT-5' });
+  expect(screen.queryByLabelText(S.plan.cell('厂商', 1))).toBeNull();
+  expect((cell(S.plan.col.model, 1) as unknown as HTMLSelectElement).value).toBe('claude|'); // the plan's vendor with no model: that CLI's default
+  fireEvent.change(cell(S.plan.col.model, 2), { target: { value: 'codex|gpt-5' } });
+  fireEvent.change(cell(S.plan.col.effort, 2), { target: { value: 'medium' } });
+  fireEvent.change(cell(S.plan.col.model, 1), { target: { value: 'claude|opus' } });
+  fireEvent.change(cell(S.plan.col.effort, 1), { target: { value: 'high' } });
+  fireEvent.change(cell(S.plan.col.model, 1), { target: { value: 'claude|haiku' } }); // haiku does not take "high": back to default
+  expect((cell(S.plan.col.effort, 1) as unknown as HTMLSelectElement).value).toBe('');
+  fireEvent.change(cell(S.plan.col.model, 1), { target: { value: 'claude|opus' } });
+  fireEvent.change(cell(S.plan.col.effort, 1), { target: { value: 'low' } });
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
+  expect(nodes[0]).toMatchObject({ key: 'api', vendor: 'claude', model: 'opus', effort: 'low' });
+  expect(nodes[1]).toMatchObject({ key: 'ui', vendor: 'codex', model: 'gpt-5', effort: 'medium' });
+});
+
+test('plan review: a row with no model chosen has only the default effort', async () => {
+  const respond = mount();
+  await screen.findAllByRole('option', { name: 'GPT-5' });
+  const model = cell(S.plan.col.model, 2) as unknown as HTMLSelectElement;
+  expect(model.value).toBe('');
+  expect(model.options[0]!.textContent).toBe(S.plan.vendorDefault); // the unset entry comes first
+  const effort = cell(S.plan.col.effort, 2) as unknown as HTMLSelectElement;
+  expect(effort.disabled).toBe(true);
+  expect(Array.from(effort.options).map((o) => o.value)).toEqual(['']);
+  fireEvent.change(model, { target: { value: 'codex|' } }); // a CLI's default: vendor only
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
+  expect(nodes[1]).not.toHaveProperty('model');
+  expect(nodes[1]).not.toHaveProperty('effort');
+  expect(nodes[1]).toMatchObject({ vendor: 'codex' });
+  expect(nodes[2]).not.toHaveProperty('vendor');
 });

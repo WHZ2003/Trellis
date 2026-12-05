@@ -1,13 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
 import type { HumanRequestView, PlanNodeSpec, PlanSpec, Vendor } from '@trellis/api';
 import type { Api } from '../api/client';
+import { EffortPicker, ModelPicker } from '../models/ModelPicker';
+import { keepEffort } from '../models/options';
+import { useModels } from '../models/useModels';
 import { RespondOutcome } from '../requests/RequestCard';
 import { locked, useRespond } from '../requests/useRespond';
 import { S } from '../strings';
 import { useRoles } from '../roles/useRoles';
 import { parsePlanDetail } from './planGraph';
 
-const VENDORS: Vendor[] = ['claude', 'codex'];
+const BOTH: Vendor[] = ['claude', 'codex'];
 
 /** One editable table row. `uid` identifies it across edits; `origKey` is the key the server's error messages know it by. */
 interface Row {
@@ -15,7 +18,7 @@ interface Row {
   key: string; title: string; goal: string; deliverables: string; resources: string; boundaries: string;
   doneCommands: string;
   /** A number is the uid of another row (so a rename follows); a string is a key outside the plan, kept as it is. */
-  dependsOn: (number | string)[]; readOnly: boolean; mayDelegate: boolean; vendor: Vendor | ''; model: string; role: string;
+  dependsOn: (number | string)[]; readOnly: boolean; mayDelegate: boolean; vendor: Vendor | null; model: string | null; effort: string | null; role: string;
   /** Comma-separated owned path globs and interface tags. */
   ownsPaths: string; ownsInterfaces: string;
 }
@@ -23,7 +26,7 @@ interface Row {
 const toRow = (n: PlanNodeSpec, uid: number, uids: Map<string, number>): Row => ({
   uid, origKey: n.key, key: n.key, title: n.title, goal: n.goal, deliverables: n.deliverables, resources: n.resources ?? '',
   boundaries: n.boundaries ?? '', doneCommands: (n.doneCommands ?? []).join('\n'), dependsOn: (n.dependsOn ?? []).map((k) => uids.get(k) ?? k),
-  readOnly: n.readOnly === true, mayDelegate: n.mayDelegate === true, vendor: n.vendor ?? '', model: n.model ?? '', role: n.role ?? '',
+  readOnly: n.readOnly === true, mayDelegate: n.mayDelegate === true, vendor: n.vendor ?? null, model: n.model ?? null, effort: n.effort ?? null, role: n.role ?? '',
   ownsPaths: (n.owns?.paths ?? []).join(', '), ownsInterfaces: (n.owns?.interfaces ?? []).join(', '),
 });
 
@@ -43,8 +46,12 @@ function toSpec(r: Row, rows: Row[]): PlanNodeSpec {
   if (deps.length > 0) spec.dependsOn = deps;
   if (r.readOnly) spec.readOnly = true;
   if (r.mayDelegate) spec.mayDelegate = true;
-  if (r.vendor !== '') spec.vendor = r.vendor;
-  if (r.model.trim() !== '') spec.model = r.model.trim();
+  // No CLI chosen: no model or effort either. A CLI's "default" is the vendor alone.
+  if (r.vendor !== null) {
+    spec.vendor = r.vendor;
+    if (r.model !== null) spec.model = r.model;
+    if (r.effort !== null) spec.effort = r.effort;
+  }
   if (r.role.trim() !== '') spec.role = r.role.trim();
   const paths = commaList(r.ownsPaths);
   const interfaces = commaList(r.ownsInterfaces);
@@ -69,7 +76,7 @@ function splitErrors(errors: string[], keys: Set<string>): { byKey: Map<string, 
 
 const blankRow = (uid: number): Row => ({
   uid, origKey: null, key: '', title: '', goal: '', deliverables: '', resources: '', boundaries: '', doneCommands: '', dependsOn: [],
-  readOnly: false, mayDelegate: false, vendor: '', model: '', role: '', ownsPaths: '', ownsInterfaces: '',
+  readOnly: false, mayDelegate: false, vendor: null, model: null, effort: null, role: '', ownsPaths: '', ownsInterfaces: '',
 });
 
 /**
@@ -78,8 +85,14 @@ const blankRow = (uid: number): Row => ({
  * or for a sub-plan the delegating node that owns it. Give it a `key` of the
  * request id (`ownerKey`: the key of the delegating node whose sub-plan this is; none for the master's own plan): a plan that comes back with validation errors is a new request and starts from its own plan.
  */
-export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api, 'roles'>>; request: HumanRequestView; ownerKey?: string | null; disabled?: boolean }) {
+export function PlanReview(props: {
+  api: Pick<Api, 'respond'> & Partial<Pick<Api, 'roles' | 'getModels'>>; request: HumanRequestView; ownerKey?: string | null; disabled?: boolean;
+  /** The task's CLI list (null or none: both CLIs); the model pickers offer only these. */
+  vendors?: Vendor[] | null;
+}) {
   const { api, request } = props;
+  const vendors = props.vendors ?? BOTH;
+  const catalog = useModels(api as Pick<Api, 'getModels'>);
   /** A delegating node's sub-plan: the node, not the master, revises it. */
   const sub = Boolean(props.ownerKey);
   const detail = useMemo(() => parsePlanDetail(request.detail), [request.detail]);
@@ -132,7 +145,7 @@ export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api
             <tr>
               <th scope="col">#</th>
               {[col.key, col.title, col.goal, col.deliverables, col.resources, col.boundaries, col.doneCommands, col.dependsOn,
-                col.readOnly, col.mayDelegate, col.vendor, col.model, col.role, col.ownsPaths, col.ownsInterfaces].map((h) => <th key={h} scope="col">{h}</th>)}
+                col.readOnly, col.mayDelegate, col.model, col.effort, col.role, col.ownsPaths, col.ownsInterfaces].map((h) => <th key={h} scope="col">{h}</th>)}
               <th scope="col"><span className="sr-only">{S.plan.addRow}</span></th>
             </tr>
           </thead>
@@ -168,12 +181,14 @@ export function PlanReview(props: { api: Pick<Api, 'respond'> & Partial<Pick<Api
                   <td><input type="checkbox" aria-label={cell(col.readOnly, n)} checked={r.readOnly} disabled={off} onChange={(e) => update(r.uid, { readOnly: e.target.checked })} /></td>
                   <td><input type="checkbox" aria-label={cell(col.mayDelegate, n)} checked={r.mayDelegate} disabled={off} onChange={(e) => update(r.uid, { mayDelegate: e.target.checked })} /></td>
                   <td>
-                    <select aria-label={cell(col.vendor, n)} value={r.vendor} disabled={off} onChange={(e) => update(r.uid, { vendor: e.target.value as Vendor | '' })}>
-                      <option value="">{S.plan.vendorDefault}</option>
-                      {VENDORS.map((v) => <option key={v} value={v}>{S.vendor[v]}</option>)}
-                    </select>
+                    <ModelPicker label={cell(col.model, n)} catalog={catalog} vendors={vendors} allowUnset unsetLabel={S.plan.vendorDefault} disabled={off}
+                      value={{ vendor: r.vendor, model: r.model }}
+                      onChange={(c) => update(r.uid, { vendor: c.vendor, model: c.model, effort: keepEffort(catalog, c.vendor, c.model, c.vendor === null ? null : r.effort) })} />
                   </td>
-                  <td><input type="text" aria-label={cell(col.model, n)} value={r.model} disabled={off} onChange={(e) => update(r.uid, { model: e.target.value })} /></td>
+                  <td>
+                    <EffortPicker label={cell(col.effort, n)} catalog={catalog} vendor={r.vendor} model={r.model} value={r.effort} disabled={off}
+                      onChange={(effort) => update(r.uid, { effort })} />
+                  </td>
                   <td>
                     <select aria-label={cell(col.role, n)} value={r.role} disabled={off} onChange={(e) => update(r.uid, { role: e.target.value })}>
                       <option value="">{S.plan.roleDefault}</option>

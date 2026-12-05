@@ -143,7 +143,7 @@ export function TaskView(props: {
       </TaskTopBar>
       {(planRequest || taskRequests.length > 0) && (
         <div className="task-requests">
-          {planRequest && <PlanReview key={planRequest.id} api={api} request={planRequest} ownerKey={planOwner === null ? null : planOwner.key ?? planOwner.title} disabled={locked} />}
+          {planRequest && <PlanReview key={planRequest.id} api={api} request={planRequest} vendors={task?.task.vendors ?? null} ownerKey={planOwner === null ? null : planOwner.key ?? planOwner.title} disabled={locked} />}
           {taskRequests.length > 0 && (
             <section role="region" aria-label={S.requests.taskLevel} className="request-list">
               <h2 className="plan-title">{S.requests.taskLevel}</h2>

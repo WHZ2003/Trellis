@@ -1,11 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import type { Role, RoleView, Route, Vendor } from '@trellis/api';
 import type { Api } from '../api/client';
+import { EffortPicker, ModelPicker } from '../models/ModelPicker';
+import { keepEffort } from '../models/options';
+import { useModels } from '../models/useModels';
 import { S } from '../strings';
 
 const R = S.rolesPage;
 const VENDORS: Vendor[] = ['claude', 'codex'];
-export type RoleFormApi = Pick<Api, 'saveRole' | 'setRoute' | 'deleteRoute'>;
+export type RoleFormApi = Pick<Api, 'saveRole' | 'setRoute' | 'deleteRoute'> & Partial<Pick<Api, 'getModels'>>;
 
 const lines = (text: string): string[] => text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
 
@@ -24,8 +27,10 @@ export function RoleForm(props: { api: RoleFormApi; role: RoleView | null; route
   const [reviewOn, setReviewOn] = useState(role?.review.enabled ?? true);
   const [reviewVendor, setReviewVendor] = useState<Role['review']['vendor']>(role?.review.vendor ?? 'other');
   const [reviewRole, setReviewRole] = useState(role?.review.role ?? 'reviewer');
-  const [vendor, setVendor] = useState<Vendor | ''>(route?.vendor ?? '');
-  const [model, setModel] = useState(route?.model ?? '');
+  const [vendor, setVendor] = useState<Vendor | null>(route?.vendor ?? null);
+  const [model, setModel] = useState<string | null>(route?.model ?? null);
+  const [effort, setEffort] = useState<string | null>(route?.effort ?? null);
+  const catalog = useModels(api as Pick<Api, 'getModels'>);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -38,9 +43,8 @@ export function RoleForm(props: { api: RoleFormApi; role: RoleView | null; route
         title, description, writablePaths: lines(paths), maxAutonomy: autonomy, doneCommands: lines(commands),
         review: { enabled: reviewOn, vendor: reviewVendor, role: reviewRole },
       });
-      if (vendor !== '') {
-        const next = model.trim() === '' ? null : model.trim();
-        if (route === null || route.vendor !== vendor || route.model !== next) await api.setRoute(roleName, { vendor, model: next });
+      if (vendor !== null) {
+        if (route === null || route.vendor !== vendor || route.model !== model || route.effort !== effort) await api.setRoute(roleName, { vendor, model, effort });
       } else if (route !== null) {
         await api.deleteRoute(roleName);
       }
@@ -63,13 +67,9 @@ export function RoleForm(props: { api: RoleFormApi; role: RoleView | null; route
       <label className="field"><span>{R.field.description}</span>
         <textarea rows={4} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
       <div className="field-row">
-        <label className="field"><span>{R.field.vendor}</span>
-          <select value={vendor} onChange={(e) => setVendor(e.target.value as Vendor | '')}>
-            <option value="">{R.noVendor}</option>
-            {VENDORS.map((v) => <option key={v} value={v}>{S.vendor[v]}</option>)}
-          </select></label>
-        <label className="field"><span>{R.field.model}</span>
-          <input type="text" value={model} disabled={vendor === ''} onChange={(e) => setModel(e.target.value)} /></label>
+        <ModelPicker label={R.field.vendor} catalog={catalog} vendors={VENDORS} allowUnset unsetLabel={R.noVendor} value={{ vendor, model }}
+          onChange={(c) => { setVendor(c.vendor); setModel(c.model); setEffort(c.vendor === null ? null : keepEffort(catalog, c.vendor, c.model, effort)); }} />
+        <EffortPicker label={R.field.effort} catalog={catalog} vendor={vendor} model={model} value={effort} onChange={setEffort} />
       </div>
       <label className="field"><span>{R.field.writablePaths}</span>
         <textarea rows={3} value={paths} onChange={(e) => setPaths(e.target.value)} /></label>

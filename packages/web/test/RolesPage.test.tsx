@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import type { ReviewPairStats, RoleView, Route } from '@trellis/api';
+import type { ModelCatalog, ReviewPairStats, RoleView, Route } from '@trellis/api';
 import { ApiError } from '../src/api/client';
 import { ChangeBusProvider, createChangeBus } from '../src/api/changeBus';
 import { RolesPage } from '../src/roles/RolesPage';
@@ -21,15 +21,21 @@ const pair: ReviewPairStats = {
   author: 'claude/opus', reviewer: 'codex/gpt-5', firstRounds: 8, flagged: 3, disagreementRate: 0.375, reds: 4, userTrue: 2, userFalse: 1,
 };
 
+const catalog: ModelCatalog = {
+  claude: { models: [{ value: 'opus', label: 'Opus', efforts: ['low', 'high'], defaultEffort: 'high' }], efforts: ['low', 'medium', 'high'], source: 'builtin' },
+  codex: { models: [{ value: 'gpt-5', label: 'GPT-5', efforts: ['low', 'medium'], defaultEffort: 'medium' }], efforts: ['low', 'medium', 'high'], source: 'cli' },
+};
+
 function makeApi(over: Record<string, unknown> = {}) {
   return {
+    getModels: vi.fn(async () => catalog),
     roles: vi.fn(async (): Promise<{ roles: RoleView[]; routes: Route[] }> => ({
       roles: [role(), role({ name: 'reviewer', title: '审查者' }), custom()],
       routes: [{ role: 'frontend', vendor: 'codex', model: 'gpt-5', effort: null }],
     })),
     saveRole: vi.fn(async (name: string, _b: unknown) => role({ name })),
     deleteRole: vi.fn(async (_n: string) => ({ result: 'deleted' as const })),
-    setRoute: vi.fn(async (r: string, b: { vendor: 'claude' | 'codex'; model: string | null }) => ({ role: r, effort: null, ...b })),
+    setRoute: vi.fn(async (r: string, b: { vendor: 'claude' | 'codex'; model: string | null; effort: string | null }) => ({ role: r, ...b })),
     deleteRoute: vi.fn(async (_r: string) => {}),
     reviewStats: vi.fn(async () => ({ pairs: [pair] })),
     ...over,
@@ -88,15 +94,17 @@ test('choosing a vendor and model saves the route; clearing it removes the route
   const { api } = setup();
   await screen.findByText('frontend', { selector: 'td' });
   fireEvent.click(within(rowOf('general-engineer')).getByRole('button', { name: R.edit }));
-  fireEvent.change(screen.getByLabelText(R.field.vendor), { target: { value: 'claude' } });
-  fireEvent.change(screen.getByLabelText(R.field.model), { target: { value: 'opus' } });
+  await screen.findByRole('option', { name: 'Opus' });
+  fireEvent.change(screen.getByLabelText(R.field.vendor), { target: { value: 'claude|opus' } });
+  fireEvent.change(screen.getByLabelText(R.field.effort), { target: { value: 'low' } });
   fireEvent.click(screen.getByRole('button', { name: R.save }));
-  await waitFor(() => expect(api.setRoute).toHaveBeenCalledWith('general-engineer', { vendor: 'claude', model: 'opus' }));
+  await waitFor(() => expect(api.setRoute).toHaveBeenCalledWith('general-engineer', { vendor: 'claude', model: 'opus', effort: 'low' }));
   expect(api.deleteRoute).not.toHaveBeenCalled();
 
   await waitFor(() => expect(screen.queryByLabelText(R.field.vendor)).toBeNull());
   fireEvent.click(within(rowOf('frontend')).getByRole('button', { name: R.edit }));
-  expect((screen.getByLabelText(R.field.vendor) as HTMLSelectElement).value).toBe('codex');
+  expect((screen.getByLabelText(R.field.vendor) as HTMLSelectElement).value).toBe('codex|gpt-5');
+  expect(within(screen.getByLabelText(R.field.vendor)).getByRole('option', { name: R.noVendor })).toBeTruthy();
   fireEvent.change(screen.getByLabelText(R.field.vendor), { target: { value: '' } });
   fireEvent.click(screen.getByRole('button', { name: R.save }));
   await waitFor(() => expect(api.deleteRoute).toHaveBeenCalledWith('frontend'));
@@ -130,4 +138,25 @@ test('the page reloads on a roles change of any task', async () => {
   const before = api.roles.mock.calls.length;
   act(() => bus.emit({ type: 'change', taskId: '', kind: 'roles' }));
   await waitFor(() => expect(api.roles.mock.calls.length).toBeGreaterThan(before));
+});
+
+test('role form: the route picker with 不设路由, and setRoute sends the effort', async () => {
+  const api = makeApi({ roles: vi.fn(async () => ({
+    roles: [role(), custom()], routes: [{ role: 'frontend', vendor: 'codex', model: 'gpt-5', effort: 'low' }],
+  })) });
+  setup(api);
+  await screen.findByText('frontend', { selector: 'td' });
+  fireEvent.click(within(rowOf('frontend')).getByRole('button', { name: R.edit }));
+  await screen.findByRole('option', { name: 'GPT-5' });
+  expect((screen.getByLabelText(R.field.effort) as HTMLSelectElement).value).toBe('low'); // pre-filled from the stored route
+  fireEvent.change(screen.getByLabelText(R.field.effort), { target: { value: 'medium' } });
+  fireEvent.click(screen.getByRole('button', { name: R.save }));
+  await waitFor(() => expect(api.setRoute).toHaveBeenCalledWith('frontend', { vendor: 'codex', model: 'gpt-5', effort: 'medium' }));
+  await waitFor(() => expect(screen.queryByLabelText(R.field.vendor)).toBeNull());
+  fireEvent.click(within(rowOf('general-engineer')).getByRole('button', { name: R.edit }));
+  await screen.findByRole('option', { name: 'GPT-5' });
+  expect((screen.getByLabelText(R.field.effort) as HTMLSelectElement).disabled).toBe(true); // no route: nothing to tune
+  fireEvent.change(screen.getByLabelText(R.field.vendor), { target: { value: 'claude|' } });
+  fireEvent.click(screen.getByRole('button', { name: R.save }));
+  await waitFor(() => expect(api.setRoute).toHaveBeenCalledWith('general-engineer', { vendor: 'claude', model: null, effort: null }));
 });

@@ -25,7 +25,7 @@ export const S = {
     formTitle: (name: string): string => `编辑角色：${name}`,
     newFormTitle: '新建角色',
     field: {
-      name: '角色名（小写字母、数字、连字符）', title: '显示名', description: '职责说明', vendor: '路由厂商', model: '路由模型（可选）',
+      name: '角色名（小写字母、数字、连字符）', title: '显示名', description: '职责说明', vendor: '路由模型', effort: '路由强度',
       writablePaths: '可写路径（每行一条，留空表示不限）', maxAutonomy: '自主上限', doneCommands: '默认完成标准（每行一条命令）',
       reviewEnabled: '启用审查', reviewVendor: '审查厂商', reviewRole: '审查角色',
     },
@@ -138,6 +138,7 @@ export const S = {
     master: '主控厂商',
     vendors: '参与的厂商',
     model: '模型（可选）',
+    effort: '强度（可选）',
     autonomy: '自主程度',
     autonomyEdits: '可编辑文件（edits）',
     autonomyFull: '完全自主（full）',
@@ -341,7 +342,7 @@ export const S = {
     nodes: '计划节点',
     col: {
       key: 'key', title: '标题', goal: '目标', deliverables: '交付物', resources: '资料', boundaries: '边界',
-      doneCommands: '完成标准（每行一条命令）', dependsOn: '依赖', readOnly: '只读', mayDelegate: '可再拆分', vendor: '厂商', model: '模型', role: '角色',
+      doneCommands: '完成标准（每行一条命令）', dependsOn: '依赖', readOnly: '只读', mayDelegate: '可再拆分', model: '模型', effort: '强度', role: '角色',
       ownsPaths: '负责的路径（逗号分隔）', ownsInterfaces: '负责的接口（逗号分隔）',
     },
     vendorDefault: '默认',

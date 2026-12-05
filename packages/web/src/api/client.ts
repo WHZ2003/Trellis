@@ -111,7 +111,7 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
     roles: () => call<{ roles: RoleView[]; routes: Route[] }>('/api/roles'),
     saveRole: (name: string, body: Omit<Role, 'name'>) => call<RoleView>(`/api/roles/${seg(name)}`, 'PUT', body),
     deleteRole: (name: string) => call<{ result: 'deleted' | 'reset' }>(`/api/roles/${seg(name)}`, 'DELETE'),
-    setRoute: (role: string, body: { vendor: Vendor; model: string | null }) => call<Route>(`/api/routes/${seg(role)}`, 'PUT', body),
+    setRoute: (role: string, body: { vendor: Vendor; model: string | null; effort: string | null }) => call<Route>(`/api/routes/${seg(role)}`, 'PUT', body),
     deleteRoute: async (role: string): Promise<void> => { await call<unknown>(`/api/routes/${seg(role)}`, 'DELETE'); },
     reviewStats: () => call<{ pairs: ReviewPairStats[] }>('/api/reviews/stats'),
     setFindingVerdict: (reviewId: string, index: number, verdict: 'true' | 'false' | null) =>
