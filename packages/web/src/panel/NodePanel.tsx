@@ -1,15 +1,21 @@
-import { useState, type CSSProperties, type ReactNode } from 'react';
-import type { HumanRequestView, NodeView, TaskSnapshot } from '@trellis/api';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import type { HumanRequestView, NodeView, TaskSnapshot, Vendor } from '@trellis/api';
 import type { Api } from '../api/client';
 import { S } from '../strings';
-import { Actions, MODEL_CHOICES, type Draft } from './Actions';
+import { Actions } from './Actions';
+import { SettingsBar } from './SettingsBar';
+import { draftOf, type Draft } from './draft';
+import { EffortPicker, ModelPicker } from '../models/ModelPicker';
+import { keepEffort } from '../models/options';
+import { useModels } from '../models/useModels';
 import { ChangesTab } from './ChangesTab';
 import { NodeMemoryTab } from '../memory/NodeMemoryTab';
 import { useRoles } from '../roles/useRoles';
 import { useNodeMemory } from '../memory/useMemory';
 import { Conversation, type NodeNameFn } from './Conversation';
 
-export type PanelApi = Pick<Api, 'roles' | 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'> & Partial<Pick<Api, 'setFindingVerdict'>>;
+export type { Draft };
+export type PanelApi = Pick<Api, 'roles' | 'getModels' | 'getEvents' | 'getDiff' | 'nodeAction' | 'getNodeMemory' | 'rememberMessage' | 'saveCard' | 'ignoreCard'> & Partial<Pick<Api, 'setFindingVerdict'>>;
 /** The pinned second conversation; its state lives in the task view. */
 export interface PinControl { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
 
@@ -19,13 +25,17 @@ const TABS: Tab[] = ['conversation', 'changes', 'memory'];
 const vendorLabel = (v: NodeView['vendor']): string => (v === 'fake' ? 'fake' : S.vendor[v]);
 
 function NodeColumn(props: {
-  api: PanelApi; taskId: string; node: NodeView; taskRunning: boolean; requests: HumanRequestView[]; pin: PinControl;
+  api: PanelApi; taskId: string; node: NodeView; taskRunning: boolean; vendors: readonly Vendor[] | null; requests: HumanRequestView[]; pin: PinControl;
   nodeName: NodeNameFn; renderRequest?: (request: HumanRequestView) => ReactNode;
 }) {
   const { api, node, taskRunning, requests, pin, nodeName, renderRequest } = props;
   const [tab, setTab] = useState<Tab>('conversation');
-  const [draft, setDraft] = useState<Draft>({ role: node.role, model: node.model ?? '' });
-  const choices = node.vendor === 'claude' ? MODEL_CHOICES.claude : [];
+  const [draft, setDraft] = useState<Draft>(() => draftOf(node));
+  // when the node itself changes (a rerun or "keep results" took effect) the pickers show its new values
+  useEffect(() => { setDraft(draftOf(node)); }, [node.role, node.vendor, node.model, node.effort]); // eslint-disable-line react-hooks/exhaustive-deps
+  const catalog = useModels(api);
+  const vendors = props.vendors ?? (['claude', 'codex'] as const);
+  const draftVendor = draft.vendor === 'fake' ? null : draft.vendor;
   const pinned = pin.pinnedId === node.id;
   const library = useRoles(api).data?.roles ?? [];
   const memory = useNodeMemory(api, node.id, props.taskId);
@@ -53,14 +63,15 @@ function NodeColumn(props: {
               {!library.some((r) => r.name === node.role) && <option value={node.role}>{library.length === 0 ? node.role : S.panel.roleDeleted(node.role)}</option>}
               {library.map((r) => <option key={r.name} value={r.name}>{r.title}</option>)}
             </select></label>
-          <label className="field"><span>{S.panel.model}</span>
-            <input type="text" list={`panel-models-${node.id}`} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} />
-            <datalist id={`panel-models-${node.id}`}>{choices.map((m) => <option key={m} value={m} />)}</datalist></label>
+          <ModelPicker label={S.panel.model} catalog={catalog} vendors={vendors} value={{ vendor: draftVendor, model: draft.model }}
+            onChange={(c) => setDraft({ ...draft, vendor: c.vendor ?? draft.vendor, model: c.model, effort: keepEffort(catalog, c.vendor, c.model, draft.effort) })} />
+          <EffortPicker label={S.panel.effort} catalog={catalog} vendor={draftVendor} model={draft.model} value={draft.effort}
+            onChange={(effort) => setDraft({ ...draft, effort })} />
           <label className="field"><span>{S.panel.account}</span>
             <select disabled defaultValue=""><option value="">—</option></select></label>
         </div>
         {(node.owns.paths.length > 0 || node.owns.interfaces.length > 0) && <p className="node-owns">{S.panel.owns(node.owns.paths, node.owns.interfaces)}</p>}
-        <p className="muted node-hint"><span>{S.panel.accountHint}</span> <span>{S.panel.applyHint}</span></p>
+        <p className="muted node-hint">{S.panel.accountHint}</p>
       </header>
 
       {requests.length > 0 && (
@@ -71,7 +82,8 @@ function NodeColumn(props: {
         </div>
       )}
 
-      <Actions api={api} node={node} taskRunning={taskRunning} draft={draft} />
+      <SettingsBar api={api} node={node} taskRunning={taskRunning} draft={draft} onReset={() => setDraft(draftOf(node))} onApplied={() => setDraft(draftOf(node))} />
+      <Actions api={api} node={node} taskRunning={taskRunning} draft={draft} onApplied={() => setDraft(draftOf(node))} />
 
       <div role="tablist" aria-label={S.panel.tabs.group} className="tabs">
         {TABS.map((t) => (
@@ -111,7 +123,7 @@ export function NodePanel(props: {
   return (
     <div className="node-panel">
       {node
-        ? <NodeColumn key={node.id} api={api} taskId={snapshot.task.id} node={node} taskRunning={snapshot.task.status === 'running' && snapshot.live}
+        ? <NodeColumn key={node.id} api={api} taskId={snapshot.task.id} node={node} taskRunning={snapshot.task.status === 'running' && snapshot.live} vendors={snapshot.task.vendors}
             requests={snapshot.requests.filter((r) => r.nodeId === node.id)} pin={pin} nodeName={nodeName} {...(renderRequest ? { renderRequest } : {})} />
         : <p className="muted placeholder node-column">{S.taskView.panelPlaceholder}</p>}
       {pinnedNode && (

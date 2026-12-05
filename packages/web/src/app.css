@@ -113,7 +113,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .node-header-title { margin: 0; font-size: 15px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vendor-mark { padding: 0 6px; border: 1px solid var(--vendor, var(--border)); border-radius: 999px; font-size: 12px; }
 .status-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-muted); }
-.node-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.node-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.settings-bar { display: grid; gap: 6px; }
+.settings-bar:empty { display: none; }
+.settings-changes { margin: 0; font-size: 13px; }
 .node-hint { margin: 0; font-size: 12px; }
 .node-requests { display: grid; gap: 6px; }
 

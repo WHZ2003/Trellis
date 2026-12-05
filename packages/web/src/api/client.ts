@@ -1,6 +1,6 @@
 import type {
   CardDraft, ControlReply, DiffView, EntryAction, EventsPage, GraphMetricsJson, HumanResponse, MemoryCard, MemoryEntry,
-  MemoryProposal, MemoryRead, NewTaskRequest, ReviewRecord, Role, RoleView, Route, ReviewPairStats, Vendor, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskListEntry, TaskSnapshot,
+  MemoryProposal, MemoryRead, ModelCatalog, NewTaskRequest, ReviewRecord, Role, RoleView, Route, ReviewPairStats, Vendor, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskListEntry, TaskSnapshot,
 } from '@trellis/api';
 
 /** A non-2xx reply; `message` is the service's `error` text when it sent one. */
@@ -16,7 +16,8 @@ export interface QueuedReply { ok: true; queued: true; text: string }
 export type NodeActionBody =
   | { action: 'pause' | 'resume' | 'revert' }
   | { action: 'message'; text: string }
-  | { action: 'rerun'; edits: RerunEdits };
+  | { action: 'rerun'; edits: RerunEdits }
+  | { action: 'retune'; model?: string | null; effort?: string | null };
 
 /** Filters of the memory list; every one is optional. */
 export interface MemoryFilter { type?: string; status?: string; trust?: string; scope?: string; task?: string; q?: string; limit?: number; offset?: number }
@@ -86,6 +87,7 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
     archiveTask: (taskId: string, archived: boolean) => call<{ ok: boolean }>(`/api/tasks/${seg(taskId)}/archive`, 'POST', { archived }),
     respond: (requestId: string, response: HumanResponse) =>
       call<{ ok: boolean; queued?: boolean; text?: string }>(`/api/requests/${seg(requestId)}`, 'POST', response),
+    getModels: () => call<ModelCatalog>('/api/models'),
     nodeAction: (nodeId: string, body: NodeActionBody) =>
       call<ControlReply | QueuedReply>(`/api/nodes/${seg(nodeId)}/actions`, 'POST', body),
     getNodeMemory: (nodeId: string) => call<NodeMemoryView>(`/api/nodes/${seg(nodeId)}/memory`),

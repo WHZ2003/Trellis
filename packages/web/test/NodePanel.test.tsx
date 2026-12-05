@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
-import type { RoleView, Route, DiffView, EventsPage, HumanRequestView, NodeView, TaskSnapshot } from '@trellis/api';
+import type { ModelCatalog, RoleView, Route, DiffView, EventsPage, HumanRequestView, NodeView, TaskSnapshot } from '@trellis/api';
 import { ChangeBusProvider, createChangeBus } from '../src/api/changeBus';
 import { TaskView } from '../src/app/TaskView';
 import { resolveSelection } from '../src/app/selection';
@@ -29,7 +29,18 @@ const snapshot = (nodes: NodeView[], over: Partial<TaskSnapshot> = {}, status: '
 });
 
 const emptyPage = async (_nodeId: string, _after?: number, _limit?: number, _before?: number): Promise<EventsPage> => ({ events: [], nextAfter: null });
+const catalog: ModelCatalog = {
+  claude: {
+    models: [
+      { value: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { value: 'haiku', label: 'Haiku', efforts: [], defaultEffort: null },
+    ],
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'], source: 'builtin',
+  },
+  codex: { models: [{ value: 'gpt-5', label: 'GPT-5', efforts: ['low', 'medium'], defaultEffort: 'medium' }], efforts: ['low', 'medium', 'high'], source: 'cli' },
+};
 const api = (diff: DiffView = { text: '', truncated: false }) => ({
+  getModels: vi.fn(async () => catalog),
   getEvents: vi.fn(emptyPage), getDiff: vi.fn(async () => diff), getNodeMemory: vi.fn(async () => ({ reads: [], written: [], cards: [] })),
   roles: vi.fn(async (): Promise<{ roles: RoleView[]; routes: Route[] }> => ({
     roles: [
@@ -42,20 +53,73 @@ const api = (diff: DiffView = { text: '', truncated: false }) => ({
 });
 const noPin = { pinnedId: null, onPin: () => {}, onUnpin: () => {} };
 
-test('header shows name, vendor mark, status, editable role, model choices and a disabled account', () => {
+test('the node header shows model and effort pickers; the account picker is disabled with 账户在下一版提供。', async () => {
   const a = api();
-  render(<NodePanel api={a} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} />);
+  render(<NodePanel api={a} snapshot={snapshot([master, node({ vendor: 'claude', model: 'opus', effort: 'low' })])} selectedId="n1" pin={noPin} />);
   expect(screen.getByText('写测试')).toBeTruthy();
-  expect(screen.getByText(S.vendor.codex)).toBeTruthy();
+  expect(screen.getByText(S.vendor.claude)).toBeTruthy();
   expect(screen.getAllByText(S.node.status.running).length).toBeGreaterThan(0);
   expect((screen.getByLabelText(S.panel.role) as HTMLSelectElement).value).toBe('worker');
-  const model = screen.getByLabelText(S.panel.model) as HTMLInputElement;
-  expect(model.value).toBe('gpt-5');
-  const listId = model.getAttribute('list')!;
-  expect(document.getElementById(listId)).toBeTruthy();
+  await screen.findByRole('option', { name: 'Haiku' });
+  const model = screen.getByLabelText(S.panel.model) as HTMLSelectElement;
+  expect(model.tagName).toBe('SELECT');
+  expect(model.value).toBe('claude|opus');
+  expect((screen.getByLabelText(S.panel.effort) as HTMLSelectElement).value).toBe('low');
   const account = screen.getByLabelText(S.panel.account) as HTMLSelectElement;
   expect(account.disabled).toBe(true);
-  expect(screen.getByText(S.panel.accountHint)).toBeTruthy();
+  expect(screen.getByText('账户在下一版提供。')).toBeTruthy();
+  expect(screen.queryByText(/换模型重跑/)).toBeNull();
+  // the task's CLI list limits the groups
+  cleanup();
+  const snap = snapshot([master, node({ vendor: 'codex', model: 'gpt-5' })]);
+  snap.task.vendors = ['codex'];
+  const { container } = render(<NodePanel api={a} snapshot={snap} selectedId="n1" pin={noPin} />);
+  await screen.findByRole('option', { name: 'GPT-5' });
+  expect(Array.from(container.querySelectorAll('optgroup')).map((g) => g.label)).toEqual(['Codex']);
+});
+
+test('changing the model resets an effort the new model does not support', async () => {
+  render(<NodePanel api={api()} snapshot={snapshot([master, node({ vendor: 'claude', model: null, effort: 'max' })])} selectedId="n1" pin={noPin} />);
+  await screen.findByRole('option', { name: 'Opus' });
+  const model = screen.getByLabelText(S.panel.model) as HTMLSelectElement;
+  const effort = screen.getByLabelText(S.panel.effort) as HTMLSelectElement;
+  expect(effort.value).toBe('max');
+  fireEvent.change(model, { target: { value: 'claude|opus' } }); // opus tops out at high
+  expect(effort.value).toBe('');
+  fireEvent.change(effort, { target: { value: 'high' } });
+  fireEvent.change(model, { target: { value: 'claude|' } }); // back to the default model: every effort, high is kept
+  expect(effort.value).toBe('high');
+  fireEvent.change(model, { target: { value: 'claude|haiku' } }); // haiku takes none
+  expect(effort.value).toBe('');
+  fireEvent.change(model, { target: { value: 'codex|gpt-5' } });
+  expect(screen.getByText(/已修改：/).textContent).toBe('已修改：厂商 Claude → Codex，模型 默认 → gpt-5，强度 max → 默认');
+});
+
+test('the settings bar shows after a change and sends only the changed fields; undo restores the node values', async () => {
+  const a = api();
+  render(<NodePanel api={a} snapshot={snapshot([master, node({ vendor: 'claude', model: 'claude-opus-4-1', status: 'running' })])} selectedId="n1" pin={noPin} />);
+  await screen.findByRole('option', { name: 'Opus' });
+  expect(screen.queryByRole('button', { name: S.settings.rerun })).toBeNull();
+  const model = screen.getByLabelText(S.panel.model) as HTMLSelectElement;
+  expect(model.value).toBe('claude|claude-opus-4-1'); // a legacy value stays selectable
+  fireEvent.change(screen.getByLabelText(S.panel.effort), { target: { value: 'high' } });
+  expect(screen.getByText('已修改：强度 默认 → high')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: S.settings.undo }));
+  expect((screen.getByLabelText(S.panel.effort) as HTMLSelectElement).value).toBe('');
+  expect(screen.queryByRole('button', { name: S.settings.rerun })).toBeNull();
+  fireEvent.change(screen.getByLabelText(S.panel.effort), { target: { value: 'high' } });
+  fireEvent.click(screen.getByRole('button', { name: S.settings.retune }));
+  await waitFor(() => expect(a.nodeAction).toHaveBeenCalledWith('n1', { action: 'retune', effort: 'high' }));
+  await screen.findByText('ok');
+});
+
+test('when the task is not running the pickers can be seen but the settings bar buttons are disabled with the reason', async () => {
+  render(<NodePanel api={api()} snapshot={snapshot([master, node({ model: 'gpt-5', status: 'done' })], {}, 'done')} selectedId="n1" pin={noPin} />);
+  await screen.findByRole('option', { name: 'GPT-5' });
+  fireEvent.change(screen.getByLabelText(S.panel.effort), { target: { value: 'low' } });
+  expect((screen.getByRole('button', { name: S.settings.rerun }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: S.settings.retune }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getAllByText(S.actions.notRunning).length).toBeGreaterThan(0);
 });
 
 test("the node panel's role is a select of library roles that keeps an unknown current role", async () => {
@@ -69,16 +133,6 @@ test("the node panel's role is a select of library roles that keeps an unknown c
   expect(role.value).toBe('worker');
   fireEvent.change(role, { target: { value: 'reviewer' } });
   expect(role.value).toBe('reviewer');
-});
-
-test('Codex gets free text only; Claude gets the aliases', () => {
-  const { unmount } = render(<NodePanel api={api()} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} />);
-  const codexList = document.getElementById((screen.getByLabelText(S.panel.model) as HTMLInputElement).getAttribute('list')!)!;
-  expect(codexList.querySelectorAll('option')).toHaveLength(0);
-  unmount();
-  render(<NodePanel api={api()} snapshot={snapshot([master, node()])} selectedId="m" pin={noPin} />);
-  const claudeList = document.getElementById((screen.getByLabelText(S.panel.model) as HTMLInputElement).getAttribute('list')!)!;
-  expect([...claudeList.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual(['opus', 'sonnet', 'haiku']);
 });
 
 test('the diff is fetched only while the changes tab is visible, also on event pings', async () => {

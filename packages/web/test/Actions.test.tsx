@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { NodeStatus, NodeView } from '@trellis/api';
 import { ApiError, type NodeActionBody } from '../src/api/client';
 import { Actions, actionAvailability } from '../src/panel/Actions';
+import { draftOf } from '../src/panel/draft';
 import { S } from '../src/strings';
 
 afterEach(cleanup);
@@ -14,7 +15,7 @@ const node = (over: Partial<NodeView> = {}): NodeView => ({
 });
 const mount = (n: NodeView, over: { taskRunning?: boolean; nodeAction?: (id: string, b: NodeActionBody) => Promise<unknown> } = {}) => {
   const nodeAction = vi.fn(over.nodeAction ?? (async () => ({ ok: true, text: '已处理' })));
-  render(<Actions api={{ nodeAction } as never} node={n} taskRunning={over.taskRunning ?? true} draft={{ role: n.role, model: n.model ?? '' }} />);
+  render(<Actions api={{ nodeAction } as never} node={n} taskRunning={over.taskRunning ?? true} draft={draftOf(n)} />);
   return nodeAction;
 };
 const btn = (name: string) => screen.queryByRole('button', { name }) as HTMLButtonElement | null;
@@ -90,7 +91,6 @@ test('F3: revert asks first in the page, can be backed out of, and reverts only 
 test('F3: a canceled (reverted) child offers rerun but no message, pause or revert', () => {
   const nodeAction = mount(node({ status: 'canceled' }));
   expect(btn(S.actions.rerunInstructions)!.disabled).toBe(false);
-  expect(btn(S.actions.rerunModel)!.disabled).toBe(false);
   expect(btn(S.actions.pause)!.disabled).toBe(true);
   expect(btn(S.actions.revert)!.disabled).toBe(true);
   expect((screen.getByRole('textbox', { name: S.actions.message }) as HTMLTextAreaElement).disabled).toBe(true);
@@ -111,13 +111,12 @@ test('the master offers only a message box', () => {
   expect(btn(S.actions.resume)).toBeNull();
   expect(btn(S.actions.revert)).toBeNull();
   expect(btn(S.actions.rerunInstructions)).toBeNull();
-  expect(btn(S.actions.rerunModel)).toBeNull();
   expect(screen.getByRole('textbox', { name: S.actions.message })).toBeTruthy();
 });
 
 test('when the task is not running every action is disabled and a hint says why', () => {
   mount(node({ status: 'failed' }), { taskRunning: false });
-  for (const name of [S.actions.revert, S.actions.rerunInstructions, S.actions.rerunModel, S.actions.send]) expect(btn(name)!.disabled).toBe(true);
+  for (const name of [S.actions.revert, S.actions.rerunInstructions, S.actions.send]) expect(btn(name)!.disabled).toBe(true);
   expect(screen.getByText(S.actions.notRunning)).toBeTruthy();
 });
 
@@ -158,19 +157,21 @@ test('改指令重跑 sends only what was filled in or changed', () => {
 test('改指令重跑 also sends a role or model edited in the header draft', () => {
   const nodeAction = vi.fn(async () => ({ ok: true, text: 'ok' }));
   render(<Actions api={{ nodeAction } as never} node={node({ status: 'done', role: 'worker', model: null })} taskRunning
-    draft={{ role: 'reviewer', model: 'opus' }} />);
+    draft={{ role: 'reviewer', vendor: 'codex', model: 'opus', effort: 'high' }} />);
   fireEvent.click(btn(S.actions.rerunInstructions)!);
   fireEvent.click(btn(S.actions.submit)!);
-  expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { role: 'reviewer', model: 'opus' } });
+  expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { role: 'reviewer', model: 'opus', effort: 'high' } });
 });
 
-test('换模型重跑 sends vendor and model', () => {
-  const nodeAction = mount(node({ status: 'done', vendor: 'codex' }));
-  fireEvent.click(btn(S.actions.rerunModel)!);
-  fireEvent.change(screen.getByLabelText(S.actions.vendor), { target: { value: 'claude' } });
-  fireEvent.change(screen.getByLabelText(S.actions.model), { target: { value: 'opus' } });
+test('换模型重跑 is gone; 改指令重跑 still sends the header draft', () => {
+  const nodeAction = vi.fn(async () => ({ ok: true, text: 'ok' }));
+  const n = node({ status: 'done', vendor: 'codex', model: 'gpt-5', effort: 'low', role: 'worker' });
+  render(<Actions api={{ nodeAction } as never} node={n} taskRunning draft={draftOf(n)} />);
+  expect(screen.queryByRole('button', { name: '换模型重跑' })).toBeNull();
+  expect(screen.queryByLabelText(S.actions.vendor)).toBeNull();
+  fireEvent.click(btn(S.actions.rerunInstructions)!);
   fireEvent.click(btn(S.actions.submit)!);
-  expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'claude', model: 'opus' } });
+  expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: {} }); // an unchanged draft adds nothing
 });
 
 test("the message box of a running node shows the interject hint; a paused node's does not", () => {
@@ -196,7 +197,7 @@ test('the running master gets no interject hint: it hears the message at its nex
 test('review nodes offer only sending a message', () => {
   const nodeAction = mount(node({ kind: 'review', status: 'running' }));
   expect(actionAvailability(node({ kind: 'review', status: 'running' }), true)).toEqual({ pause: false, resume: false, message: true, rerun: false, revert: false });
-  for (const name of [S.actions.pause, S.actions.rerunInstructions, S.actions.rerunModel, S.actions.revert]) expect(btn(name)).toBeNull();
+  for (const name of [S.actions.pause, S.actions.rerunInstructions, S.actions.revert]) expect(btn(name)).toBeNull();
   expect(btn(S.actions.send)).toBeTruthy();
   expect(nodeAction).not.toHaveBeenCalled();
 });
@@ -229,10 +230,9 @@ test('a running delegating node (waiting for its sub-nodes) can be rerun; a runn
   expect(actionAvailability(node({ status: 'running', mayDelegate: true, parentId: null }), true).rerun).toBe(false);
   const nodeAction = mount(node({ status: 'running', mayDelegate: true }));
   expect(btn(S.actions.rerunInstructions)!.disabled).toBe(false);
-  expect(btn(S.actions.rerunModel)!.disabled).toBe(false);
-  fireEvent.click(btn(S.actions.rerunModel)!);
+  fireEvent.click(btn(S.actions.rerunInstructions)!);
   fireEvent.click(btn(S.actions.submit)!);
-  await waitFor(() => expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'codex' } }));
+  await waitFor(() => expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: {} }));
 });
 
 test('a running delegating node gets the next-turn hint instead of the current-turn one', () => {

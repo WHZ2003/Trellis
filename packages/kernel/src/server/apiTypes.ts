@@ -6,7 +6,7 @@ import type { StoredEvent } from '../core/types.js';
 import type { MemoryCard, MemoryEntry, MemoryProposal, MemoryRead, Trust } from '../memory/types.js';
 
 export type { AgentEvent, NodeStatus, StoredEvent, Vendor } from '../core/types.js';
-export type { ControlReply, RerunEdits } from '../graph/control.js';
+export type { ControlReply, RerunEdits, RetuneEdits } from '../graph/control.js';
 export type { ApprovalKind } from '../graph/human.js';
 export type { GraphMetricsJson } from '../graph/metrics.js';
 export type { PlanNodeSpec, PlanSpec } from '../graph/plan.js';

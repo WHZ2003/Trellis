@@ -53,3 +53,17 @@ test('client keeps a queued 202 reply and falls back to the status text for a no
   f.mockResolvedValueOnce(new Response('<html>', { status: 502, statusText: 'Bad Gateway' }));
   await expect(api.respond('r1', { approved: true })).rejects.toMatchObject({ status: 502, message: 'Bad Gateway' });
 });
+
+test('client.getModels calls /api/models; nodeAction can send retune', async () => {
+  const f = vi.fn<typeof fetch>();
+  const api = createApi(f);
+  const catalog = { claude: { models: [], efforts: [], source: 'builtin' }, codex: { models: [], efforts: [], source: 'fallback' } };
+  f.mockResolvedValueOnce(reply(200, catalog));
+  expect(await api.getModels()).toEqual(catalog);
+  f.mockResolvedValueOnce(reply(200, { ok: true, text: 'ok' }));
+  await api.nodeAction('n1', { action: 'retune', model: null, effort: 'high' });
+  expect(f.mock.calls.map((c) => [String(c[0]), c[1]?.method, c[1]?.body])).toEqual([
+    ['/api/models', 'GET', undefined],
+    ['/api/nodes/n1/actions', 'POST', JSON.stringify({ action: 'retune', model: null, effort: 'high' })],
+  ]);
+});
