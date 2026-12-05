@@ -165,7 +165,7 @@ export const S = {
     expand: '展开子节点',
     aria: (title: string, status: string): string => `${title}，${status}`,
     graphLabel: '任务图',
-    controls: { group: '图控制', zoomIn: '放大', zoomOut: '缩小', fitView: '适应窗口' },
+    controls: { group: '图控制', zoomIn: '放大', zoomOut: '缩小', fitView: '适应窗口', relayout: '重新布局' },
   },
   panel: {
     tabs: { group: '节点详情', conversation: '对话', changes: '改动', memory: '记忆' },

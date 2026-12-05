@@ -16,6 +16,8 @@ export const MIN_GRAPH_WIDTH = 320;
 export const MIN_PANEL_WIDTH = 300;
 export const DEFAULT_PANEL_WIDTH = 420;
 const STORAGE_KEY = 'trellis.panelWidth';
+/** A dragged node's position on the graph (flow coordinates of its card's top-left corner). */
+type XY = { x: number; y: number };
 const KEY_STEP = 24;
 
 /** The panel width kept inside both minimums for a workspace `total` px wide (the minimum panel wins when it cannot fit). */
@@ -35,9 +37,9 @@ function saveWidth(w: number): void {
 /**
  * Layout A: the graph on the left, a draggable splitter, the panel on the right. The graph is the task graph; the
  * panel area is filled by `panel` (it gets the snapshot and the selected node id) and shows a placeholder until then.
- * The selected node, the collapsed nodes and the pinned node live here, per task, in memory. A selection that is no
- * longer on the graph (superseded by a rerun, collapsed away, removed) is followed to the newest version of the same
- * node, or cleared; the panel always gets that resolved id.
+ * The selected node, the collapsed nodes, where the user dragged nodes to and the pinned node live here, per task, in
+ * memory. A selection that is no longer on the graph (superseded by a rerun, collapsed away, removed) is followed to
+ * the newest version of the same node, or cleared; the panel always gets that resolved id.
  */
 /** The pinned second conversation, kept here per task so it survives selection changes. */
 export interface PinState { pinnedId: string | null; onPin(id: string): void; onUnpin(): void }
@@ -55,6 +57,7 @@ export function TaskView(props: {
   const area = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<{ taskId: string; id: string | null }>({ taskId, id: null });
   const [collapsedState, setCollapsedState] = useState<{ taskId: string; ids: ReadonlySet<string> }>({ taskId, ids: new Set() });
+  const [movedState, setMovedState] = useState<{ taskId: string; at: ReadonlyMap<string, XY> }>({ taskId, at: new Map() });
   const [pinState, setPinState] = useState<{ taskId: string; id: string | null }>({ taskId, id: null });
   const pinnedId = pinState.taskId === taskId ? pinState.id : null;
   const pin = useMemo<PinState>(() => ({
@@ -62,6 +65,10 @@ export function TaskView(props: {
   }), [pinnedId, taskId]);
   const rememberedId = selection.taskId === taskId ? selection.id : null;
   const collapsed = useMemo(() => (collapsedState.taskId === taskId ? collapsedState.ids : new Set<string>()), [collapsedState, taskId]);
+  const moved = useMemo(() => (movedState.taskId === taskId ? movedState.at : new Map<string, XY>()), [movedState, taskId]);
+  const onMove = useCallback((id: string, at: XY): void => setMovedState((prev) =>
+    ({ taskId, at: new Map(prev.taskId === taskId ? prev.at : []).set(id, at) })), [taskId]);
+  const onResetLayout = useCallback((): void => setMovedState({ taskId, at: new Map() }), [taskId]);
   const selectedId = useMemo(
     () => (snap.data === null ? rememberedId : resolveSelection(snap.data.nodes, collapsed, rememberedId)),
     [snap.data, collapsed, rememberedId]);
@@ -150,7 +157,7 @@ export function TaskView(props: {
         {!maximized && (
           <section className="graph-area" style={{ minWidth: MIN_GRAPH_WIDTH }}>
             <GraphPane nodes={task.nodes} edges={task.edges} selectedId={selectedId} onSelect={onSelect}
-              collapsed={collapsed} onToggleCollapse={onToggleCollapse}
+              collapsed={collapsed} onToggleCollapse={onToggleCollapse} moved={moved} onMove={onMove} onResetLayout={onResetLayout}
               {...(pending ? { pendingNodes: pending.nodes, pendingEdges: pending.edges } : {})} />
           </section>
         )}
