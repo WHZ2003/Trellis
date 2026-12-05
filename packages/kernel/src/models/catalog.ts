@@ -43,11 +43,34 @@ export function effortProblem(c: ModelCatalog, vendor: Vendor, model: string | n
   return `effort "${effort}" is not supported by ${vendor}${model !== null ? ` model "${model}"` : ''}; use one of: ${list(allowed, 'none')}, or leave it out.`;
 }
 
+/**
+ * The first problem with a task's default model and effort per vendor (the command line's flags, a new-task request),
+ * prefixed with `label(vendor, 'model' | 'effort')`; null when every value is offered. An effort is checked against the
+ * vendor's default model for the task.
+ */
+export function defaultsProblem(c: ModelCatalog, models: Partial<Record<Vendor, string>>, efforts: Partial<Record<Vendor, string>>,
+  label: (vendor: Vendor, what: 'model' | 'effort') => string): string | null {
+  for (const [vendor, model] of Object.entries(models) as [Vendor, string][]) {
+    const p = modelProblem(c, vendor, model);
+    if (p) return `${label(vendor, 'model')}: ${p}`;
+  }
+  for (const [vendor, effort] of Object.entries(efforts) as [Vendor, string][]) {
+    const p = effortProblem(c, vendor, models[vendor] ?? null, effort);
+    if (p) return `${label(vendor, 'effort')}: ${p}`;
+  }
+  return null;
+}
+
 export interface CatalogSource {
   /** Fetches Codex's models when needed (one request at a time) and returns the catalog; never rejects. */
   get(): Promise<ModelCatalog>;
   /** The catalog as known now, without fetching; Codex is the fallback until a fetch has succeeded. */
   peek(): ModelCatalog;
+}
+
+/** The catalog for a task run with `vendors`: Codex's list is fetched only when the task uses Codex (D3). */
+export function catalogFor(source: CatalogSource, vendors: readonly Vendor[]): Promise<ModelCatalog> {
+  return vendors.includes('codex') ? source.get() : Promise.resolve(source.peek());
 }
 
 export function createModelCatalog(deps: { loadCodex?: () => Promise<VendorModels>; now?: () => number } = {}): CatalogSource {

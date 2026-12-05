@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import type { GraphControl } from '../../src/graph/control.js';
 import { headlessHuman, type ApprovalKind, type HumanChannel } from '../../src/graph/human.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
@@ -63,7 +64,7 @@ function harness(master: Script, child: Script,
   const { limits, ...rest } = over;
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
-    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec, startTools: host.start, human: headlessHuman(),
+    vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, autonomy: 'edits', review: false, exec, startTools: host.start, human: headlessHuman(),
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000, ...limits },
     turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal, ...rest,
   };

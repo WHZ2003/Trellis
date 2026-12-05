@@ -1,8 +1,9 @@
 import { computeGraphMetrics } from '../graph/metrics.js';
 import { taskWorktreeRoot } from '../graph/workspace.js';
 import type { GraphArgs, RunArgs } from './args.js';
+import { checkGraphSettings } from './graphRun.js';
 import { graphExitCode, writeMetrics } from './output.js';
-import { checkWebRoot, webRootFor, withService, type ServeInput } from './serve.js';
+import { checkWebRoot, webRootFor, withService, type ServeInput, type ServiceOptions } from './serve.js';
 
 /** How long the service stays up after the task ends, so the page can show the result. */
 export const LINGER_MS = 10_000;
@@ -14,6 +15,8 @@ export interface InteractiveInput {
   lingerMs?: number;
   /** Internal (tests): replaces the task runner, e.g. to give it a scripted turn executor. */
   createRunner?: ServeInput['createRunner'];
+  /** Internal (tests): the service's catalog, instead of a new one that fetches Codex's list from `codex app-server`. */
+  catalog?: ServiceOptions['catalog'];
 }
 
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise((resolve) => {
@@ -41,11 +44,15 @@ export async function runGraphInteractive(input: InteractiveInput): Promise<numb
     turnTimeoutMs: args.timeoutMin * 60_000, taskTimeoutMs: graph.taskTimeoutMin * 60_000, sessions: graph.sessions,
     onNotice: (text) => printErr(`[trellis] ${text}`), // as in the headless graph mode; the page shows them too
     ...(input.createRunner ? { createRunner: input.createRunner } : {}),
-  }, async ({ runner, db, dataDir, link }) => {
+    ...(input.catalog ? { catalog: input.catalog } : {}),
+  }, async ({ runner, db, dataDir, link, catalog }) => {
+    // The flags are checked as a usage error before anything is shown; the runner checks the request again (400).
+    await checkGraphSettings(graph, catalog);
     print(`Trellis is running at ${link}`);
     const startedAt = Date.now();
     const { taskId } = await runner.start({
       title: input.title, text: input.text, masterVendor: graph.master, vendors: graph.vendors, models: graph.models,
+      ...(graph.efforts ? { efforts: graph.efforts } : {}),
       autonomy: args.autonomy, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax, review: graph.review,
       ...(graph.maxDepth === undefined ? {} : { maxDepth: graph.maxDepth }),
     });

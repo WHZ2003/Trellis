@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { parseRunArgs, resolveRunPaths } from '../../src/cli/args.js';
+import { parseRunArgs, resolveRunPaths, UsageError } from '../../src/cli/args.js';
 import { runGraphInteractive } from '../../src/cli/graphInteractive.js';
 import type { PlanNodeSpec, PlanSpec } from '../../src/graph/plan.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { createTaskRunner } from '../../src/server/taskRunner.js';
+import type { CatalogSource } from '../../src/models/catalog.js';
+import { sourceOf } from '../helpers/catalog.js';
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 
@@ -28,7 +30,7 @@ const isPlanning = (p: string): boolean => p.startsWith('[from: kernel]\nYou are
 const isWake = (p: string): boolean => p.startsWith('[from: kernel]\nChild nodes have finished');
 const writeOwn = async (i: TurnInput): Promise<ScriptResult> => ({ writes: { [`${i.node.key}.txt`]: `${i.node.key}\n` } });
 
-async function start(opts: { noWeb?: boolean } = {}) {
+async function start(opts: { noWeb?: boolean; extra?: string[]; catalog?: CatalogSource } = {}) {
   const r = await makeTempRepo();
   const root = path.dirname(r.dir);
   const web = path.join(root, 'web');
@@ -43,13 +45,13 @@ async function start(opts: { noWeb?: boolean } = {}) {
     return {};
   });
   const args = resolveRunPaths(parseRunArgs(['--task', 'task.md', '--repo', r.dir, '--mode', 'graph', '--data-dir', 'data', '--out', 'metrics.json',
-    '--no-review']), root);
+    '--no-review', ...(opts.extra ?? [])]), root);
   const lines: string[] = [];
   const errs: string[] = [];
   const ac = new AbortController();
   const done = runGraphInteractive({
     args, graph: args.graph!, dataDir: args.dataDir!, title: 'Build the demo.', text: 'Build the demo.\nMore.\n', signal: ac.signal,
-    webRoot: opts.noWeb ? path.join(root, 'nope') : web, lingerMs: 50,
+    webRoot: opts.noWeb ? path.join(root, 'nope') : web, lingerMs: 50, catalog: opts.catalog ?? sourceOf(),
     print: (l) => lines.push(l), printErr: (l) => errs.push(l),
     createRunner: (deps) => createTaskRunner({ ...deps, exec, startTools: host.start, limits: { checkTimeoutMs: 20_000 } }),
   });
@@ -120,6 +122,13 @@ test('Ctrl+C during an interactive run cancels the task and exits 130', async ()
   e.ac.abort();
   expect(await e.done).toBe(130);
   await expect(fetch(`${c.base}/`)).rejects.toThrow();
+}, T);
+
+test('an interactive run checks --claude-effort against the catalog: a usage error before the link is printed', async () => {
+  const e = await start({ extra: ['--claude-effort', 'turbo'] });
+  await expect(e.done).rejects.toThrow(UsageError);
+  await expect(e.done).rejects.toThrow('--claude-effort: effort "turbo" is not supported by claude; use one of: low, medium, high, xhigh, max, or leave it out.');
+  expect(e.lines).toEqual([]);
 }, T);
 
 test('without a built web app: the serve message and exit code 1', async () => {

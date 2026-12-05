@@ -15,6 +15,8 @@ import { createHumanRequest, createTask, getHumanRequest, getTask, listHumanRequ
 import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
+import type { CatalogSource } from '../../src/models/catalog.js';
+import { catalogWith, codexModel, sourceOf } from '../helpers/catalog.js';
 
 const T = 30_000;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -49,7 +51,7 @@ afterEach(async () => {
 });
 beforeEach(() => { envs = []; dbs = []; });
 
-async function setup(master: Script, child: Script, opts: { replyTimeoutMs?: number; runner?: (r: TaskRunnerApi) => TaskRunnerApi; cards?: CardService } = {}): Promise<Env> {
+async function setup(master: Script, child: Script, opts: { replyTimeoutMs?: number; runner?: (r: TaskRunnerApi) => TaskRunnerApi; cards?: CardService; catalog?: CatalogSource } = {}): Promise<Env> {
   const r = await makeTempRepo();
   const repo = { dir: r.dir, head: r.head! };
   const dataDir = path.join(path.dirname(r.dir), 'data 数据');
@@ -58,7 +60,7 @@ async function setup(master: Script, child: Script, opts: { replyTimeoutMs?: num
   const host = memoryToolHost();
   const exec = scriptedExecutor((i) => (i.node.key === 'master' ? master : child)(i, host.handlers()));
   const runner = createTaskRunner({
-    db, repoPath: repo.dir, dataDir, exec, startTools: host.start,
+    db, repoPath: repo.dir, dataDir, exec, startTools: host.start, catalog: opts.catalog ?? sourceOf(),
     limits: { checkTimeoutMs: 20_000 }, turnTimeoutMs: 20_000, taskTimeoutMs: 60_000,
     ...(opts.cards ? { cards: opts.cards } : {}),
   });
@@ -247,6 +249,43 @@ test('a second task while one is running is 409; bad new-task bodies are 400', a
   expect((await call(e, 'GET', '/api/tasks')).json).toHaveLength(1);
 }, T);
 
+test("NewTaskRequest.efforts is checked (unknown vendor, vendor not in the task, unsupported effort) and the master starts with its vendor's effort", async () => {
+  const source = sourceOf(catalogWith([codexModel('gpt-a', ['low', 'high'])]));
+  const e = await setup(async (i, tools) => {
+    await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'only the master was needed' });
+    return {};
+  }, writeOwn, { catalog: source });
+  const bad: [unknown, string][] = [
+    [{ ...NEW, efforts: 'high' }, 'efforts must be an object'],
+    [{ ...NEW, efforts: { gpt: 'high' } }, 'efforts: unknown vendor "gpt"; use claude, codex'],
+    [{ ...NEW, efforts: { claude: '' } }, 'claude effort must be a non-empty text'],
+    [{ ...NEW, vendors: ['claude'], efforts: { codex: 'low' } }, 'a codex effort needs codex in vendors'],
+    [{ ...NEW, efforts: { claude: 'turbo' } }, 'claude effort: effort "turbo" is not supported by claude; use one of: low, medium, high, xhigh, max, or leave it out.'],
+    [{ ...NEW, models: { codex: 'gpt-a' }, efforts: { codex: 'medium' } },
+      'codex effort: effort "medium" is not supported by codex model "gpt-a"; use one of: low, high, or leave it out.'],
+    [{ ...NEW, models: { claude: 'gpt-a' } }, 'claude model: model "gpt-a" is not available on claude; use one of: fable, opus, sonnet, haiku, or leave it out.'],
+    [{ ...NEW, models: { codex: 'gpt-z' } }, 'codex model: model "gpt-z" is not available on codex; use one of: gpt-a, or leave it out.'],
+  ];
+  for (const [body, error] of bad) expect(await call(e, 'POST', '/api/tasks', body)).toEqual({ status: 400, json: { error } });
+  expect((await call(e, 'GET', '/api/tasks')).json).toEqual([]);
+
+  // A Claude-only task does not fetch Codex's list (D3); its master starts with Claude's model and effort.
+  const gets = source.gets;
+  const cl = await call(e, 'POST', '/api/tasks', { ...NEW, vendors: ['claude'], models: { claude: 'opus' }, efforts: { claude: 'high' } });
+  expect(cl.status).toBe(200);
+  expect(source.gets).toBe(gets);
+  expect(listNodes(e.db, cl.json.taskId as string).find((n) => n.key === 'master')).toMatchObject({ vendor: 'claude', model: 'opus', effort: 'high' });
+  await until(async () => (await statusOf(e, cl.json.taskId as string)) === 'failed');
+  await until(() => e.runner.running().length === 0);
+
+  // A task with Codex fetches it; a Codex master starts with Codex's effort, not Claude's.
+  const cx = await call(e, 'POST', '/api/tasks', { ...NEW, masterVendor: 'codex', models: { codex: 'gpt-a' }, efforts: { claude: 'max', codex: 'low' } });
+  expect(cx.status).toBe(200);
+  expect(source.gets).toBeGreaterThan(gets);
+  expect(listNodes(e.db, cx.json.taskId as string).find((n) => n.key === 'master')).toMatchObject({ vendor: 'codex', model: 'gpt-a', effort: 'low' });
+  await until(async () => (await statusOf(e, cx.json.taskId as string)) === 'failed');
+}, T);
+
 test('a new task may set maxDepth from 1 to 3; the master plans within it', async () => {
   const prompts: string[] = [];
   const e = await setup(async (i, tools) => {
@@ -279,7 +318,7 @@ test('starting on a repository that is not ready is 400 and nothing stays runnin
   const bare = await makeTempRepo({ commit: false });
   const srv = await startHttpServer({
     db: e.db, repoPath: bare.dir, webRoot: null,
-    runner: createTaskRunner({ db: e.db, repoPath: bare.dir, dataDir: path.join(bare.dir, '..', 'd'), exec: scriptedExecutor(async () => ({})), startTools: e.host.start }),
+    runner: createTaskRunner({ db: e.db, repoPath: bare.dir, dataDir: path.join(bare.dir, '..', 'd'), exec: scriptedExecutor(async () => ({})), startTools: e.host.start, catalog: sourceOf() }),
   });
   try {
     const r = await fetch(`${srv.url}/api/tasks`, { method: 'POST', headers: { 'X-Trellis-Token': srv.token, 'Content-Type': 'application/json' }, body: JSON.stringify(NEW) });

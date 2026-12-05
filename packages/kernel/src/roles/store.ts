@@ -1,5 +1,7 @@
 import type { Vendor } from '../core/types.js';
 import { looksSecret, normalizeGlob } from '../memory/match.js';
+import { effortProblem, modelProblem } from '../models/catalog.js';
+import type { ModelCatalog } from '../server/apiTypes.js';
 import type { Db } from '../store/db.js';
 import { emitStoreChange, inTransaction } from '../store/changes.js';
 import {
@@ -115,11 +117,13 @@ export function deleteRole(db: Db, name: string): 'deleted' | 'reset' | 'none' {
 }
 
 export function listRoutes(db: Db): Route[] {
-  const rows = db.prepare('SELECT role, vendor, model FROM routes ORDER BY role').all() as { role: string; vendor: Vendor; model: string | null }[];
-  return rows.map((r) => ({ role: r.role, vendor: r.vendor, model: r.model }));
+  const rows = db.prepare('SELECT role, vendor, model, effort FROM routes ORDER BY role').all() as
+    { role: string; vendor: Vendor; model: string | null; effort: string | null }[];
+  return rows.map((r) => ({ role: r.role, vendor: r.vendor, model: r.model, effort: r.effort }));
 }
 
-export function setRoute(db: Db, input: unknown): Route {
+/** Stores a role's route; a model or effort it sets must be one `catalog` offers for the vendor (and model). */
+export function setRoute(db: Db, input: unknown, catalog: ModelCatalog): Route {
   if (!isObject(input)) return bad('the route must be a JSON object');
   const role = input.role;
   if (typeof role !== 'string' || !getRole(db, role)) return bad(`role: no role named "${String(role)}"`);
@@ -127,10 +131,14 @@ export function setRoute(db: Db, input: unknown): Route {
   if (vendor !== 'claude' && vendor !== 'codex') return bad('vendor must be "claude" or "codex"');
   const m = input.model ?? null;
   if (m !== null && (typeof m !== 'string' || !/^\S{1,100}$/.test(m))) return bad('model must be null or 1-100 characters without spaces');
-  const route: Route = { role, vendor, model: m };
+  const e = input.effort ?? null;
+  if (e !== null && (typeof e !== 'string' || e === '')) return bad('effort must be null or a non-empty text');
+  const problem = (m === null ? null : modelProblem(catalog, vendor, m)) ?? (e === null ? null : effortProblem(catalog, vendor, m, e));
+  if (problem) return bad(problem);
+  const route: Route = { role, vendor, model: m, effort: e };
   db.prepare(
-    'INSERT INTO routes (role, vendor, model, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(role) DO UPDATE SET vendor = excluded.vendor, model = excluded.model, updated_at = excluded.updated_at',
-  ).run(role, vendor, route.model, new Date().toISOString());
+    'INSERT INTO routes (role, vendor, model, effort, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(role) DO UPDATE SET vendor = excluded.vendor, model = excluded.model, effort = excluded.effort, updated_at = excluded.updated_at',
+  ).run(role, vendor, route.model, route.effort, new Date().toISOString());
   announce(db);
   return route;
 }
@@ -141,23 +149,26 @@ export function deleteRoute(db: Db, role: string): boolean {
   return n > 0;
 }
 
-/** Vendor and model for a node: the plan's, then the role's route, then the master's vendor with the task's models. */
-export function resolveVendorModel(
-  node: { vendor?: Vendor; model?: string; role: string }, routes: Route[],
-  ctx: { vendors: readonly Vendor[]; masterVendor: Vendor; models: Partial<Record<Vendor, string>> },
-): { vendor: Vendor; model: string | null; ignoredRoute?: Route } {
+/**
+ * Vendor, model and effort for a node (§5.3). The vendor: the plan's, then the role's route (when the task uses its
+ * vendor), then the master's. The model and the effort each: the plan's, then the route's (when the node runs on the
+ * route's vendor), then the task's default for the node's vendor, else null (the CLI decides).
+ */
+export function resolveNodeSettings(
+  node: { vendor?: Vendor; model?: string; effort?: string; role: string }, routes: Route[],
+  ctx: { vendors: readonly Vendor[]; masterVendor: Vendor; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>> },
+): { vendor: Vendor; model: string | null; effort: string | null; ignoredRoute?: Route } {
   const route = routes.find((r) => r.role === node.role);
   let vendor: Vendor = ctx.masterVendor;
-  let routeModel: string | null = null;
   let ignoredRoute: Route | undefined;
-  if (node.vendor) {
-    vendor = node.vendor;
-    if (route && route.vendor === vendor) routeModel = route.model;
-  } else if (route) {
-    if (ctx.vendors.includes(route.vendor)) { vendor = route.vendor; routeModel = route.model; } else ignoredRoute = route;
+  if (node.vendor) vendor = node.vendor;
+  else if (route) {
+    if (ctx.vendors.includes(route.vendor)) vendor = route.vendor; else ignoredRoute = route;
   }
-  const model = node.model ?? routeModel ?? ctx.models[vendor] ?? null;
-  return ignoredRoute ? { vendor, model, ignoredRoute } : { vendor, model };
+  const own = route && route.vendor === vendor ? route : undefined;
+  const model = node.model ?? own?.model ?? ctx.models[vendor] ?? null;
+  const effort = node.effort ?? own?.effort ?? ctx.efforts[vendor] ?? null;
+  return ignoredRoute ? { vendor, model, effort, ignoredRoute } : { vendor, model, effort };
 }
 
 export function capAutonomy(task: 'edits' | 'full', role: Role): 'edits' | 'full' {

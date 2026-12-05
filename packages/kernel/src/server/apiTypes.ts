@@ -28,11 +28,14 @@ export interface ProposalView extends MemoryProposal { entries: MemoryEntry[] }
 /**
  * What the page sends to start a task (the same rules as the command line's graph mode). `review`: the cross-vendor
  * review of the nodes that write code (§10); on unless false (the command line's `--no-review`). `maxDepth`: how many
- * levels of nodes the plan may have, 1 to 3 (the command line's `--max-depth`); 1 when left out.
+ * levels of nodes the plan may have, 1 to 3 (the command line's `--max-depth`); 1 when left out. `models` and `efforts`:
+ * the task's default model and reasoning effort per vendor (each vendor must be in `vendors`), checked against the
+ * catalog (`GET /api/models`); left out, the CLI's own default.
  */
 export interface NewTaskRequest {
   title?: string; text: string; masterVendor: Vendor; vendors: Vendor[];
-  models?: Partial<Record<Vendor, string>>; autonomy?: 'edits' | 'full'; maxParallel?: number; gateFixMax?: number;
+  models?: Partial<Record<Vendor, string>>; efforts?: Partial<Record<Vendor, string>>;
+  autonomy?: 'edits' | 'full'; maxParallel?: number; gateFixMax?: number;
   review?: boolean; maxDepth?: number;
 }
 

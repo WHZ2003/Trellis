@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { assertRepoDir, parseRunArgs, resolveRunPaths, UsageError, USAGE } from '../../src/cli/args.js';
 import { parseServeArgs } from '../../src/cli/serve.js';
+import { checkGraphSettings } from '../../src/cli/graphRun.js';
+import { catalogWith, codexModel, sourceOf } from '../helpers/catalog.js';
 
 test('parses required args with defaults', () => {
   expect(parseRunArgs(['--task', 't.md', '--repo', 'D:/仓库 一', '--mode', 'single-codex'])).toEqual(
@@ -200,4 +202,39 @@ test('--max-depth takes 1 to 3 and only in graph mode', () => {
     .toThrow('--max-depth is only for --mode graph');
   expect(USAGE).toContain('[--max-depth 1-3]');
   expect(USAGE).toContain('--max-depth:');
+});
+
+test('--claude-effort and --codex-effort need their vendor and are checked against the catalog', async () => {
+  // Parsing: like --<vendor>-model, the vendor must be in --vendors; left out, there are no efforts.
+  expect(graph('--no-human', '--claude-effort', 'high', '--codex-effort', 'low').graph?.efforts).toEqual({ claude: 'high', codex: 'low' });
+  expect(graph('--claude-effort', 'high').graph?.efforts).toEqual({ claude: 'high' }); // interactive graph mode too
+  expect(graph('--no-human').graph?.efforts).toBeUndefined();
+  expect(() => graph('--no-human', '--vendors', 'claude', '--codex-effort', 'low')).toThrow(UsageError);
+  expect(() => graph('--no-human', '--vendors', 'claude', '--codex-effort', 'low')).toThrow('--codex-effort needs codex in --vendors');
+  expect(() => graph('--no-human', '--vendors', 'codex', '--master', 'codex', '--claude-effort', 'low')).toThrow('--claude-effort needs claude in --vendors');
+  for (const flag of ['--claude-effort', '--codex-effort']) {
+    expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'single-claude', flag, 'high'])).toThrow(`${flag} is only for --mode graph`);
+  }
+  expect(USAGE).toContain('[--claude-effort E] [--codex-effort E]');
+
+  // Before the task starts, the four flags are checked against the catalog, naming the values allowed.
+  const source = sourceOf(catalogWith([codexModel('gpt-a', ['low', 'high'])]));
+  const check = (...extra: string[]) => checkGraphSettings(graph('--no-human', ...extra).graph!, source);
+  await expect(check('--claude-effort', 'turbo')).rejects.toThrow(UsageError);
+  await expect(check('--claude-effort', 'turbo'))
+    .rejects.toThrow('--claude-effort: effort "turbo" is not supported by claude; use one of: low, medium, high, xhigh, max, or leave it out.');
+  await expect(check('--codex-model', 'gpt-a', '--codex-effort', 'medium'))
+    .rejects.toThrow('--codex-effort: effort "medium" is not supported by codex model "gpt-a"; use one of: low, high, or leave it out.');
+  await expect(check('--claude-model', 'gpt-a'))
+    .rejects.toThrow('--claude-model: model "gpt-a" is not available on claude; use one of: fable, opus, sonnet, haiku, or leave it out.');
+  await expect(check('--codex-model', 'gpt-z'))
+    .rejects.toThrow('--codex-model: model "gpt-z" is not available on codex; use one of: gpt-a, or leave it out.');
+  await expect(check('--claude-model', 'opus', '--claude-effort', 'max', '--codex-model', 'gpt-a', '--codex-effort', 'high'))
+    .resolves.toEqual(source.peek());
+  // Only a task that uses Codex fetches Codex's list (D3).
+  const gets = source.gets;
+  await checkGraphSettings(graph('--no-human', '--vendors', 'claude', '--claude-effort', 'max').graph!, source);
+  expect(source.gets).toBe(gets);
+  await check();
+  expect(source.gets).toBe(gets + 1);
 });

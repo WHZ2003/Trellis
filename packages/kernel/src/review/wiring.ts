@@ -6,8 +6,10 @@ import { REVIEWER_ROLE, type Role } from '../roles/types.js';
 import type { Db } from '../store/db.js';
 import type { ReviewHost } from './runner.js';
 
-/** What the task's vendors and models decide for who reviews. */
-export interface TaskVendors { vendors: readonly Vendor[]; masterVendor: Vendor; models: Partial<Record<Vendor, string>> }
+/** What the task's vendors, models and efforts decide for who reviews. */
+export interface TaskVendors {
+  vendors: readonly Vendor[]; masterVendor: Vendor; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>;
+}
 
 /**
  * Whether `node`'s done gate ends with a review (§10): the run reviews, the node writes code (it is not read-only, nor a
@@ -19,12 +21,12 @@ export function reviewOn(db: Db, runReviews: boolean, node: NodeRecord): boolean
 
 /**
  * Who reviews `w` (§10, D11). The vendor: for `other`, the first of the task's vendors that is not w's, else w's own (a
- * second session); a named vendor the task does not use falls back the same way, noticed once per role. The model: the
- * review role's route when it points to that vendor, else the task's model for the vendor. `writablePaths` are w's
- * role's, for the reviewer's prompt.
+ * second session); a named vendor the task does not use falls back the same way, noticed once per role. The model and
+ * the effort each: the review role's route when it points to that vendor, else the task's default for the vendor, else
+ * null. `writablePaths` are w's role's, for the reviewer's prompt.
  */
 export function pickReviewer(db: Db, w: NodeRecord, task: TaskVendors, told: Set<string>, notice: (t: string) => void):
-  { vendor: Vendor; model: string | null; role: Role; writablePaths: string[] } {
+  { vendor: Vendor; model: string | null; effort: string | null; role: Role; writablePaths: string[] } {
   const { role: own } = roleOrDefault(db, w.role);
   const wanted = own.review.vendor;
   const fallback = (): Vendor => task.vendors.find((v) => v !== w.vendor) ?? (w.vendor === 'fake' ? task.masterVendor : w.vendor);
@@ -40,9 +42,11 @@ export function pickReviewer(db: Db, w: NodeRecord, task: TaskVendors, told: Set
   }
   // The review role always exists unless a custom one was deleted meanwhile: then the built-in reviewer reviews.
   const role = getRole(db, own.review.role) ?? getRole(db, REVIEWER_ROLE)!;
-  const route = listRoutes(db).find((r) => r.role === role.name);
-  const model = (route?.vendor === vendor ? route.model : null) ?? task.models[vendor] ?? null;
-  return { vendor, model, role, writablePaths: own.writablePaths };
+  const found = listRoutes(db).find((r) => r.role === role.name);
+  const route = found?.vendor === vendor ? found : undefined;
+  const model = route?.model ?? task.models[vendor] ?? null;
+  const effort = route?.effort ?? task.efforts[vendor] ?? null;
+  return { vendor, model, effort, role, writablePaths: own.writablePaths };
 }
 
 /**

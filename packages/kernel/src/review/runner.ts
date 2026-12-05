@@ -38,10 +38,10 @@ export interface ReviewHost {
    */
   turnExtras(node: NodeRecord): Pick<TurnInput, 'systemPromptFile' | 'onEvent' | 'approve'> & { promptPrefix?: string };
   /**
-   * Who reviews `w`: the vendor, model and role of its review node, and `writablePaths`, the files `w` itself may change
-   * (its role's), which the reviewer is told.
+   * Who reviews `w`: the vendor, model, effort and role of its review node, and `writablePaths`, the files `w` itself may
+   * change (its role's), which the reviewer is told.
    */
-  reviewerFor(w: NodeRecord): { vendor: Vendor; model: string | null; role: Role; writablePaths: string[] };
+  reviewerFor(w: NodeRecord): { vendor: Vendor; model: string | null; effort: string | null; role: Role; writablePaths: string[] };
   notice(t: string): void;
 }
 
@@ -155,7 +155,7 @@ export class ReviewRunner {
     const { db, taskId } = this.h;
     return inTransaction(db, (): NodeRecord => {
       const r = createNode(db, {
-        taskId, parentId: w.id, kind: 'review', role: pick.role.name, vendor: pick.vendor, model: pick.model,
+        taskId, parentId: w.id, kind: 'review', role: pick.role.name, vendor: pick.vendor, model: pick.model, effort: pick.effort,
         brief: tag('kernel', `Review the finished work of node "${keyOf(w)}" (${w.title}) against its goal, in its working directory. Prove each serious defect with a failing done check; everything else is a comment. Submit the verdict with review_submit.`),
         cwd: w.cwd, key: `${keyOf(w)}-review`, title: `Review: ${w.title}`, depth: w.depth + 1, readOnly: true,
       });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import type { GraphControl } from '../../src/graph/control.js';
 import * as lifecycle from '../../src/memory/lifecycle.js';
 import type { InterjectResult } from '../../src/adapters/session.js';
@@ -113,7 +114,7 @@ function harness(master: Script, child: Script, over: Partial<GraphRunInput> & {
   };
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
-    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec, startTools: host.start, human: headlessHuman(),
+    vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, autonomy: 'edits', review: false, exec, startTools: host.start, human: headlessHuman(),
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000 },
     turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal, ...rest,
   };
@@ -284,7 +285,7 @@ test("a Codex node's shell command on a trigger path steers the correction into 
 test('the planner prompt and the brief contain the new memory rules', () => {
   const planner = renderPlannerPrompt({
     taskText: 'Build X', limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] }, platform: 'linux',
-    roles: [{ name: 'general-engineer', description: 'Does it.' }],
+    roles: [{ name: 'general-engineer', description: 'Does it.' }], catalog: FALLBACK,
   });
   const rules = planner.indexOf('Rules for the plan:');
   const plannerRule = planner.indexOf('\n- If sibling nodes share an interface, tell the node that owns it to record the interface with memory_write (type "decision") before it finishes, and make the others depend on it.\n');

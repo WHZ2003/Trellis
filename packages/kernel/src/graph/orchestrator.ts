@@ -13,6 +13,7 @@ import { buildCard, putCard } from '../registry/store.js';
 import { startMemoryRun, type MemoryRun } from '../memory/service.js';
 import type { Drafter } from '../memory/types.js';
 import type { StartTools, ToolHost } from '../mcp/toolServer.js';
+import type { ModelCatalog } from '../server/apiTypes.js';
 import type { Db } from '../store/db.js';
 import {
   createNode, createTask, getNode, listEdges, listNodes, recordMetric, setTaskGitInfo, setTaskMerged, setTaskReview,
@@ -39,7 +40,10 @@ import { TaskWorkspace } from './workspace.js';
 
 export interface GraphRunInput {
   db: Db; repoPath: string; dataDir: string; taskTitle: string; taskText: string; masterVendor: Vendor;
-  vendors: Vendor[]; models: Partial<Record<Vendor, string>>; autonomy: Exclude<Autonomy, 'read'>;
+  /** The task's default model and effort per vendor (§5.3), already checked against `catalog`. */
+  vendors: Vendor[]; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>; autonomy: Exclude<Autonomy, 'read'>;
+  /** The models and efforts offered when the task starts: the planner is told them, and new values are checked against them. */
+  catalog: ModelCatalog;
   /** Runs the turns; one with persistent sessions also takes interjections (D3), and every node's session is released (D2). */
   exec: TurnExecutor; startTools: StartTools; human: HumanChannel; limits: GraphLimits;
   turnTimeoutMs: number; taskTimeoutMs: number; signal: AbortSignal;
@@ -289,7 +293,8 @@ class GraphRun implements StepInHost {
     const dir = ws.dirFor('master', 1);
     const master = createNode(db, {
       taskId: task.id, parentId: null, role: 'orchestrator', vendor: input.masterVendor,
-      model: input.models[input.masterVendor] ?? null, brief: input.taskText, cwd: dir, key: 'master', title: input.taskTitle, depth: 0,
+      model: input.models[input.masterVendor] ?? null, effort: input.efforts[input.masterVendor] ?? null,
+      brief: input.taskText, cwd: dir, key: 'master', title: input.taskTitle, depth: 0,
     });
     this.masterId = master.id;
     const rootState = this.parents.add(master.id, true);
@@ -315,7 +320,8 @@ class GraphRun implements StepInHost {
     if (input.review) this.reviewer = new ReviewRunner(this.reviewHost());
     this.handlers = {
       db, taskId: task.id, masterId: master.id, human: input.human, limits: this.limits,
-      masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, parents: this.parents,
+      masterVendor: input.masterVendor, vendors: input.vendors, models: input.models, efforts: input.efforts, catalog: input.catalog,
+      parents: this.parents,
       isDelegating: (nodeId) => this.parents.get(nodeId)?.root === false,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
       toldRoutes: new Set(), memory: this.memory, now: () => this.now(), channels, notes,
@@ -353,7 +359,7 @@ class GraphRun implements StepInHost {
     const planner = tag('kernel', renderPlannerPrompt({
       taskText: input.taskText,
       limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: input.vendors },
-      platform: process.platform, roles: listRoles(this.db),
+      platform: process.platform, roles: listRoles(this.db), catalog: input.catalog,
     }));
     const root = this.coordinators.get(this.masterId);
     if (!root) throw new Error('the master has no coordinator');
@@ -671,7 +677,7 @@ class GraphRun implements StepInHost {
   /** The review runner's view of this run: its turns run through the run's scopes, with the memory core block and approvals. */
   private reviewHost(): ReviewHost {
     const memory = this.memory!;
-    const task = { vendors: this.input.vendors, masterVendor: this.input.masterVendor, models: this.input.models };
+    const task = { vendors: this.input.vendors, masterVendor: this.input.masterVendor, models: this.input.models, efforts: this.input.efforts };
     return makeReviewHost({
       db: this.db, taskId: this.taskId, exec: this.turns.executor, waits: this.waits!,
       limits: { checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: this.input.turnTimeoutMs },

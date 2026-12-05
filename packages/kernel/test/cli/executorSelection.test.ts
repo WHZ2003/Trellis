@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { sourceOf } from '../helpers/catalog.js';
 import type { GraphArgs, RunArgs, SessionsMode } from '../../src/cli/args.js';
 import { runGraph } from '../../src/cli/graphRun.js';
 import type { GraphRunInput, GraphRunResult } from '../../src/graph/orchestrator.js';
@@ -58,7 +59,7 @@ test('trellis run --mode graph: --sessions persistent builds the session executo
 test('the web task runner: persistent sessions by default and with persistent, the per-turn executor with per-turn', async () => {
   const cases: [SessionsMode | undefined, 'session' | 'per-turn'][] = [[undefined, 'session'], ['persistent', 'session'], ['per-turn', 'per-turn']];
   for (const [sessions, kind] of cases) {
-    const runner = createTaskRunner({ db, repoPath: tmp, dataDir: tmp, ...(sessions ? { sessions } : {}) });
+    const runner = createTaskRunner({ db, repoPath: tmp, dataDir: tmp, catalog: sourceOf(), ...(sessions ? { sessions } : {}) });
     expect(await runner.start({ text: 'x', masterVendor: 'claude', vendors: ['claude'] })).toEqual({ taskId: 'task-1' });
     expect(executorKind()).toBe(kind);
     await runner.closeAll();
@@ -66,7 +67,7 @@ test('the web task runner: persistent sessions by default and with persistent, t
   expect(stub.runs).toHaveLength(3);
   // The new-task request reviews unless it says review: false.
   expect(stub.runs.map((r) => r.review)).toEqual([true, true, true]);
-  const runner = createTaskRunner({ db, repoPath: tmp, dataDir: tmp });
+  const runner = createTaskRunner({ db, repoPath: tmp, dataDir: tmp, catalog: sourceOf() });
   await expect(runner.start({ text: 'x', masterVendor: 'claude', vendors: ['claude'], review: 'no' as never })).rejects.toThrow('review must be true or false');
   await runner.start({ text: 'x', masterVendor: 'claude', vendors: ['claude'], review: false });
   expect(stub.runs.at(-1)!.review).toBe(false);

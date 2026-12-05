@@ -5,9 +5,10 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { normalizeGlob } from '../../src/memory/match.js';
 import { BUILTIN_ROLES, DEFAULT_ROLE } from '../../src/roles/types.js';
 import {
-  RoleValidationError, capAutonomy, deleteRole, getRole, listRoles, resolveVendorModel, roleOrDefault, saveRole, setRoute,
+  RoleValidationError, capAutonomy, deleteRole, getRole, listRoles, listRoutes, resolveNodeSettings, roleOrDefault, saveRole, setRoute,
 } from '../../src/roles/store.js';
 import { openDb, type Db } from '../../src/store/db.js';
+import { catalogWith, codexModel, FALLBACK } from '../helpers/catalog.js';
 
 let db: Db;
 let dir: string;
@@ -58,7 +59,7 @@ test('editing a built-in keeps it and deleting it resets it', () => {
   expect(listRoles(db)[0]).toMatchObject({ title: '通用工程师', customized: false });
   expect(deleteRole(db, 'nobody')).toBe('none');
   saveRole(db, custom());
-  setRoute(db, { role: 'web-dev', vendor: 'codex', model: null });
+  setRoute(db, { role: 'web-dev', vendor: 'codex', model: null }, FALLBACK);
   expect(deleteRole(db, 'web-dev')).toBe('deleted');
   expect(db.prepare('SELECT COUNT(*) AS n FROM routes').get()).toEqual({ n: 0 });
 });
@@ -75,25 +76,66 @@ test('roleOrDefault falls back to general-engineer and says it is missing', () =
   expect(r.role.name).toBe('general-engineer');
 });
 
-const ctx = { vendors: ['claude', 'codex'] as const, masterVendor: 'claude' as const, models: { claude: 'sonnet', codex: 'gpt-x' } };
-const route = { role: 'r', vendor: 'codex' as const, model: 'gpt-r' };
+const ctx = { vendors: ['claude', 'codex'] as const, masterVendor: 'claude' as const, models: { claude: 'sonnet', codex: 'gpt-x' }, efforts: {} };
+const route = { role: 'r', vendor: 'codex' as const, model: 'gpt-r', effort: null };
 
-test('resolveVendorModel: plan vendor beats route beats master', () => {
-  expect(resolveVendorModel({ vendor: 'claude', model: 'opus', role: 'r' }, [route], ctx)).toEqual({ vendor: 'claude', model: 'opus' });
-  expect(resolveVendorModel({ vendor: 'claude', role: 'r' }, [route], ctx)).toEqual({ vendor: 'claude', model: 'sonnet' });
-  expect(resolveVendorModel({ role: 'r' }, [route], ctx)).toEqual({ vendor: 'codex', model: 'gpt-r' });
-  expect(resolveVendorModel({ role: 'other' }, [route], ctx)).toEqual({ vendor: 'claude', model: 'sonnet' });
-  expect(resolveVendorModel({ role: 'r' }, [{ ...route, model: null }], ctx)).toEqual({ vendor: 'codex', model: 'gpt-x' });
+test('resolveNodeSettings: plan vendor beats route beats master', () => {
+  expect(resolveNodeSettings({ vendor: 'claude', model: 'opus', role: 'r' }, [route], ctx)).toEqual({ vendor: 'claude', model: 'opus', effort: null });
+  expect(resolveNodeSettings({ vendor: 'claude', role: 'r' }, [route], ctx)).toEqual({ vendor: 'claude', model: 'sonnet', effort: null });
+  expect(resolveNodeSettings({ role: 'r' }, [route], ctx)).toEqual({ vendor: 'codex', model: 'gpt-r', effort: null });
+  expect(resolveNodeSettings({ role: 'other' }, [route], ctx)).toEqual({ vendor: 'claude', model: 'sonnet', effort: null });
+  expect(resolveNodeSettings({ role: 'r' }, [{ ...route, model: null }], ctx)).toEqual({ vendor: 'codex', model: 'gpt-x', effort: null });
 });
 
 test("the route's model applies only with the route's vendor", () => {
-  expect(resolveVendorModel({ vendor: 'claude', role: 'r' }, [route], ctx).model).toBe('sonnet');
-  expect(resolveVendorModel({ role: 'r' }, [], { ...ctx, models: {} })).toEqual({ vendor: 'claude', model: null });
+  expect(resolveNodeSettings({ vendor: 'claude', role: 'r' }, [route], ctx).model).toBe('sonnet');
+  expect(resolveNodeSettings({ role: 'r' }, [], { ...ctx, models: {} })).toEqual({ vendor: 'claude', model: null, effort: null });
 });
 
 test('a route to an unavailable vendor is ignored and reported', () => {
-  const out = resolveVendorModel({ role: 'r' }, [route], { ...ctx, vendors: ['claude'] });
-  expect(out).toEqual({ vendor: 'claude', model: 'sonnet', ignoredRoute: route });
+  const out = resolveNodeSettings({ role: 'r' }, [route], { ...ctx, vendors: ['claude'] });
+  expect(out).toEqual({ vendor: 'claude', model: 'sonnet', effort: null, ignoredRoute: route });
+});
+
+test('resolveNodeSettings: plan, then route (same vendor), then the task default, else null — for model and effort', () => {
+  const r = { role: 'r', vendor: 'codex' as const, model: 'gpt-r', effort: 'high' };
+  const full = { ...ctx, efforts: { claude: 'max', codex: 'low' } };
+  // the plan's values first
+  expect(resolveNodeSettings({ role: 'r', model: 'gpt-p', effort: 'medium' }, [r], full)).toEqual({ vendor: 'codex', model: 'gpt-p', effort: 'medium' });
+  // then the route's, when the node runs on the route's vendor
+  expect(resolveNodeSettings({ role: 'r' }, [r], full)).toEqual({ vendor: 'codex', model: 'gpt-r', effort: 'high' });
+  expect(resolveNodeSettings({ role: 'r', vendor: 'codex' }, [r], full)).toEqual({ vendor: 'codex', model: 'gpt-r', effort: 'high' });
+  // a route value left unset falls through to the task's default for that vendor
+  expect(resolveNodeSettings({ role: 'r' }, [{ ...r, model: null, effort: null }], full)).toEqual({ vendor: 'codex', model: 'gpt-x', effort: 'low' });
+  // another vendor than the route's: the route gives nothing, the task's defaults for the node's vendor apply
+  expect(resolveNodeSettings({ role: 'r', vendor: 'claude' }, [r], full)).toEqual({ vendor: 'claude', model: 'sonnet', effort: 'max' });
+  // nothing set anywhere: null
+  expect(resolveNodeSettings({ role: 'r', vendor: 'claude' }, [], { ...ctx, models: {}, efforts: {} })).toEqual({ vendor: 'claude', model: null, effort: null });
+  // a route to a vendor the task does not use is ignored for the effort too
+  expect(resolveNodeSettings({ role: 'r' }, [r], { ...full, vendors: ['claude'] })).toEqual({ vendor: 'claude', model: 'sonnet', effort: 'max', ignoredRoute: r });
+});
+
+test('setRoute stores the effort and refuses one the catalog does not allow', () => {
+  const cat = catalogWith([codexModel('gpt-a', ['low', 'high']), 'gpt-b']);
+  expect(setRoute(db, { role: 'reviewer', vendor: 'claude', model: 'opus', effort: 'xhigh' }, cat))
+    .toEqual({ role: 'reviewer', vendor: 'claude', model: 'opus', effort: 'xhigh' });
+  expect(setRoute(db, { role: 'general-engineer', vendor: 'codex', model: 'gpt-a', effort: 'high' }, cat))
+    .toEqual({ role: 'general-engineer', vendor: 'codex', model: 'gpt-a', effort: 'high' });
+  expect(listRoutes(db)).toEqual([
+    { role: 'general-engineer', vendor: 'codex', model: 'gpt-a', effort: 'high' },
+    { role: 'reviewer', vendor: 'claude', model: 'opus', effort: 'xhigh' },
+  ]);
+  // left out, the effort is null
+  expect(setRoute(db, { role: 'reviewer', vendor: 'claude' }, cat)).toEqual({ role: 'reviewer', vendor: 'claude', model: null, effort: null });
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'claude', effort: 'turbo' }, cat)))
+    .toBe('effort "turbo" is not supported by claude; use one of: low, medium, high, xhigh, max, or leave it out.');
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-a', effort: 'medium' }, cat)))
+    .toBe('effort "medium" is not supported by codex model "gpt-a"; use one of: low, high, or leave it out.');
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-z' }, cat)))
+    .toBe('model "gpt-z" is not available on codex; use one of: gpt-a, gpt-b, or leave it out.');
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'claude', effort: 3 }, cat))).toContain('effort');
+  // nothing refused was stored
+  expect(listRoutes(db).find((r) => r.role === 'reviewer')).toEqual({ role: 'reviewer', vendor: 'claude', model: null, effort: null });
 });
 
 test("capAutonomy never raises the task's autonomy", () => {

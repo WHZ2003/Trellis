@@ -7,6 +7,7 @@ import { makeReviewHost, pickReviewer, reviewOn, type TaskVendors } from '../../
 import { deleteRole, saveRole, setRoute } from '../../src/roles/store.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { createNode, createTask } from '../../src/store/repo.js';
+import { catalogWith, FALLBACK } from '../helpers/catalog.js';
 
 let db: Db;
 let dir: string;
@@ -21,7 +22,7 @@ afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 const node = (vendor: 'claude' | 'codex' | 'fake', extra: Record<string, unknown> = {}): NodeRecord =>
   createNode(db, { taskId, parentId: null, role: 'general-engineer', vendor, model: null, brief: 'b', cwd: dir, key: 'w', ...extra } as never);
 const task = (o: Partial<TaskVendors> = {}): TaskVendors =>
-  ({ vendors: ['claude', 'codex'], masterVendor: 'claude', models: { claude: 'opus', codex: 'gpt' }, ...o });
+  ({ vendors: ['claude', 'codex'], masterVendor: 'claude', models: { claude: 'opus', codex: 'gpt' }, efforts: {}, ...o });
 const customRole = (o: Record<string, unknown>): void => {
   saveRole(db, { name: 'web-dev', title: 'Web', description: 'Builds the web UI.', writablePaths: ['web/**'], maxAutonomy: 'edits',
     doneCommands: [], review: { enabled: true, vendor: 'other', role: 'reviewer' }, ...o });
@@ -56,11 +57,28 @@ describe('pickReviewer', () => {
   });
 
   test("the review role's route model applies only when its vendor is the one picked", () => {
-    setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-review' });
+    setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-review' }, catalogWith(['gpt-review']));
     const w = node('claude');
     expect(pickReviewer(db, w, task(), new Set(), () => undefined)).toMatchObject({ vendor: 'codex', model: 'gpt-review' });
     // the picked vendor is claude (w is codex): the route points to codex, so the task's model is used
     expect(pickReviewer(db, node('codex', { key: 'w2' }), task(), new Set(), () => undefined)).toMatchObject({ vendor: 'claude', model: 'opus' });
+  });
+
+  test("a review node takes its route's effort, then the task default", () => {
+    const efforts = { claude: 'max', codex: 'low' };
+    // No route: the task's default for the picked vendor, else null.
+    expect(pickReviewer(db, node('claude'), task({ efforts }), new Set(), () => undefined)).toMatchObject({ vendor: 'codex', effort: 'low' });
+    expect(pickReviewer(db, node('claude', { key: 'w0' }), task(), new Set(), () => undefined)).toMatchObject({ vendor: 'codex', effort: null });
+    setRoute(db, { role: 'reviewer', vendor: 'codex', model: null, effort: 'high' }, FALLBACK);
+    // The route's effort when it points to the picked vendor.
+    expect(pickReviewer(db, node('claude', { key: 'w1' }), task({ efforts }), new Set(), () => undefined))
+      .toMatchObject({ vendor: 'codex', model: 'gpt', effort: 'high' });
+    // Another vendor picked (w is codex): the route gives nothing, the task's default for claude applies.
+    expect(pickReviewer(db, node('codex', { key: 'w2' }), task({ efforts }), new Set(), () => undefined))
+      .toMatchObject({ vendor: 'claude', model: 'opus', effort: 'max' });
+    // A route without an effort falls through to the task's default.
+    setRoute(db, { role: 'reviewer', vendor: 'codex', model: null }, FALLBACK);
+    expect(pickReviewer(db, node('claude', { key: 'w3' }), task({ efforts }), new Set(), () => undefined)).toMatchObject({ vendor: 'codex', effort: 'low' });
   });
 
   test('a deleted custom review role falls back to the built-in reviewer', () => {
@@ -96,7 +114,7 @@ test('makeReviewHost beats a review node before registering it and passes the re
     unregister: (id) => { calls.push(`unregister ${id}`); },
     release: async (id) => { calls.push(`release ${id}`); },
     beat: (id) => { calls.push(`beat ${id}`); },
-    turnExtras: () => ({}), pick: () => ({ vendor: 'codex', model: null, role: {} as never, writablePaths: ['x'] }),
+    turnExtras: () => ({}), pick: () => ({ vendor: 'codex', model: null, effort: null, role: {} as never, writablePaths: ['x'] }),
     notice: (t) => { calls.push(`notice ${t}`); },
   });
   expect(host.register('r1')).toEqual({ url: 'u' });

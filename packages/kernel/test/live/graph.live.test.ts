@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import { summarize } from '../../src/cli/output.js';
 import { headlessHuman } from '../../src/graph/human.js';
 import { computeGraphMetrics } from '../../src/graph/metrics.js';
@@ -33,7 +34,7 @@ test('live graph: a Claude master splits a tiny Python project across nodes and 
     const startedAt = Date.now();
     const result = await runGraphTask({
       db, repoPath: repo, dataDir, taskTitle: 'Tiny Python calc project', taskText: TASK,
-      masterVendor: 'claude', vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false,
+      masterVendor: 'claude', vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, autonomy: 'edits', review: false,
       exec: createCliExecutor({ db, onEvent: (id, e) => say(`[${getNode(db, id)?.key ?? id}] ${summarize(e)}`) }),
       startTools: startToolServer, human: headlessHuman(), limits: DEFAULT_LIMITS,
       turnTimeoutMs: 15 * 60_000, taskTimeoutMs: 37 * 60_000, signal: new AbortController().signal,

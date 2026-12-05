@@ -20,7 +20,7 @@ export interface ToolHandlers {
   planSubmit(nodeId: string, plan: PlanSpec): Promise<ToolReply>;
   nodeAdd(nodeId: string, plan: PlanSpec): Promise<ToolReply>;
   nodeMessage(nodeId: string, a: { key: string; message: string }): Promise<ToolReply>;
-  nodeRerun(nodeId: string, a: { key: string; vendor?: Vendor; model?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply>;
+  nodeRerun(nodeId: string, a: { key: string; vendor?: Vendor; model?: string; effort?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply>;
   taskFinish(nodeId: string, a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply>;
   /** Delegate only: a node that leads a sub-plan ends its part (with "done", its done gate follows). */
   nodeFinish(nodeId: string, a: { outcome: 'done' | 'failed'; summary: string }): Promise<ToolReply>;
@@ -66,7 +66,8 @@ const planNode = z.object({
   readOnly: z.boolean().optional().describe('True if the node only reads and must not change files.'),
   mayDelegate: z.boolean().optional().describe('True if the node may split its part into sub-nodes of its own; only where the planning rules allow it.'),
   vendor: vendor.optional(),
-  model: z.string().optional(),
+  model: z.string().optional().describe('A model the node\'s vendor offers; leave it out for the default. A model it does not offer is refused with the allowed values.'),
+  effort: z.string().optional().describe('A reasoning effort the node\'s vendor and model support; leave it out for the default. One they do not support is refused with the allowed values.'),
   role: z.string().optional(),
   owns: z.object({
     paths: z.array(z.string()).optional().describe('Repo-relative globs of the files this node owns, for example src/auth/**.'),
@@ -122,9 +123,11 @@ function buildServer(nodeId: string, toolset: Toolset, h: ToolHandlers, callGone
       inputSchema: { key: z.string(), message: z.string() },
     }, (a) => run(() => h.nodeMessage(nodeId, a)));
     server.registerTool('node_rerun', {
-      description: "Run a failed, done or canceled (for example reverted by the user) child node again as a new version, optionally on a different vendor or model, with a note about what to do differently, and with corrected doneCommands that replace its check commands (a node that writes code needs at least one, a read-only node none). Use it when a node failed, its check command was wrong, or its result was not good enough. It may need the user's approval; if so, end your turn — you will be woken with the decision.",
+      description: "Run a failed, done or canceled (for example reverted by the user) child node again as a new version, optionally on a different vendor, model or reasoning effort, with a note about what to do differently, and with corrected doneCommands that replace its check commands (a node that writes code needs at least one, a read-only node none). Use it when a node failed, its check command was wrong, or its result was not good enough. It may need the user's approval; if so, end your turn — you will be woken with the decision.",
       inputSchema: {
-        key: z.string(), vendor: vendor.optional(), model: z.string().optional(), note: z.string().optional(),
+        key: z.string(), vendor: vendor.optional(), model: z.string().optional(),
+        effort: z.string().optional().describe('Reasoning effort for the new version; on another vendor it defaults to that vendor\'s task default, otherwise to the old version\'s.'),
+        note: z.string().optional(),
         doneCommands: z.array(z.string()).optional().describe('Check commands for the new version, replacing the old ones.'),
       },
     }, (a) => run(() => h.nodeRerun(nodeId, a)));

@@ -1,6 +1,7 @@
-import type { NodeStatus } from '../core/types.js';
+import type { NodeStatus, Vendor } from '../core/types.js';
 import { gateEvidence } from '../gate/doneGate.js';
 import type { Role } from '../roles/types.js';
+import type { ModelCatalog } from '../server/apiTypes.js';
 import { cleanOwns } from '../registry/globs.js';
 import type { LookupHit } from '../registry/types.js';
 import type { PlanLimits, PlanNodeSpec } from './plan.js';
@@ -30,8 +31,23 @@ export function checkShellNote(platform: NodeJS.Platform): string {
 const firstSentence = (text: string): string =>
   (/^[\s\S]*?(?:[。！？]|[.!?](?=\s|$))/.exec(text.trim())?.[0] ?? text.trim()).replace(/\s+/g, ' ');
 
+/**
+ * One line per vendor of the task: what a plan node may set as `model` and `effort`. Claude's models share its efforts;
+ * each Codex model has its own; without Codex's list there is only its default model.
+ */
+function settingsLines(vendors: readonly Vendor[], c: ModelCatalog): string[] {
+  return vendors.map((v) => {
+    const { models, efforts } = c[v];
+    if (models.length === 0) return `- ${v}: only the default model; efforts ${efforts.join(', ')}`;
+    if (v === 'claude') return `- ${v}: models ${models.map((m) => m.value).join(', ')}; efforts ${efforts.join(', ')}`;
+    return `- ${v}: ${models.map((m) => `model ${m.value} (efforts ${m.efforts.join(', ') || 'none'})`).join(', ')}`;
+  });
+}
+
 export function renderPlannerPrompt(input: {
   taskText: string; limits: PlanLimits; platform: NodeJS.Platform; roles: Pick<Role, 'name' | 'description'>[];
+  /** The models and efforts of the task's vendors, listed for the plan's nodes. */
+  catalog: ModelCatalog;
 }): string {
   const { limits } = input;
   return [
@@ -43,6 +59,8 @@ export function renderPlannerPrompt(input: {
     'Submit your plan with the `plan_submit` tool. Once the plan is accepted, end your turn. You will be woken up when the child nodes have results.',
     '',
     `Available vendors for nodes: ${limits.vendors.join(', ')}. Limits: at most ${limits.maxDepth} level(s) of nodes, ${limits.maxFanout} children per node, ${limits.maxTotalNodes} nodes in total.`,
+    'Models and efforts you may set on a node (leave them out to use the defaults):',
+    ...settingsLines(limits.vendors, input.catalog),
     '',
     'Roles a node can have (set `role` on the node):',
     ...input.roles.map((r) => `- ${r.name}: ${firstSentence(r.description)}`),

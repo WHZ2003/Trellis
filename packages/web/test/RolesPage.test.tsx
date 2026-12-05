@@ -25,11 +25,11 @@ function makeApi(over: Record<string, unknown> = {}) {
   return {
     roles: vi.fn(async (): Promise<{ roles: RoleView[]; routes: Route[] }> => ({
       roles: [role(), role({ name: 'reviewer', title: '审查者' }), custom()],
-      routes: [{ role: 'frontend', vendor: 'codex', model: 'gpt-5' }],
+      routes: [{ role: 'frontend', vendor: 'codex', model: 'gpt-5', effort: null }],
     })),
     saveRole: vi.fn(async (name: string, _b: unknown) => role({ name })),
     deleteRole: vi.fn(async (_n: string) => ({ result: 'deleted' as const })),
-    setRoute: vi.fn(async (r: string, b: { vendor: 'claude' | 'codex'; model: string | null }) => ({ role: r, ...b })),
+    setRoute: vi.fn(async (r: string, b: { vendor: 'claude' | 'codex'; model: string | null }) => ({ role: r, effort: null, ...b })),
     deleteRoute: vi.fn(async (_r: string) => {}),
     reviewStats: vi.fn(async () => ({ pairs: [pair] })),
     ...over,

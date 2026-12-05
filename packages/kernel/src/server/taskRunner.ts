@@ -9,9 +9,10 @@ import { createUiHumanChannel, type HumanResponse } from '../human/uiChannel.js'
 import type { CardService } from '../memory/cards.js';
 import type { Drafter } from '../memory/types.js';
 import { startToolServer, type StartTools } from '../mcp/toolServer.js';
+import { catalogFor, defaultsProblem, type CatalogSource } from '../models/catalog.js';
 import type { Db } from '../store/db.js';
 import { appendEvent, getHumanRequest, RequestClosedError } from '../store/repo.js';
-import type { NewTaskRequest } from './apiTypes.js';
+import type { ModelCatalog, NewTaskRequest } from './apiTypes.js';
 import type { TaskRunnerApi } from './runnerApi.js';
 
 /** The page sent something the service cannot use: the HTTP layer answers 400 with the message. */
@@ -24,7 +25,7 @@ export class ConflictError extends Error {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'autonomy', 'maxParallel', 'gateFixMax', 'review', 'maxDepth']);
+const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'efforts', 'autonomy', 'maxParallel', 'gateFixMax', 'review', 'maxDepth']);
 const vendorList = VENDORS.join(', ');
 
 function intField(v: unknown, name: string, min: number, max: number, dflt: number): number {
@@ -35,7 +36,25 @@ function intField(v: unknown, name: string, min: number, max: number, dflt: numb
   return v;
 }
 
-/** A new-task body checked by the command line's graph-mode rules, with the defaults filled in. */
+/** A per-vendor text map of a new-task body (`models`, `efforts`): each vendor known and in the task, each value a non-empty text. */
+function perVendor(raw: unknown, field: 'models' | 'efforts', vendors: Vendor[]): Partial<Record<Vendor, string>> {
+  const out: Partial<Record<Vendor, string>> = {};
+  if (raw === undefined) return out;
+  const what = field === 'models' ? 'model' : 'effort';
+  if (!isObject(raw)) throw new BadRequestError(`${field} must be an object`);
+  for (const [k, v] of Object.entries(raw)) {
+    if (!isVendor(k)) throw new BadRequestError(`${field}: unknown vendor "${k}"; use ${vendorList}`);
+    if (typeof v !== 'string' || v.trim() === '') throw new BadRequestError(`${k} ${what} must be a non-empty text`);
+    if (!vendors.includes(k)) throw new BadRequestError(`a ${k} ${what} needs ${k} in vendors`);
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * A new-task body checked by the command line's graph-mode rules, with the defaults filled in. Its models and efforts
+ * are checked against the catalog separately (`defaultsProblem`), by `start` before the task starts.
+ */
 export function parseNewTask(body: unknown): Required<NewTaskRequest> {
   if (!isObject(body)) throw new BadRequestError('the body must be a JSON object');
   const unknown = Object.keys(body).filter((k) => !FIELDS.has(k));
@@ -57,22 +76,14 @@ export function parseNewTask(body: unknown): Required<NewTaskRequest> {
     vendors = [...new Set(list as Vendor[])];
   }
   if (!vendors.includes(master)) throw new BadRequestError(`vendors must include the master vendor (${master})`);
-  const models: Partial<Record<Vendor, string>> = {};
-  if (body.models !== undefined) {
-    if (!isObject(body.models)) throw new BadRequestError('models must be an object');
-    for (const [k, m] of Object.entries(body.models)) {
-      if (!isVendor(k)) throw new BadRequestError(`models: unknown vendor "${k}"; use ${vendorList}`);
-      if (typeof m !== 'string' || m.trim() === '') throw new BadRequestError(`${k} model must be a non-empty text`);
-      if (!vendors.includes(k)) throw new BadRequestError(`a ${k} model needs ${k} in vendors`);
-      models[k] = m;
-    }
-  }
+  const models = perVendor(body.models, 'models', vendors);
+  const efforts = perVendor(body.efforts, 'efforts', vendors);
   const autonomy = body.autonomy ?? 'edits';
   if (autonomy !== 'edits' && autonomy !== 'full') throw new BadRequestError('autonomy must be one of edits, full');
   const review = body.review ?? true;
   if (typeof review !== 'boolean') throw new BadRequestError('review must be true or false');
   return {
-    title, text, masterVendor: master, vendors, models, autonomy,
+    title, text, masterVendor: master, vendors, models, efforts, autonomy,
     maxParallel: intField(body.maxParallel, 'maxParallel', 1, 8, 2),
     gateFixMax: intField(body.gateFixMax, 'gateFixMax', 0, 5, 2), review,
     maxDepth: intField(body.maxDepth, 'maxDepth', 1, 3, DEFAULT_LIMITS.maxDepth),
@@ -81,6 +92,8 @@ export function parseNewTask(body: unknown): Required<NewTaskRequest> {
 
 export interface TaskRunnerDeps {
   db: Db; repoPath: string; dataDir: string; exec?: TurnExecutor; startTools?: StartTools; limits?: Partial<GraphLimits>;
+  /** The models and efforts a new task's are checked against; the process's one catalog (the service's `GET /api/models` too). */
+  catalog: CatalogSource;
   /** Per-turn and whole-task timeouts; the command line's defaults when left out. */
   turnTimeoutMs?: number; taskTimeoutMs?: number;
   /** Also hears each kernel notice (it is stored on the task's master node in any case), e.g. to print it. */
@@ -122,33 +135,50 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
     }
   };
 
+  /**
+   * The task's models and efforts against the catalog (Codex's list is fetched only for a task that uses Codex, D3), then
+   * the run. The state is checked again after the fetch, with nothing awaited before the run is marked active.
+   */
+  async function startChecked(v: Required<NewTaskRequest>): Promise<{ taskId: string }> {
+    const catalog = await catalogFor(deps.catalog, v.vendors);
+    const problem = defaultsProblem(catalog, v.models, v.efforts, (vendor, what) => `${vendor} ${what}`);
+    if (problem) throw new BadRequestError(problem);
+    if (closed) throw new ConflictError('the service is shutting down');
+    if (active) throw new ConflictError('a task is already running');
+    return launch(v, catalog);
+  }
+
+  function launch(v: Required<NewTaskRequest>, catalog: ModelCatalog): Promise<{ taskId: string }> {
+    const ac = new AbortController();
+    const me: Active = { ac, taskId: null, control: null, done: Promise.resolve(), result: null };
+    active = me;
+    return new Promise<{ taskId: string }>((resolve, reject) => {
+      const run = runGraphTask({
+        db, repoPath: deps.repoPath, dataDir: deps.dataDir, taskTitle: v.title, taskText: v.text,
+        masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, efforts: v.efforts, catalog,
+        autonomy: v.autonomy, review: v.review, exec, startTools: deps.startTools ?? startToolServer, human,
+        limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax, maxDepth: v.maxDepth },
+        turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
+        signal: ac.signal, onNotice, ...(deps.drafter ? { drafter: deps.drafter } : {}),
+        onControl: (control, taskId) => { me.control = control; me.taskId = taskId; resolve({ taskId }); },
+      });
+      me.result = run;
+      me.done = run.then((result) => {
+        // A run that ended before it had a task (the repository is not ready) never reported a control.
+        if (me.taskId === null) reject(new BadRequestError(result.error ?? 'the task could not start'));
+      }, (e: unknown) => {
+        if (me.taskId === null) reject(e instanceof Error ? e : new Error(String(e)));
+      }).finally(() => { if (active === me) active = null; });
+    });
+  }
+
   return {
     start(req) {
       if (closed) return Promise.reject(new ConflictError('the service is shutting down'));
       let v: Required<NewTaskRequest>;
       try { v = parseNewTask(req); } catch (e) { return Promise.reject(e instanceof Error ? e : new Error(String(e))); }
       if (active) return Promise.reject(new ConflictError('a task is already running'));
-      const ac = new AbortController();
-      const me: Active = { ac, taskId: null, control: null, done: Promise.resolve(), result: null };
-      active = me;
-      return new Promise<{ taskId: string }>((resolve, reject) => {
-        const run = runGraphTask({
-          db, repoPath: deps.repoPath, dataDir: deps.dataDir, taskTitle: v.title, taskText: v.text,
-          masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, autonomy: v.autonomy, review: v.review, exec,
-          startTools: deps.startTools ?? startToolServer, human,
-          limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax, maxDepth: v.maxDepth },
-          turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
-          signal: ac.signal, onNotice, ...(deps.drafter ? { drafter: deps.drafter } : {}),
-          onControl: (control, taskId) => { me.control = control; me.taskId = taskId; resolve({ taskId }); },
-        });
-        me.result = run;
-        me.done = run.then((result) => {
-          // A run that ended before it had a task (the repository is not ready) never reported a control.
-          if (me.taskId === null) reject(new BadRequestError(result.error ?? 'the task could not start'));
-        }, (e: unknown) => {
-          if (me.taskId === null) reject(e instanceof Error ? e : new Error(String(e)));
-        }).finally(() => { if (active === me) active = null; });
-      });
+      return startChecked(v);
     },
     cancel(taskId) {
       if (!active || active.taskId !== taskId) return false;

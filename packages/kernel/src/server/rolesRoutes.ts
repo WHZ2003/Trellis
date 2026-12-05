@@ -1,3 +1,4 @@
+import type { CatalogSource } from '../models/catalog.js';
 import { deleteRole, deleteRoute, listRoles, listRoutes, RoleValidationError, saveRole, setRoute } from '../roles/store.js';
 import type { Db } from '../store/db.js';
 import { fail, type RouteRequest, type RouteResponse } from './routes.js';
@@ -12,8 +13,11 @@ function jsonBody(body: Buffer): Record<string, unknown> | null {
   } catch { return null; }
 }
 
-/** `/api/roles` and `/api/routes`; null when the path is not one of theirs. */
-export function handleRolesRoute(db: Db, req: RouteRequest): RouteResponse | null {
+/**
+ * `/api/roles` and `/api/routes`; null when the path is not one of theirs. A route's model and effort are checked against
+ * `catalog`: a Codex route against Codex's fetched list, a Claude route against the built-in values (no fetch, D3).
+ */
+export async function handleRolesRoute(db: Db, req: RouteRequest, catalog: CatalogSource): Promise<RouteResponse | null> {
   const parts = req.pathname.split('/').filter((p) => p !== '');
   if (parts[0] !== 'api' || (parts[1] !== 'roles' && parts[1] !== 'routes') || parts.length > 3) return null;
   let name: string | undefined;
@@ -28,7 +32,9 @@ export function handleRolesRoute(db: Db, req: RouteRequest): RouteResponse | nul
     if (m === 'PUT') {
       const body = jsonBody(req.body);
       if (!body) return fail(400, 'the body must be a JSON object');
-      return ok(parts[1] === 'roles' ? saveRole(db, { ...body, name }) : setRoute(db, { ...body, role: name }));
+      if (parts[1] === 'roles') return ok(saveRole(db, { ...body, name }));
+      const c = body.vendor === 'codex' ? await catalog.get() : catalog.peek();
+      return ok(setRoute(db, { ...body, role: name }, c));
     }
     if (m === 'DELETE') {
       if (parts[1] === 'roles') {

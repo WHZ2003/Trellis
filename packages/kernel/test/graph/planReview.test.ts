@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import type { AgentSession, SessionOpen } from '../../src/adapters/session.js';
 import type { Vendor } from '../../src/core/types.js';
 import type { GraphControl } from '../../src/graph/control.js';
@@ -79,7 +80,7 @@ function harness(master: Script, child: Script,
   const { limits, ...rest } = over;
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
-    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec, startTools: host.start, human: ch,
+    vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, autonomy: 'edits', review: false, exec, startTools: host.start, human: ch,
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000, ...limits },
     turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal,
     onControl: (c) => { control = c; }, ...rest,
@@ -666,7 +667,7 @@ test('F1: a child answered after waiting continues on a session opened with its 
   };
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
-    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec: createSessionExecutor({ db, openSession }),
+    vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, autonomy: 'edits', review: false, exec: createSessionExecutor({ db, openSession }),
     startTools: host.start, human: ch, limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000 },
     turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal,
   };

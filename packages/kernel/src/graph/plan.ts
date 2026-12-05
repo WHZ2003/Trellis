@@ -1,12 +1,15 @@
 import type { Owns, Vendor } from '../core/types.js';
+import { effortProblem, modelProblem } from '../models/catalog.js';
 import { ownsErrors } from '../registry/globs.js';
 import { DEFAULT_ROLE, type Role } from '../roles/types.js';
+import type { ModelCatalog } from '../server/apiTypes.js';
 
 export interface PlanNodeSpec {
   key: string; title: string; goal: string; deliverables: string;
   resources?: string; boundaries?: string;
   doneCommands: string[]; dependsOn?: string[]; readOnly?: boolean;
-  vendor?: Vendor; model?: string; role?: string;
+  /** Left out: the role's route, then the task's defaults (§5.3). */
+  vendor?: Vendor; model?: string; effort?: string; role?: string;
   /** What the node owns: repo-relative path globs and interface tags (each at most 20). */
   owns?: Partial<Owns>;
   /** It may split its part into a sub-plan of its own (§7.8): a writing node whose sub-nodes stay within the maximum depth. */
@@ -20,6 +23,10 @@ export interface PlanContext {
   existingChildCount: number; existingNodeCount: number; limits: PlanLimits;
   /** The names of the roles that exist; a node's role must be one of them. */
   roles: string[];
+  /** The models and efforts a node's `model` and `effort` must be among. */
+  catalog: ModelCatalog;
+  /** The vendor a node with this role and no vendor of its own runs on (D8): its route's when the task uses it, else the master's. */
+  vendorFor(role: string): Vendor;
 }
 
 const KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -28,7 +35,7 @@ const blank = (s: unknown): boolean => typeof s !== 'string' || s.trim() === '';
 const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const notCommandList = (label: string): string => `${label}: doneCommands must be an array of command strings.`;
 /** A node's optional fields that must be texts when present. */
-const OPTIONAL_TEXTS = ['resources', 'boundaries', 'vendor', 'model', 'role'] as const;
+const OPTIONAL_TEXTS = ['resources', 'boundaries', 'vendor', 'model', 'effort', 'role'] as const;
 
 /**
  * The rule for a node's check commands, for plans and for node_rerun: an array of strings; a node that writes
@@ -109,7 +116,7 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
     }
     if (n.vendor !== undefined && !limits.vendors.includes(n.vendor)) {
       errors.push(`${label} uses vendor "${String(n.vendor)}", which is not available; use one of: ${limits.vendors.join(', ')}.`);
-    }
+    } else errors.push(...settingsErrors(label, n, ctx));
     if (typeof n.role === 'string' && !ctx.roles.includes(n.role)) {
       errors.push(`${label} uses role "${n.role}", which does not exist; use one of: ${ctx.roles.join(', ')}.`);
     }
@@ -137,6 +144,19 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
   if (cycle) errors.push(`The dependencies contain a cycle (${cycle.join(' -> ')}); remove one dependsOn link so the nodes can run in order.`);
 
   return errors.length === 0 ? { ok: true } : { ok: false, errors };
+}
+
+/**
+ * A node's model and effort against the catalog, on the vendor it will run on: its own, else its role's (D8). Without a
+ * model of its own (or with one that is not offered), its effort is checked against the vendor's default model.
+ */
+function settingsErrors(label: string, n: PlanNodeSpec, ctx: PlanContext): string[] {
+  if (n.model === undefined && n.effort === undefined) return [];
+  const vendor = n.vendor ?? ctx.vendorFor(n.role ?? DEFAULT_ROLE);
+  const modelErr = n.model === undefined ? null : modelProblem(ctx.catalog, vendor, n.model);
+  const effortErr = n.effort === undefined ? null
+    : effortProblem(ctx.catalog, vendor, n.model !== undefined && modelErr === null ? n.model : null, n.effort);
+  return [modelErr, effortErr].flatMap((p) => (p === null ? [] : [`${label}: ${p}`]));
 }
 
 /**

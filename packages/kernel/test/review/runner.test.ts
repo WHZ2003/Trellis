@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import type { NodeRecord } from '../../src/core/types.js';
 import { addWorktree, commitAll, headCommit, worktreeStatus } from '../../src/git/git.js';
 import { PAUSE, type TurnInput } from '../../src/graph/nodeRunner.js';
@@ -96,7 +97,7 @@ function rig(script: Script, o: { checkTimeoutMs?: number; prefix?: string; host
     unregister: (id) => { unregistered.push(id); },
     release: async (id) => { released.push(id); },
     turnExtras: () => ({ systemPromptFile: 'core.md', ...(o.prefix ? { promptPrefix: o.prefix } : {}) }),
-    reviewerFor: (w) => { reviewed.push(w.id); return { vendor: 'codex', model: 'gpt-5.5', role: REVIEWER, writablePaths: ['lib.cjs', 'checks/**'] }; },
+    reviewerFor: (w) => { reviewed.push(w.id); return { vendor: 'codex', model: 'gpt-5.5', effort: 'high', role: REVIEWER, writablePaths: ['lib.cjs', 'checks/**'] }; },
     notice: (t) => { notices.push(t); },
     ...o.host,
   };
@@ -135,6 +136,7 @@ describe('ReviewRunner', () => {
     const R = reviewNodes()[0]!;
     expect(R).toMatchObject({ kind: 'review', parentId: w.id, key: 'adder-review', title: 'Review: Add numbers', role: 'reviewer',
       vendor: 'codex', model: 'gpt-5.5', cwd: w.cwd, readOnly: true, depth: 2, status: 'done', sessionId: 's-adder-review' });
+    expect(R.effort).toBe('high'); // the effort reviewerFor picks
     expect(r.reviewed).toEqual([w.id]);
     expect(listEdges(db, taskId)).toContainEqual({ from: w.id, to: R.id, kind: 'review' });
     const call = r.exec.calls[0]!;
@@ -710,7 +712,7 @@ process.exit(process.argv[2] === 'fail' ? 1 : 0);
 
   test('review_submit goes to the run\'s review runner, and says so when there is none', async () => {
     const ctx = {
-      db, taskId, masterId: 'm', human: { headless: true } as never, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
+      db, taskId, masterId: 'm', human: { headless: true } as never, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {}, efforts: {}, catalog: FALLBACK,
       parents: {} as never, isDelegating: () => false, signal: go(), turnSignal: () => go(), flow: null, notice: () => {},
     } as HandlerContext;
     expect(await createToolHandlers(ctx).reviewSubmit('r1', PASS)).toEqual({ ok: false, text: 'Review is not available in this run.' });

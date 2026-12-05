@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import { catalogWith, FALLBACK } from '../helpers/catalog.js';
 import type { NodeRecord } from '../../src/core/types.js';
 import type { ControlReply, GraphControl } from '../../src/graph/control.js';
 import { headlessHuman } from '../../src/graph/human.js';
@@ -85,7 +86,7 @@ function harness(scripts: { master: Script; child?: Script; reviewer?: Script },
   const { limits, interject: _interject, ...rest } = over;
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
-    vendors: ['claude', 'codex'], models: { claude: 'opus-test', codex: 'gpt-test' }, autonomy: 'edits', exec,
+    vendors: ['claude', 'codex'], models: { claude: 'opus-test', codex: 'gpt-test' }, efforts: {}, catalog: FALLBACK, autonomy: 'edits', exec,
     startTools: host.start, human: headlessHuman(), review: true,
     limits: { ...DEFAULT_LIMITS, gateFixMax: 1, checkTimeoutMs: 20_000, ...limits },
     turnTimeoutMs: 20_000, taskTimeoutMs: 90_000, signal: new AbortController().signal,
@@ -106,7 +107,7 @@ const planThenFinish = (plan: PlanSpec, wakes: string[] = [], atWake?: Script): 
 };
 
 test('a passing review lets the child merge and its report says it was reviewed', async () => {
-  setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-route' });
+  setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-route' }, catalogWith(['gpt-route']));
   const wakes: string[] = [];
   const toolsets: (string | undefined)[] = [];
   const h = harness({
@@ -167,7 +168,7 @@ test('--no-review and roles with review off skip it', async () => {
 
 test('a single-vendor task reviews with the same vendor', async () => {
   // The route of the review role names a vendor the task does not use: its model is not taken.
-  setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-route' });
+  setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-route' }, catalogWith(['gpt-route']));
   // A role that names an unavailable review vendor falls back too, with one notice for the role.
   saveRole(db, { ...BUILTIN_ROLES[0]!, name: 'solo-dev', title: 'Solo', writablePaths: ['*.txt'],
     review: { enabled: true, vendor: 'codex', role: 'reviewer' } });

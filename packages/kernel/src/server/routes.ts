@@ -109,7 +109,7 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
       return handleMemoryRoute({ db, runner: deps.runner, cards: deps.cards, repoPath: deps.repoPath }, req, seg);
     }
     if (a === 'roles' || a === 'routes') {
-      const r = handleRolesRoute(db, req);
+      const r = await handleRolesRoute(db, req, catalog);
       if (r) return r;
     }
     if (a === 'reviews' || (a === 'tasks' && b === 'reviews')) {

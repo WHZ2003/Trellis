@@ -28,8 +28,13 @@ export function parseMemoryModelFlag(raw: string | undefined): DrafterModel | un
   try { return parseMemoryModel(raw); } catch (e) { throw new UsageError(`--memory-model: ${e instanceof Error ? e.message : String(e)}`); }
 }
 
-/** Graph-mode settings; `RunArgs.timeoutMin` is then the timeout of each single turn. */
+/**
+ * Graph-mode settings; `RunArgs.timeoutMin` is then the timeout of each single turn. `models` and `efforts` are only
+ * checked for their vendor here; the catalog check comes before the task starts (`checkGraphSettings`).
+ */
 export interface GraphArgs { master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
+  /** `--claude-effort` / `--codex-effort`; left out when neither is given. */
+  efforts?: Partial<Record<Vendor, string>>;
   maxParallel: number; gateFixMax: number; taskTimeoutMin: number; sessions: SessionsMode;
   /** Cross-vendor review of the nodes that write code (§10); false with `--no-review`. */
   review: boolean;
@@ -49,6 +54,7 @@ export const USAGE = `Usage:
                   [--timeout-min N] [--data-dir D] [--out <file>] [--no-human]
   trellis run --task <file> --repo <dir> --mode graph [--no-human] [--no-review]
                   [--master claude|codex] [--vendors claude,codex] [--claude-model M] [--codex-model M]
+                  [--claude-effort E] [--codex-effort E]
                   [--max-parallel 1-8] [--gate-fix-max 0-5] [--task-timeout-min N] [--timeout-min N (per turn)]
                   [--autonomy edits|full] [--data-dir D] [--out <file>] [--sessions persistent|per-turn]
                   [--memory-model claude|codex|<vendor>:<model>] [--max-depth 1-3]
@@ -72,8 +78,8 @@ Exit codes (trellis run):
 const MAX_TIMEOUT_MIN = 35791;
 const MODES: readonly RunMode[] = ['single-claude', 'single-codex', 'graph'];
 export const VENDORS: readonly Vendor[] = ['claude', 'codex'];
-const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'max-parallel', 'gate-fix-max', 'task-timeout-min', 'sessions', 'memory-model',
-  'max-depth'] as const;
+const GRAPH_FLAGS = ['master', 'vendors', 'claude-model', 'codex-model', 'claude-effort', 'codex-effort', 'max-parallel', 'gate-fix-max',
+  'task-timeout-min', 'sessions', 'memory-model', 'max-depth'] as const;
 
 type Values = Record<string, string | boolean | undefined>;
 const str = (values: Values, name: string): string | undefined => {
@@ -154,13 +160,18 @@ function parseGraphArgs(values: Values): GraphArgs {
     vendors = [...new Set(list)];
   }
   if (!vendors.includes(master)) throw new UsageError(`--vendors must include the master vendor (${master})`);
-  const models: Partial<Record<Vendor, string>> = {};
-  for (const v of VENDORS) {
-    const m = str(values, `${v}-model`);
-    if (m === undefined) continue;
-    if (!vendors.includes(v)) throw new UsageError(`--${v}-model needs ${v} in --vendors`);
-    models[v] = m;
-  }
+  const perVendor = (what: 'model' | 'effort'): Partial<Record<Vendor, string>> => {
+    const out: Partial<Record<Vendor, string>> = {};
+    for (const v of VENDORS) {
+      const m = str(values, `${v}-${what}`);
+      if (m === undefined) continue;
+      if (!vendors.includes(v)) throw new UsageError(`--${v}-${what} needs ${v} in --vendors`);
+      out[v] = m;
+    }
+    return out;
+  };
+  const models = perVendor('model');
+  const efforts = perVendor('effort');
   const maxParallel = intFlag(values, 'max-parallel', 1, 8, 2);
   const gateFixMax = intFlag(values, 'gate-fix-max', 0, 5, 2);
   let taskTimeoutMin = 480;
@@ -173,8 +184,9 @@ function parseGraphArgs(values: Values): GraphArgs {
   }
   const memoryModel = parseMemoryModelFlag(str(values, 'memory-model'));
   const maxDepth = str(values, 'max-depth') === undefined ? undefined : intFlag(values, 'max-depth', 1, 3, 1);
-  return { master, vendors, models, maxParallel, gateFixMax, taskTimeoutMin, sessions: parseSessions(str(values, 'sessions')),
-    review: values['no-review'] !== true, ...(memoryModel ? { memoryModel } : {}), ...(maxDepth === undefined ? {} : { maxDepth }) };
+  return { master, vendors, models, ...(Object.keys(efforts).length > 0 ? { efforts } : {}), maxParallel, gateFixMax, taskTimeoutMin,
+    sessions: parseSessions(str(values, 'sessions')), review: values['no-review'] !== true, ...(memoryModel ? { memoryModel } : {}),
+    ...(maxDepth === undefined ? {} : { maxDepth }) };
 }
 
 /** Resolves every path argument against cwd so no relative path leaks into a child process or the DB. */

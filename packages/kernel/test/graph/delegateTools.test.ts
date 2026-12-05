@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import type { NodeKind, NodeRecord } from '../../src/core/types.js';
 import { headlessHuman, type ApprovalKind, type HumanChannel } from '../../src/graph/human.js';
 import { HumanFlow, type HumanEvent } from '../../src/graph/humanFlow.js';
@@ -57,7 +58,7 @@ const childrenOf = (id: string): NodeRecord[] => listNodes(db, taskId).filter((n
 function handlers(o: { human?: HumanChannel; flow?: HumanFlow; limits?: Partial<GraphLimits> } = {}): ToolHandlers {
   const ctx: HandlerContext = {
     db, taskId, masterId: master.id, human: o.human ?? headlessHuman(), limits: { ...DEFAULT_LIMITS, maxDepth: 2, ...o.limits },
-    masterVendor: 'claude', vendors: ['claude', 'codex'], models: {}, parents,
+    masterVendor: 'claude', vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, parents,
     isDelegating: (id) => parents.get(id)?.root === false,
     signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: o.flow ?? null, notice: () => {},
   };

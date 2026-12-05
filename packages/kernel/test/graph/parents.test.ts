@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import { headlessHuman } from '../../src/graph/human.js';
 import { DEFAULT_LIMITS } from '../../src/graph/scheduler.js';
 import { openDb } from '../../src/store/db.js';
@@ -44,7 +45,7 @@ describe('Parents', () => {
     const taskId = createTask(db, { title: 't', description: 'd', repoPath: tmp, mode: 'graph' }).id;
     createNode(db, { taskId, parentId: null, role: 'worker', vendor: 'claude', model: null, brief: 'b', cwd: tmp });
     const ctx: HandlerContext = {
-      db, taskId, masterId: 'a', human: headlessHuman(), limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
+      db, taskId, masterId: 'a', human: headlessHuman(), limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {}, efforts: {}, catalog: FALLBACK,
       parents, isDelegating: (id) => parents.get(id)?.root === false,
       signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
     };
@@ -88,7 +89,7 @@ describe('Parents', () => {
     const b = parents.add(lead.id, false);
     const ctx: HandlerContext = {
       db, taskId, masterId: master.id, human: headlessHuman(), limits: { ...DEFAULT_LIMITS, maxDepth: 2, autoMaxDepth: 2 },
-      masterVendor: 'claude', vendors: ['claude'], models: {}, parents, isDelegating: (id) => parents.get(id)?.root === false,
+      masterVendor: 'claude', vendors: ['claude'], models: {}, efforts: {}, catalog: FALLBACK, parents, isDelegating: (id) => parents.get(id)?.root === false,
       signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
     };
     const h = createToolHandlers(ctx);
@@ -126,7 +127,7 @@ describe('Parents', () => {
     const child = createNode(db, { taskId, parentId: master.id, role: 'worker', vendor: 'claude', model: null, brief: 'b', cwd: tmp });
     parents.add(master.id, true).round = 3;
     const ctx: HandlerContext = {
-      db, taskId, masterId: master.id, human: headlessHuman(), limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
+      db, taskId, masterId: master.id, human: headlessHuman(), limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {}, efforts: {}, catalog: FALLBACK,
       parents, isDelegating: (id) => parents.get(id)?.root === false,
       signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
     };

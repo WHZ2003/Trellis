@@ -56,6 +56,8 @@ export interface ServeInput {
 export interface Service {
   runner: ReturnType<typeof import('../server/taskRunner.js').createTaskRunner>;
   db: import('../store/db.js').Db; repo: string; dataDir: string;
+  /** The service's one catalog, shared by the task runner and `GET /api/models`. */
+  catalog: import('../models/catalog.js').CatalogSource;
   /** The access link, with the token. */
   link: string;
 }
@@ -70,6 +72,8 @@ export interface ServiceOptions {
   /** Also hears the kernel's notices (the runner stores them on the task's master node in any case). */
   onNotice?: (text: string) => void;
   createRunner?: ServeInput['createRunner']; onDb?: ServeInput['onDb']; printErr: (line: string) => void;
+  /** Internal (tests): the catalog, instead of a new one that fetches Codex's list from `codex app-server`. */
+  catalog?: import('../models/catalog.js').CatalogSource;
 }
 
 /**
@@ -88,10 +92,10 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
   const db = openDb(path.join(opts.dataDir, 'trellis.db'));
   opts.onDb?.(db);
   const drafter = createCliDrafter({ model: opts.memoryModel ?? DEFAULT_DRAFTER_MODEL, scratchDir: path.join(opts.dataDir, 'memory', 'scratch') });
-  const catalog = createModelCatalog();
+  const catalog = opts.catalog ?? createModelCatalog();
   const cards = createCardService({ db, repoPath: opts.repo, drafter });
   const runner = (opts.createRunner ?? createTaskRunner)({
-    db, repoPath: opts.repo, dataDir: opts.dataDir, drafter, cards,
+    db, repoPath: opts.repo, dataDir: opts.dataDir, drafter, cards, catalog,
     ...(opts.turnTimeoutMs !== undefined ? { turnTimeoutMs: opts.turnTimeoutMs } : {}),
     ...(opts.taskTimeoutMs !== undefined ? { taskTimeoutMs: opts.taskTimeoutMs } : {}),
     ...(opts.sessions !== undefined ? { sessions: opts.sessions } : {}),
@@ -104,7 +108,7 @@ export async function withService(opts: ServiceOptions, body: (svc: Service) => 
     server = await startHttpServer({
       db, repoPath: opts.repo, webRoot: opts.webRoot, runner, cards, catalog, ...(opts.port !== undefined ? { port: opts.port } : {}),
     });
-    code = await body({ runner, db, repo: opts.repo, dataDir: opts.dataDir, link: `${server.url}/?t=${server.token}` });
+    code = await body({ runner, db, repo: opts.repo, dataDir: opts.dataDir, catalog, link: `${server.url}/?t=${server.token}` });
   } catch (e) { bodyError = e; }
 
   const failures: unknown[] = [];

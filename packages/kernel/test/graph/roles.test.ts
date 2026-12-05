@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import { catalogWith, FALLBACK } from '../helpers/catalog.js';
 import { headlessHuman } from '../../src/graph/human.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask, type GraphRunInput } from '../../src/graph/orchestrator.js';
@@ -49,7 +50,7 @@ function harness(master: MasterScript, child: (i: TurnInput) => Promise<ScriptRe
   const notices: string[] = [];
   const input: GraphRunInput = {
     db, repoPath: repo.dir, dataDir, taskTitle: 'Demo task', taskText: 'Build the demo.', masterVendor: 'claude',
-    vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec, startTools: host.start, human: headlessHuman(),
+    vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, autonomy: 'edits', review: false, exec, startTools: host.start, human: headlessHuman(),
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000, ...limits },
     turnTimeoutMs: 20_000, taskTimeoutMs: 60_000, signal: new AbortController().signal,
     onControl: (c) => { control = c; }, onNotice: (t) => { notices.push(t); }, ...rest,
@@ -111,7 +112,7 @@ test('the role default commands are in the plan the node is created with', async
 
 test("the route of a node's role picks its vendor and model", async () => {
   saveRole(db, role('qa'));
-  setRoute(db, { role: 'qa', vendor: 'codex', model: 'gpt-x' });
+  setRoute(db, { role: 'qa', vendor: 'codex', model: 'gpt-x' }, catalogWith(['gpt-x']));
   const replies: ToolReply[] = [];
   const h = harness(submitThenFinish({ nodes: [spec('alpha', { role: 'qa' }), spec('beta')] }, replies), writeOwnFile);
   const r = await runGraphTask(h.input);
@@ -122,7 +123,7 @@ test("the route of a node's role picks its vendor and model", async () => {
 
 test('a route to a vendor this task does not use is ignored with one notice', async () => {
   saveRole(db, role('qa'));
-  setRoute(db, { role: 'qa', vendor: 'codex', model: 'gpt-x' });
+  setRoute(db, { role: 'qa', vendor: 'codex', model: 'gpt-x' }, catalogWith(['gpt-x']));
   const replies: ToolReply[] = [];
   const h = harness(submitThenFinish({ nodes: [spec('alpha', { role: 'qa' }), spec('beta', { role: 'qa' })] }, replies), writeOwnFile,
     { vendors: ['claude'] });

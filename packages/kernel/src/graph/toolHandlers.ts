@@ -6,9 +6,11 @@ import type { MemoryRun } from '../memory/service.js';
 import type { ReviewRunner } from '../review/runner.js';
 import { buildCard, getCard, lookup, putCard } from '../registry/store.js';
 import { cleanOwns } from '../registry/globs.js';
-import { listRoles, listRoutes, resolveVendorModel, roleOrDefault } from '../roles/store.js';
+import { effortProblem, modelProblem } from '../models/catalog.js';
+import { listRoles, listRoutes, resolveNodeSettings, roleOrDefault } from '../roles/store.js';
 import type { AgentCard } from '../registry/types.js';
 import { DEFAULT_ROLE } from '../roles/types.js';
+import type { ModelCatalog } from '../server/apiTypes.js';
 import type { Db } from '../store/db.js';
 import { inTransaction } from '../store/changes.js';
 import {
@@ -29,7 +31,10 @@ export type { FinishRequest, ParentState } from './parents.js';
 
 export interface HandlerContext {
   db: Db; taskId: string; masterId: string; human: HumanChannel; limits: GraphLimits;
-  masterVendor: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
+  /** The task's default model and effort per vendor (§5.3). */
+  masterVendor: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>;
+  /** The models and efforts new values (plans, node_add, node_rerun) are checked against. */
+  catalog: ModelCatalog;
   /** The run state of every parent node, one each. */
   parents: Parents;
   /** The node leads a sub-plan of its own (§7.8): it has a parent state and is not the root. */
@@ -183,12 +188,14 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
   const children = currentChildren(nodes, parentId);
   // Review nodes count against no plan limit; their keys stay taken, so a plan node never shares one.
   const work = nodes.filter((n) => n.kind !== 'review');
+  const routes = listRoutes(ctx.db);
   const check = validatePlan(plan, {
     parentDepth: nodes.find((n) => n.id === parentId)!.depth,
     existingKeys: keysOf(nodes), dependableKeys: keysOf(children),
     existingChildCount: children.length, existingNodeCount: work.length,
     limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: ctx.vendors },
     roles: listRoles(ctx.db).map((r) => r.name),
+    catalog: ctx.catalog, vendorFor: (role) => resolveNodeSettings({ role }, routes, ctx).vendor,
   });
   if (check.ok) return { ok: true, nodes: work, children: children.length };
   const what = tool === 'plan_submit' ? 'The plan was' : 'The new nodes were';
@@ -399,7 +406,7 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
     const idByKey = new Map(currentChildren(existing, parentId).flatMap((n) => (n.key ? [[n.key, n.id] as [string, string]] : [])));
     const created = plan.nodes.map((spec) => {
       const roleName = spec.role ?? DEFAULT_ROLE;
-      const { vendor, model, ignoredRoute } = resolveVendorModel({ ...spec, role: roleName }, listRoutes(db), ctx);
+      const { vendor, model, effort, ignoredRoute } = resolveNodeSettings({ ...spec, role: roleName }, listRoutes(db), ctx);
       if (ignoredRoute && !(ctx.toldRoutes ??= new Set()).has(roleName)) {
         ctx.toldRoutes.add(roleName);
         ctx.notice(`the route of role "${roleName}" points to ${ignoredRoute.vendor}, which this task does not use; it is ignored and the node runs on ${vendor}`);
@@ -408,7 +415,7 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
       const { role } = roleOrDefault(db, roleName);
       const owns = cleanOwns(spec.owns);
       const node = createNode(db, {
-        taskId, parentId, role: roleName, vendor, model,
+        taskId, parentId, role: roleName, vendor, model, effort,
         brief: renderBrief(spec, siblings, process.platform, role), cwd: '',
         key: spec.key, title: spec.title, depth, readOnly: spec.readOnly ?? false, doneCommands: spec.doneCommands, owns,
         mayDelegate: spec.mayDelegate === true,
@@ -477,13 +484,13 @@ const isReply = (x: NodeRecord | ToolReply): x is ToolReply => 'ok' in x;
 
 /**
  * Runs a failed, done or canceled child again as a new version (approval required): same key, a new branch from the
- * parent's current commit, optionally another vendor or model, and optionally new check commands (checked by the
- * plan rule). Dependents that have not started wait for the new version; the user is told that dependents which
- * already started or finished may be stale. With a person deciding (R9), the call returns at once and the decision
- * reaches the master as its next turn.
+ * parent's current commit, optionally another vendor, model or effort (checked against the catalog), and optionally new
+ * check commands (checked by the plan rule). Dependents that have not started wait for the new version; the user is
+ * told that dependents which already started or finished may be stale. With a person deciding (R9), the call returns
+ * at once and the decision reaches the master as its next turn.
  */
 async function nodeRerun(ctx: HandlerContext, nodeId: string,
-  a: { key: string; vendor?: Vendor; model?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply> {
+  a: { key: string; vendor?: Vendor; model?: string; effort?: string; note?: string; doneCommands?: string[] }): Promise<ToolReply> {
   const { db } = ctx;
   const state = ctx.parents.get(nodeId);
   const closed = state && sealed(state);
@@ -494,16 +501,23 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
   const old = rerunTarget(ctx, nodeId, a.key);
   if (isReply(old)) return old;
   if (!state) return noChild(a.key);
-  if (a.doneCommands !== undefined) {
-    const errors = doneCommandsErrors(`Node "${a.key}"`, old.readOnly, a.doneCommands);
-    if (errors.length > 0) {
-      return { ok: false, text: ['The rerun was rejected. Fix these problems and call node_rerun again:', ...errors.map((e) => `- ${e}`)].join('\n') };
-    }
-  }
   const vendor = a.vendor ?? old.vendor;
   const model = a.model ?? (a.vendor !== undefined && a.vendor !== old.vendor ? ctx.models[a.vendor] ?? null : old.model);
+  const effort = nextEffort(ctx, old, vendor, a.effort);
+  const label = `Node "${a.key}"`;
+  // New values are checked against the catalog (D7); the effort against the model the new version runs with.
+  const modelErr = a.model === undefined || vendor === 'fake' ? null : modelProblem(ctx.catalog, vendor, a.model);
+  const effortErr = a.effort === undefined || vendor === 'fake' ? null : effortProblem(ctx.catalog, vendor, modelErr ? null : model, a.effort);
+  const errors = [
+    ...(a.doneCommands === undefined ? [] : doneCommandsErrors(label, old.readOnly, a.doneCommands)),
+    ...[modelErr, effortErr].flatMap((p) => (p === null ? [] : [`${label}: ${p}`])),
+  ];
+  if (errors.length > 0) {
+    return { ok: false, text: ['The rerun was rejected. Fix these problems and call node_rerun again:', ...errors.map((e) => `- ${e}`)].join('\n') };
+  }
   const checks = a.doneCommands === undefined ? '' : `; new check commands: ${a.doneCommands.length > 0 ? a.doneCommands.map((c) => `\`${c}\``).join(', ') : 'none'}`;
-  const detail = `Rerun ${a.key} (version ${old.version} ${old.status}) as version ${old.version + 1} on ${vendor}${model ? ` (${model})` : ''}${checks}${a.note ? `: ${a.note}` : ''}`;
+  const settings = [...(model ? [model] : []), ...(effort ? [`effort ${effort}`] : [])].join(', ');
+  const detail = `Rerun ${a.key} (version ${old.version} ${old.status}) as version ${old.version + 1} on ${vendor}${settings ? ` (${settings})` : ''}${checks}${a.note ? `: ${a.note}` : ''}`;
   /** After the approval: the target is checked again, then the new version is made (`fresh`: during the turn). */
   const apply = (fresh: boolean): ToolReply => {
     const late = sealed(state);
@@ -511,7 +525,7 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
     const again = rerunTarget(ctx, nodeId, a.key);
     if (isReply(again)) return again;
     if (again.id !== old.id) return { ok: false, text: `node ${a.key} changed while the rerun was waiting for approval; check it again` };
-    const next = rerunChild(ctx, old, { vendor, model, note: a.note, doneCommands: a.doneCommands, from: 'parent' }, fresh);
+    const next = rerunChild(ctx, old, { vendor, model, effort, note: a.note, doneCommands: a.doneCommands, from: 'parent' }, fresh);
     return { ok: true, text: `Node ${a.key} runs again as version ${next.version} ${fresh ? 'after your turn ends' : 'now'}; you will be woken with its report.` };
   };
   if (ctx.flow) {
@@ -531,9 +545,21 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
   return apply(true);
 }
 
+/**
+ * The effort of a node's new version on `vendor`: `effort` when given; else, on another vendor than the old version's,
+ * that vendor's task default (the old vendor's effort may mean nothing there); else the old version's.
+ */
+function nextEffort(ctx: HandlerContext, old: NodeRecord, vendor: Vendor | 'fake', effort: string | null | undefined): string | null {
+  if (effort !== undefined) return effort;
+  if (vendor === old.vendor) return old.effort;
+  return vendor === 'fake' ? null : ctx.efforts[vendor] ?? null;
+}
+
 /** A new version of a node: what changes from the old one. */
 export interface RerunChanges {
   vendor: Vendor | 'fake'; model: string | null; note: string | undefined;
+  /** The new version's effort; undefined: the task default on another vendor, else the old version's (`nextEffort`). */
+  effort?: string | null | undefined;
   /** Replace the old version's check commands; undefined keeps them. */
   doneCommands: string[] | undefined;
   /** Who reruns it: the note (and the brief) are tagged as theirs. */
@@ -565,13 +591,14 @@ export function rerunChild(ctx: HandlerContext, old: NodeRecord, changes: RerunC
 function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges, fresh: boolean): NodeRecord {
   const { db, taskId } = ctx;
   const { vendor, model } = changes;
+  const effort = nextEffort(ctx, old, vendor, changes.effort);
   return inTransaction(db, (): NodeRecord => {
     const nodes = listNodes(db, taskId);
     const superseded = supersededIds(nodes);
     // A review node may share a key with a work node (`<key>-review`): a dependency only ever names a work node.
     const latest = new Map(nodes.filter((n) => n.key && n.kind !== 'review' && !superseded.has(n.id)).map((n) => [n.key, n.id]));
     const created = createNode(db, {
-      taskId, parentId: old.parentId, role: changes.role ?? old.role, vendor, model, brief: rerunBrief(old, changes, roleChange(db, old, changes)), cwd: '',
+      taskId, parentId: old.parentId, role: changes.role ?? old.role, vendor, model, effort, brief: rerunBrief(old, changes, roleChange(db, old, changes)), cwd: '',
       key: old.key ?? undefined, title: old.title, depth: old.depth, readOnly: old.readOnly,
       doneCommands: changes.doneCommands ?? old.doneCommands, version: old.version + 1, supersedes: old.id, owns: old.owns,
       mayDelegate: old.mayDelegate,

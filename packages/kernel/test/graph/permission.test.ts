@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import { headlessHuman, TurnScopes, type HumanChannel } from '../../src/graph/human.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import { runGraphTask } from '../../src/graph/orchestrator.js';
@@ -56,7 +57,7 @@ const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
 
 function handlers(human: HumanChannel, turn: AbortSignal = new AbortController().signal) {
   const ctx: HandlerContext = {
-    db, taskId, masterId: nodeId, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
+    db, taskId, masterId: nodeId, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {}, efforts: {}, catalog: FALLBACK,
     parents: parentsOf(nodeId, false), isDelegating: () => false,
     signal: new AbortController().signal, turnSignal: () => turn, flow: null, notice: () => {},
   };
@@ -168,7 +169,7 @@ async function codexGraph(human: HumanChannel, child: (i: TurnInput) => Promise<
   });
   const run = runGraphTask({
     db, repoPath: repo.dir, dataDir: path.join(tmp, 'data'), taskTitle: 'Demo task', taskText: 'Build the demo.',
-    masterVendor: 'codex', vendors: ['claude', 'codex'], models: {}, autonomy: 'edits', review: false, exec, startTools: host.start, human,
+    masterVendor: 'codex', vendors: ['claude', 'codex'], models: {}, efforts: {}, catalog: FALLBACK, autonomy: 'edits', review: false, exec, startTools: host.start, human,
     limits: { ...DEFAULT_LIMITS, gateFixMax: 0, checkTimeoutMs: 20_000 }, turnTimeoutMs: 20_000, taskTimeoutMs: 60_000,
     signal: new AbortController().signal,
   });
@@ -220,7 +221,7 @@ test('the turn ending expires a pending Codex approval and the node returns to r
     run: async () => {
       const ctx: HandlerContext = {
         db, taskId, masterId: nodeId, human: ch, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude', 'codex'],
-        models: {}, parents: parentsOf(nodeId, true), isDelegating: () => false,
+        models: {}, efforts: {}, catalog: FALLBACK, parents: parentsOf(nodeId, true), isDelegating: () => false,
         signal: new AbortController().signal, turnSignal: (id) => scopes.signal(id), flow: null, notice: () => {},
       };
       pending = askPermission(ctx, codex.id, CODEX_ASK.detail, new AbortController().signal);

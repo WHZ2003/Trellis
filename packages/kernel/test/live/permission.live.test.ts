@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { expect, test } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import { claudeAdapter } from '../../src/adapters/claude/index.js';
 import type { AgentEvent } from '../../src/core/types.js';
 import type { ApprovalKind, HumanChannel, HumanContext } from '../../src/graph/human.js';
@@ -32,7 +33,7 @@ async function permissionCase(approve: boolean): Promise<{ asks: { kind: Approva
   const node = createNode(db, { taskId, parentId: null, role: 'worker', vendor: 'claude', model: null, brief: 'b', cwd });
   for (const s of ['approved', 'queued', 'running'] as const) transitionNode(db, node.id, s);
   const real = createToolHandlers({
-    db, taskId, masterId: node.id, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
+    db, taskId, masterId: node.id, human, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {}, efforts: {}, catalog: FALLBACK,
     parents: (() => { const p = new Parents(); p.add(node.id, true); return p; })(), isDelegating: () => false,
     signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
   });

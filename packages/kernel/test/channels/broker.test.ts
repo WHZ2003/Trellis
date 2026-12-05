@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { FALLBACK } from '../helpers/catalog.js';
 import type { ForkRequest, ForkResult, ForkRunner } from '../../src/adapters/fork.js';
 import { ASK_LIMITS, ChannelBroker, PendingNotes, type BrokerDeps } from '../../src/channels/broker.js';
 import { listAsks } from '../../src/channels/store.js';
@@ -234,7 +235,7 @@ describe('channel_ask', () => {
     const h = harness(okFork(), { steer: 'no_turn' });
     await h.broker.ask(asker.id, { to: 'auth', question: 'Again?' });
     const handlers = createToolHandlers({
-      db, taskId, masterId: asker.id, human: { headless: true } as never, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {},
+      db, taskId, masterId: asker.id, human: { headless: true } as never, limits: DEFAULT_LIMITS, masterVendor: 'claude', vendors: ['claude'], models: {}, efforts: {}, catalog: FALLBACK,
       parents: {} as never, isDelegating: () => false, signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
       channels: h.broker, notes: h.notes,
     } as HandlerContext);

@@ -8,7 +8,8 @@ export interface Role {
 }
 /** A role as listed: `builtin` for the two that always exist, `customized` when a built-in has been edited. */
 export interface RoleView extends Role { builtin: boolean; customized: boolean }
-export interface Route { role: string; vendor: Vendor; model: string | null }
+/** A role's vendor, model and reasoning effort; a null model or effort is not set (the task's default applies). */
+export interface Route { role: string; vendor: Vendor; model: string | null; effort: string | null }
 
 export const ROLE_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 export const DEFAULT_ROLE = 'general-engineer';

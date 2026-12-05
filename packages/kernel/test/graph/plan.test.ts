@@ -1,9 +1,11 @@
 import { expect, test } from 'vitest';
-import { validatePlan, type PlanSpec } from '../../src/graph/plan.js';
+import { validatePlan, type PlanContext, type PlanSpec } from '../../src/graph/plan.js';
+import type { Vendor } from '../../src/core/types.js';
+import { catalogWith, codexModel, FALLBACK } from '../helpers/catalog.js';
 
 const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
-const ctx = { parentDepth: 0, existingKeys: [] as string[], dependableKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1, roles: ['general-engineer', 'reviewer'],
-  limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const } };
+const ctx: PlanContext = { parentDepth: 0, existingKeys: [] as string[], dependableKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1, roles: ['general-engineer', 'reviewer'],
+  limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const }, catalog: FALLBACK, vendorFor: () => 'claude' };
 
 test('accepts a minimal valid plan', () => {
   expect(validatePlan({ nodes: [base] }, ctx)).toEqual({ ok: true });
@@ -118,4 +120,50 @@ test('mayDelegate is refused on read-only nodes and where sub-nodes would exceed
   expect(validatePlan({ nodes: [{ ...base, mayDelegate: true }] }, { ...two, parentDepth: 1, limits: { ...two.limits, maxDepth: 3 } }))
     .toEqual({ ok: true });
   expect(errors({ nodes: [{ ...base, mayDelegate: 'yes' }] })).toEqual(['node "api": mayDelegate must be true or false.']);
+});
+
+const errorsOf = (plan: unknown, c: PlanContext): string[] => {
+  const r = validatePlan(plan as PlanSpec, c);
+  return r.ok ? [] : r.errors;
+};
+
+test('a plan with an unknown model or an effort the vendor (or the codex model) does not support is refused with the allowed values', () => {
+  const cat = { ...ctx, catalog: catalogWith([codexModel('gpt-a', ['low', 'high']), codexModel('gpt-b', ['medium'])], ['low', 'medium']) };
+  // Offered values pass.
+  expect(validatePlan({ nodes: [{ ...base, vendor: 'claude', model: 'opus', effort: 'max' }] }, cat)).toEqual({ ok: true });
+  expect(validatePlan({ nodes: [{ ...base, vendor: 'codex', model: 'gpt-a', effort: 'high' }] }, cat)).toEqual({ ok: true });
+  expect(validatePlan({ nodes: [{ ...base, vendor: 'codex', effort: 'medium' }] }, cat)).toEqual({ ok: true });
+  expect(errorsOf({ nodes: [{ ...base, vendor: 'claude', model: 'gpt-a' }] }, cat))
+    .toEqual(['Node "api": model "gpt-a" is not available on claude; use one of: fable, opus, sonnet, haiku, or leave it out.']);
+  expect(errorsOf({ nodes: [{ ...base, vendor: 'claude', effort: 'turbo' }] }, cat))
+    .toEqual(['Node "api": effort "turbo" is not supported by claude; use one of: low, medium, high, xhigh, max, or leave it out.']);
+  // The codex model's own efforts: gpt-a has no medium.
+  expect(errorsOf({ nodes: [{ ...base, vendor: 'codex', model: 'gpt-a', effort: 'medium' }] }, cat))
+    .toEqual(['Node "api": effort "medium" is not supported by codex model "gpt-a"; use one of: low, high, or leave it out.']);
+  // Without a model, the efforts of codex's default model.
+  expect(errorsOf({ nodes: [{ ...base, vendor: 'codex', effort: 'high' }] }, cat))
+    .toEqual(['Node "api": effort "high" is not supported by codex; use one of: low, medium, or leave it out.']);
+  // Codex's list could not be fetched: only the default model, with the fallback efforts.
+  expect(errorsOf({ nodes: [{ ...base, vendor: 'codex', model: 'gpt-a', effort: 'xhigh' }] }, ctx)).toEqual([
+    'Node "api": model "gpt-a" is not available on codex; use one of: none (only the default), or leave it out.',
+    'Node "api": effort "xhigh" is not supported by codex; use one of: low, medium, high, or leave it out.',
+  ]);
+  expect(errorsOf({ nodes: [{ ...base, effort: 7 }] }, cat)).toEqual(['node "api": effort must be a text.']);
+  // A vendor the task does not use is reported once, as before, without a model or effort error on top.
+  expect(errorsOf({ nodes: [{ ...base, vendor: 'codex', model: 'nope' }] }, { ...cat, limits: { ...cat.limits, vendors: ['claude'] } }))
+    .toEqual(['Node "api" uses vendor "codex", which is not available; use one of: claude.']);
+});
+
+test('a plan node with an effort but no vendor is checked against the vendor it will run on', () => {
+  const asked: string[] = [];
+  const vendorFor = (role: string): Vendor => { asked.push(role); return role === 'reviewer' ? 'codex' : 'claude'; };
+  const c = { ...ctx, vendorFor };
+  // The reviewer role runs on codex (its route, D8): xhigh is not a codex effort there.
+  expect(errorsOf({ nodes: [{ ...base, role: 'reviewer', effort: 'xhigh' }] }, c))
+    .toEqual(['Node "api": effort "xhigh" is not supported by codex; use one of: low, medium, high, or leave it out.']);
+  // A node without a role runs as general-engineer, here on claude, where xhigh is offered; so is a model.
+  expect(validatePlan({ nodes: [{ ...base, effort: 'xhigh', model: 'sonnet' }] }, c)).toEqual({ ok: true });
+  expect(asked).toEqual(['reviewer', 'general-engineer']);
+  // A node that names its vendor is checked against it, whatever its role's vendor.
+  expect(validatePlan({ nodes: [{ ...base, role: 'reviewer', vendor: 'claude', effort: 'xhigh' }] }, c)).toEqual({ ok: true });
 });
