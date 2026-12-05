@@ -44,8 +44,9 @@ const api = (diff: DiffView = { text: '', truncated: false }) => ({
   getEvents: vi.fn(emptyPage), getDiff: vi.fn(async () => diff), getNodeMemory: vi.fn(async () => ({ reads: [], written: [], cards: [] })),
   roles: vi.fn(async (): Promise<{ roles: RoleView[]; routes: Route[] }> => ({
     roles: [
-      { name: 'general-engineer', title: '通用工程师', description: '', writablePaths: [], maxAutonomy: 'full' as const, doneCommands: [], review: { enabled: true, vendor: 'other' as const, role: 'reviewer' }, builtin: true, customized: false },
-      { name: 'reviewer', title: '审查者', description: '', writablePaths: [], maxAutonomy: 'edits' as const, doneCommands: [], review: { enabled: false, vendor: 'other' as const, role: 'reviewer' }, builtin: true, customized: false },
+      { name: 'orchestrator', title: '主控', description: '', writablePaths: [], maxAutonomy: 'full' as const, doneCommands: [], review: { enabled: false, vendor: 'other' as const, role: 'reviewer' }, builtin: true, customized: false, master: true },
+      { name: 'general-engineer', title: '通用工程师', description: '', writablePaths: [], maxAutonomy: 'full' as const, doneCommands: [], review: { enabled: true, vendor: 'other' as const, role: 'reviewer' }, builtin: true, customized: false, master: false },
+      { name: 'reviewer', title: '审查者', description: '', writablePaths: [], maxAutonomy: 'edits' as const, doneCommands: [], review: { enabled: false, vendor: 'other' as const, role: 'reviewer' }, builtin: true, customized: false, master: false },
     ],
     routes: [],
   })),
@@ -149,6 +150,21 @@ test("the node panel's role is a select of library roles that keeps an unknown c
   expect(role.value).toBe('worker');
   fireEvent.change(role, { target: { value: 'reviewer' } });
   expect(role.value).toBe('reviewer');
+});
+
+test("the master's role picker is locked and shows 主控", async () => {
+  const m = node({ id: 'm', key: 'm', title: '主控节点', parentId: null, depth: 0, role: 'orchestrator', vendor: 'claude', model: null });
+  render(<NodePanel api={api()} snapshot={snapshot([m])} selectedId="m" pin={noPin} />);
+  const role = screen.getByLabelText(S.panel.role) as HTMLSelectElement;
+  await waitFor(() => expect(Array.from(role.options).map((o) => o.textContent)).toEqual(['主控']));
+  expect(role.disabled).toBe(true);
+  expect(role.value).toBe('orchestrator');
+});
+
+test("a worker's role picker does not offer 主控", async () => {
+  render(<NodePanel api={api()} snapshot={snapshot([master, node()])} selectedId="n1" pin={noPin} />);
+  await screen.findByRole('option', { name: '审查者' });
+  expect(screen.queryByRole('option', { name: '主控' })).toBeNull();
 });
 
 test('the diff is fetched only while the changes tab is visible, also on event pings', async () => {

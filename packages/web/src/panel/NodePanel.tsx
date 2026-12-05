@@ -62,9 +62,15 @@ function NodeColumn(props: {
         </div>
         <div className="node-controls">
           <label className="field"><span>{S.panel.role}</span>
-            <select value={draft.role} disabled={locked} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
-              {!library.some((r) => r.name === node.role) && <option value={node.role}>{library.length === 0 ? node.role : S.panel.roleDeleted(node.role)}</option>}
-              {library.map((r) => <option key={r.name} value={r.name}>{r.title}</option>)}
+            <select value={draft.role} disabled={locked || node.parentId === null} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
+              {node.parentId === null
+                ? <option value={node.role}>{library.find((r) => r.name === node.role)?.title ?? node.role}</option>
+                : (
+                  <>
+                    {!library.some((r) => r.name === node.role) && <option value={node.role}>{library.length === 0 ? node.role : S.panel.roleDeleted(node.role)}</option>}
+                    {library.filter((r) => !r.master).map((r) => <option key={r.name} value={r.name}>{r.title}</option>)}
+                  </>
+                )}
             </select></label>
           <ModelPicker label={S.panel.model} catalog={catalog} vendors={vendors} disabled={locked} value={{ vendor: draftVendor, model: draft.model }}
             onChange={(c) => setDraft({ ...draft, vendor: c.vendor ?? draft.vendor, model: c.model, effort: keepEffort(catalog, c.vendor, c.model, draft.effort) })} />

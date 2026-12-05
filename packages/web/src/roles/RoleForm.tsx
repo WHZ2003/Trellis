@@ -34,6 +34,8 @@ export function RoleForm(props: { api: RoleFormApi; role: RoleView | null; route
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const master = role?.master === true;
+
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     const roleName = role?.name ?? name.trim();
@@ -64,13 +66,15 @@ export function RoleForm(props: { api: RoleFormApi; role: RoleView | null; route
       )}
       <label className="field"><span>{R.field.title}</span>
         <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-      <label className="field"><span>{R.field.description}</span>
+      <label className="field"><span>{master ? R.field.planning : R.field.description}</span>
         <textarea rows={4} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+      {master && <p className="muted">{R.masterHint}</p>}
       <div className="field-row">
         <ModelPicker label={R.field.vendor} catalog={catalog} vendors={VENDORS} allowUnset unsetLabel={R.noVendor} value={{ vendor, model }}
           onChange={(c) => { setVendor(c.vendor); setModel(c.model); setEffort(c.vendor === null ? null : keepEffort(catalog, c.vendor, c.model, effort)); }} />
         <EffortPicker label={R.field.effort} catalog={catalog} vendor={vendor} model={model} value={effort} onChange={setEffort} />
       </div>
+      {!master && <>
       <label className="field"><span>{R.field.writablePaths}</span>
         <textarea rows={3} value={paths} onChange={(e) => setPaths(e.target.value)} /></label>
       <label className="field"><span>{R.field.maxAutonomy}</span>
@@ -91,6 +95,7 @@ export function RoleForm(props: { api: RoleFormApi; role: RoleView | null; route
           <input type="text" list="role-names" value={reviewRole} onChange={(e) => setReviewRole(e.target.value)} />
           <datalist id="role-names">{props.roleNames.map((n) => <option key={n} value={n} />)}</datalist></label>
       </div>
+      </>}
       {error !== null && <p className="notice notice-error" role="alert">{R.saveFailed(error)}</p>}
       <div className="form-actions">
         <button type="button" className="btn" onClick={props.onDone}>{R.cancel}</button>

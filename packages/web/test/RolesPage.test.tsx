@@ -11,7 +11,10 @@ const R = S.rolesPage;
 
 const role = (over: Partial<RoleView> = {}): RoleView => ({
   name: 'general-engineer', title: '通用工程师', description: '写代码', writablePaths: [], maxAutonomy: 'full', doneCommands: [],
-  review: { enabled: true, vendor: 'other', role: 'reviewer' }, builtin: true, customized: false, ...over,
+  review: { enabled: true, vendor: 'other', role: 'reviewer' }, builtin: true, customized: false, master: false, ...over,
+});
+const masterRole = (): RoleView => role({
+  name: 'orchestrator', title: '主控', description: '先拆任务', builtin: true, master: true, review: { enabled: false, vendor: 'other', role: 'reviewer' },
 });
 const custom = (): RoleView => role({
   name: 'frontend', title: '前端', description: '做界面', writablePaths: ['web/**'], maxAutonomy: 'edits', doneCommands: ['npm test'],
@@ -160,4 +163,41 @@ test('role form: the route picker with 不设路由, and setRoute sends the effo
   fireEvent.change(screen.getByLabelText(R.field.vendor), { target: { value: 'claude|' } });
   fireEvent.click(screen.getByRole('button', { name: R.save }));
   await waitFor(() => expect(api.setRoute).toHaveBeenCalledWith('general-engineer', { vendor: 'claude', model: null, effort: null }));
+});
+
+test("the master card's form shows only title, planning instructions and route", async () => {
+  const { api } = setup(makeApi({
+    roles: vi.fn(async () => ({ roles: [masterRole(), role(), custom()], routes: [] })),
+  }));
+  await screen.findByText('orchestrator', { selector: 'td' });
+  fireEvent.click(within(rowOf('orchestrator')).getByRole('button', { name: R.edit }));
+  expect(screen.getByLabelText(R.field.title)).toBeTruthy();
+  expect(screen.getByLabelText(R.field.planning)).toBeTruthy();
+  expect(screen.getByLabelText(R.field.vendor)).toBeTruthy();
+  expect(screen.getByLabelText(R.field.effort)).toBeTruthy();
+  for (const f of [R.field.writablePaths, R.field.maxAutonomy, R.field.doneCommands, R.field.reviewEnabled, R.field.description, R.field.name]) {
+    expect(screen.queryByLabelText(f)).toBeNull();
+  }
+  expect(screen.getByText(R.masterHint)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(R.field.title), { target: { value: '总控' } });
+  fireEvent.change(screen.getByLabelText(R.field.planning), { target: { value: '先看代码再拆' } });
+  fireEvent.click(screen.getByRole('button', { name: R.save }));
+  await waitFor(() => expect(api.saveRole).toHaveBeenCalledWith('orchestrator', expect.objectContaining({ title: '总控', description: '先看代码再拆' })));
+});
+
+test('the master row shows — for review and offers 恢复默认', async () => {
+  setup(makeApi({ roles: vi.fn(async () => ({ roles: [masterRole(), role()], routes: [] })) }));
+  await screen.findByText('orchestrator', { selector: 'td' });
+  const row = within(rowOf('orchestrator'));
+  expect(row.getByText(R.reviewNone)).toBeTruthy();
+  expect(row.queryByText(R.reviewOff)).toBeNull();
+  expect(row.getByRole('button', { name: R.reset })).toBeTruthy();
+});
+
+test('the review-role suggestions leave out the master role', async () => {
+  setup(makeApi({ roles: vi.fn(async () => ({ roles: [masterRole(), role(), custom()], routes: [] })) }));
+  await screen.findByText('frontend', { selector: 'td' });
+  fireEvent.click(within(rowOf('frontend')).getByRole('button', { name: R.edit }));
+  const values = Array.from(document.querySelectorAll('#role-names option')).map((o) => (o as HTMLOptionElement).value);
+  expect(values).toEqual(['general-engineer', 'frontend']);
 });

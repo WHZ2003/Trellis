@@ -19,7 +19,7 @@ const request = (detail: unknown): HumanRequestView => ({
 });
 const libRole = (name: string, title: string) => ({
   name, title, description: '', writablePaths: [], maxAutonomy: 'full', doneCommands: [],
-  review: { enabled: true, vendor: 'other', role: 'reviewer' }, builtin: false, customized: false,
+  review: { enabled: true, vendor: 'other', role: 'reviewer' }, builtin: false, customized: false, master: false,
 });
 const catalog: ModelCatalog = {
   claude: { models: [{ value: 'opus', label: 'Opus', efforts: ['low', 'high'], defaultEffort: 'high' }, { value: 'haiku', label: 'Haiku', efforts: [], defaultEffort: null }], efforts: ['low', 'medium', 'high'], source: 'builtin' },
@@ -27,7 +27,7 @@ const catalog: ModelCatalog = {
 };
 const mount = (detail: unknown = { plan, estimateUsd: 1.234 }, respond: (id: string, r: unknown) => Promise<unknown> = async () => ({ ok: true })) => {
   const fn = vi.fn(respond);
-  const roles = vi.fn(async () => ({ roles: [libRole('general-engineer', '通用工程师'), libRole('frontend', '前端')], routes: [] }));
+  const roles = vi.fn(async () => ({ roles: [libRole('general-engineer', '通用工程师'), libRole('frontend', '前端'), { ...libRole('orchestrator', '主控'), master: true }], routes: [] }));
   render(<PlanReview api={{ respond: fn, roles, getModels: vi.fn(async () => catalog) } as never} request={request(detail)} vendors={['claude', 'codex']} />);
   return fn;
 };
@@ -321,4 +321,10 @@ test('plan review: after the user picks another model on a vendor-less row, the 
   const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
   expect(nodes[0]).toMatchObject({ vendor: 'claude', model: 'opus', effort: 'low' }); // opus still offers "low"
   expect(nodes[1]).toEqual({ key: 'b', title: 'B', goal: 'g', deliverables: 'd', doneCommands: [], model: 'legacy-x' });
+});
+
+test("the plan's role picker does not offer 主控", async () => {
+  mount();
+  await screen.findAllByRole('option', { name: '前端' });
+  expect(screen.queryByRole('option', { name: '主控' })).toBeNull();
 });

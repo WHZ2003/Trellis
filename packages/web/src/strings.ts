@@ -25,10 +25,12 @@ export const S = {
     formTitle: (name: string): string => `编辑角色：${name}`,
     newFormTitle: '新建角色',
     field: {
-      name: '角色名（小写字母、数字、连字符）', title: '显示名', description: '职责说明', vendor: '路由模型', effort: '路由强度',
+      name: '角色名（小写字母、数字、连字符）', title: '显示名', description: '职责说明', planning: '规划说明', vendor: '路由模型', effort: '路由强度',
       writablePaths: '可写路径（每行一条，留空表示不限）', maxAutonomy: '自主上限', doneCommands: '默认完成标准（每行一条命令）',
       reviewEnabled: '启用审查', reviewVendor: '审查厂商', reviewRole: '审查角色',
     },
+    masterHint: '主节点规划时按这里的说明做；路由的厂商、模型和强度是新任务主节点的默认值。',
+    reviewNone: '—',
     noVendor: '不设路由',
     autonomy: { edits: '可编辑文件（edits）', full: '完全自主（full）' },
     autonomyHint: 'Codex 节点在沙盒里总能运行命令，自主上限对它只影响离开沙盒的操作。',

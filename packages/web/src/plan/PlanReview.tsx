@@ -205,8 +205,8 @@ export function PlanReview(props: {
                   <td>
                     <select aria-label={cell(col.role, n)} value={r.role} disabled={off} onChange={(e) => update(r.uid, { role: e.target.value })}>
                       <option value="">{S.plan.roleDefault}</option>
-                      {r.role !== '' && !library.some((x) => x.name === r.role) && <option value={r.role}>{S.plan.roleUnknown(r.role)}</option>}
-                      {library.map((x) => <option key={x.name} value={x.name}>{x.title}</option>)}
+                      {r.role !== '' && !library.some((x) => x.name === r.role && !x.master) && <option value={r.role}>{S.plan.roleUnknown(r.role)}</option>}
+                      {library.filter((x) => !x.master).map((x) => <option key={x.name} value={x.name}>{x.title}</option>)}
                     </select>
                   </td>
                   <td><input type="text" aria-label={cell(col.ownsPaths, n)} value={r.ownsPaths} disabled={off} onChange={(e) => update(r.uid, { ownsPaths: e.target.value })} /></td>

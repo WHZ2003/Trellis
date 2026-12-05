@@ -59,7 +59,7 @@ export function RolesPage(props: { api: PageApi; onBack(): void }) {
                     <td>{r.name}</td>
                     <td>{r.title}{r.builtin && <> <span className="badge">{R.builtin}</span></>}{r.customized && <> <span className="badge">{R.customized}</span></>}</td>
                     <td>{routeText(routes.find((x) => x.role === r.name))}</td>
-                    <td>{r.review.enabled ? R.reviewOn : R.reviewOff}</td>
+                    <td>{r.master ? R.reviewNone : r.review.enabled ? R.reviewOn : R.reviewOff}</td>
                     <td>
                       <button type="button" className="btn" onClick={() => setEditing(r.name)}>{R.edit}</button>
                       {r.builtin
@@ -77,7 +77,7 @@ export function RolesPage(props: { api: PageApi; onBack(): void }) {
         </div>
         {roles.data !== null && (editing === 'new' || editedRole !== null) && (
           <RoleForm key={editing} api={api} role={editedRole} route={editedRole === null ? null : routes.find((x) => x.role === editedRole.name) ?? null}
-            roleNames={list.map((r) => r.name)} onDone={done} />
+            roleNames={list.filter((r) => !r.master).map((r) => r.name)} onDone={done} />
         )}
 
         <h2 className="page-title">{R.stats.title}</h2>
