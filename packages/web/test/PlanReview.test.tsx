@@ -289,3 +289,35 @@ test('plan review: a row with no model chosen has only the default effort', asyn
   expect(nodes[1]).toMatchObject({ vendor: 'codex' });
   expect(nodes[2]).not.toHaveProperty('vendor');
 });
+
+const vendorless: PlanSpec = {
+  nodes: [
+    { key: 'a', title: 'A', goal: 'g', deliverables: 'd', doneCommands: [], model: 'gpt-5', effort: 'low' },
+    { key: 'b', title: 'B', goal: 'g', deliverables: 'd', doneCommands: [], model: 'legacy-x' },
+  ],
+};
+
+test('plan review: a vendor-less model is shown selected and submitted unchanged when untouched', async () => {
+  const respond = mount({ plan: vendorless, estimateUsd: null });
+  await screen.findAllByRole('option', { name: 'GPT-5' });
+  expect((cell(S.plan.col.model, 1) as unknown as HTMLSelectElement).value).toBe('codex|gpt-5');
+  const custom = cell(S.plan.col.model, 2) as unknown as HTMLSelectElement;
+  expect(within(custom).getByRole('option', { name: S.models.custom('legacy-x') })).toBeTruthy();
+  expect(custom.selectedOptions[0]!.textContent).toBe(S.models.custom('legacy-x'));
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
+  expect(nodes[0]).toEqual({ key: 'a', title: 'A', goal: 'g', deliverables: 'd', doneCommands: [], model: 'gpt-5', effort: 'low' });
+  expect(nodes[1]).toEqual({ key: 'b', title: 'B', goal: 'g', deliverables: 'd', doneCommands: [], model: 'legacy-x' });
+});
+
+test('plan review: after the user picks another model on a vendor-less row, the new vendor and model are submitted', async () => {
+  const respond = mount({ plan: vendorless, estimateUsd: null });
+  await screen.findAllByRole('option', { name: 'GPT-5' });
+  fireEvent.change(cell(S.plan.col.model, 1), { target: { value: 'claude|opus' } });
+  fireEvent.click(btn(S.plan.start));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const nodes = (respond.mock.calls[0]![1] as { plan: PlanSpec }).plan.nodes;
+  expect(nodes[0]).toMatchObject({ vendor: 'claude', model: 'opus', effort: 'low' }); // opus still offers "low"
+  expect(nodes[1]).toEqual({ key: 'b', title: 'B', goal: 'g', deliverables: 'd', doneCommands: [], model: 'legacy-x' });
+});

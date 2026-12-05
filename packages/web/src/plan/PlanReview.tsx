@@ -1,8 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
-import type { HumanRequestView, PlanNodeSpec, PlanSpec, Vendor } from '@trellis/api';
+import type { HumanRequestView, ModelCatalog, PlanNodeSpec, PlanSpec, Vendor } from '@trellis/api';
 import type { Api } from '../api/client';
 import { EffortPicker, ModelPicker } from '../models/ModelPicker';
-import { keepEffort } from '../models/options';
+import { keepEffort, type ModelChoice } from '../models/options';
 import { useModels } from '../models/useModels';
 import { RespondOutcome } from '../requests/RequestCard';
 import { locked, useRespond } from '../requests/useRespond';
@@ -21,6 +21,8 @@ interface Row {
   dependsOn: (number | string)[]; readOnly: boolean; mayDelegate: boolean; vendor: Vendor | null; model: string | null; effort: string | null; role: string;
   /** Comma-separated owned path globs and interface tags. */
   ownsPaths: string; ownsInterfaces: string;
+  /** The plan's own vendor/model/effort; they go back unchanged until the user touches this row's model or effort picker. */
+  orig: { vendor: Vendor | null; model: string | null; effort: string | null }; touched: boolean;
 }
 
 const toRow = (n: PlanNodeSpec, uid: number, uids: Map<string, number>): Row => ({
@@ -28,7 +30,18 @@ const toRow = (n: PlanNodeSpec, uid: number, uids: Map<string, number>): Row => 
   boundaries: n.boundaries ?? '', doneCommands: (n.doneCommands ?? []).join('\n'), dependsOn: (n.dependsOn ?? []).map((k) => uids.get(k) ?? k),
   readOnly: n.readOnly === true, mayDelegate: n.mayDelegate === true, vendor: n.vendor ?? null, model: n.model ?? null, effort: n.effort ?? null, role: n.role ?? '',
   ownsPaths: (n.owns?.paths ?? []).join(', '), ownsInterfaces: (n.owns?.interfaces ?? []).join(', '),
+  orig: { vendor: n.vendor ?? null, model: n.model ?? null, effort: n.effort ?? null }, touched: false,
 });
+
+/**
+ * What the model picker shows for a row. A model with no vendor (the task decides the vendor) shows under the CLI whose
+ * catalog lists it; a model no catalog lists is shown under the first CLI as a custom entry.
+ */
+function shownChoice(r: Row, catalog: ModelCatalog | null, vendors: readonly Vendor[]): ModelChoice {
+  if (r.vendor !== null || r.model === null) return { vendor: r.vendor, model: r.model };
+  const owner = catalog === null ? undefined : vendors.find((v) => catalog[v].models.some((m) => m.value === r.model));
+  return { vendor: owner ?? vendors[0] ?? null, model: r.model };
+}
 
 const commaList = (text: string): string[] => text.split(',').map((x) => x.trim()).filter((x) => x !== '');
 
@@ -47,11 +60,10 @@ function toSpec(r: Row, rows: Row[]): PlanNodeSpec {
   if (r.readOnly) spec.readOnly = true;
   if (r.mayDelegate) spec.mayDelegate = true;
   // No CLI chosen: no model or effort either. A CLI's "default" is the vendor alone.
-  if (r.vendor !== null) {
-    spec.vendor = r.vendor;
-    if (r.model !== null) spec.model = r.model;
-    if (r.effort !== null) spec.effort = r.effort;
-  }
+  const pick = r.touched ? r : r.orig; // an untouched row sends the plan's values as they came (even a model with no vendor)
+  if (pick.vendor !== null) spec.vendor = pick.vendor;
+  if (pick.model !== null) spec.model = pick.model;
+  if (pick.effort !== null) spec.effort = pick.effort;
   if (r.role.trim() !== '') spec.role = r.role.trim();
   const paths = commaList(r.ownsPaths);
   const interfaces = commaList(r.ownsInterfaces);
@@ -77,6 +89,7 @@ function splitErrors(errors: string[], keys: Set<string>): { byKey: Map<string, 
 const blankRow = (uid: number): Row => ({
   uid, origKey: null, key: '', title: '', goal: '', deliverables: '', resources: '', boundaries: '', doneCommands: '', dependsOn: [],
   readOnly: false, mayDelegate: false, vendor: null, model: null, effort: null, role: '', ownsPaths: '', ownsInterfaces: '',
+  orig: { vendor: null, model: null, effort: null }, touched: false,
 });
 
 /**
@@ -182,12 +195,12 @@ export function PlanReview(props: {
                   <td><input type="checkbox" aria-label={cell(col.mayDelegate, n)} checked={r.mayDelegate} disabled={off} onChange={(e) => update(r.uid, { mayDelegate: e.target.checked })} /></td>
                   <td>
                     <ModelPicker label={cell(col.model, n)} catalog={catalog} vendors={vendors} allowUnset unsetLabel={S.plan.vendorDefault} disabled={off}
-                      value={{ vendor: r.vendor, model: r.model }}
-                      onChange={(c) => update(r.uid, { vendor: c.vendor, model: c.model, effort: keepEffort(catalog, c.vendor, c.model, c.vendor === null ? null : r.effort) })} />
+                      value={shownChoice(r, catalog, vendors)}
+                      onChange={(c) => update(r.uid, { vendor: c.vendor, model: c.model, touched: true, effort: keepEffort(catalog, c.vendor, c.model, c.vendor === null ? null : r.effort) })} />
                   </td>
                   <td>
-                    <EffortPicker label={cell(col.effort, n)} catalog={catalog} vendor={r.vendor} model={r.model} value={r.effort} disabled={off}
-                      onChange={(effort) => update(r.uid, { effort })} />
+                    <EffortPicker label={cell(col.effort, n)} catalog={catalog} vendor={shownChoice(r, catalog, vendors).vendor} model={r.model} value={r.effort} disabled={off}
+                      onChange={(effort) => update(r.uid, { effort, touched: true })} />
                   </td>
                   <td>
                     <select aria-label={cell(col.role, n)} value={r.role} disabled={off} onChange={(e) => update(r.uid, { role: e.target.value })}>
