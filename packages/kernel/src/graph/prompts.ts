@@ -44,6 +44,12 @@ function settingsLines(vendors: readonly Vendor[], c: ModelCatalog): string[] {
   });
 }
 
+/** The "Models and efforts you may set" block, shared by the planner prompt and a delegating node's brief. */
+const settingsBlock = (vendors: readonly Vendor[], c: ModelCatalog): string[] => [
+  'Models and efforts you may set on a node (leave them out to use the defaults):',
+  ...settingsLines(vendors, c),
+];
+
 export function renderPlannerPrompt(input: {
   taskText: string; limits: PlanLimits; platform: NodeJS.Platform; roles: Pick<Role, 'name' | 'description'>[];
   /** The models and efforts of the task's vendors, listed for the plan's nodes. */
@@ -59,8 +65,7 @@ export function renderPlannerPrompt(input: {
     'Submit your plan with the `plan_submit` tool. Once the plan is accepted, end your turn. You will be woken up when the child nodes have results.',
     '',
     `Available vendors for nodes: ${limits.vendors.join(', ')}. Limits: at most ${limits.maxDepth} level(s) of nodes, ${limits.maxFanout} children per node, ${limits.maxTotalNodes} nodes in total.`,
-    'Models and efforts you may set on a node (leave them out to use the defaults):',
-    ...settingsLines(limits.vendors, input.catalog),
+    ...settingsBlock(limits.vendors, input.catalog),
     '',
     'Roles a node can have (set `role` on the node):',
     ...input.roles.map((r) => `- ${r.name}: ${firstSentence(r.description)}`),
@@ -84,9 +89,10 @@ export function renderPlannerPrompt(input: {
 }
 
 /** The brief's Delegation section, for a node that may split its part into a sub-plan of its own (§7.8). */
-const DELEGATION = [
+const delegationText = (s?: { vendors: readonly Vendor[]; catalog: ModelCatalog }): string => [
   "You may split your part of the work into sub-nodes of your own: submit a sub-plan with `plan_submit` (it may go to the user for review first). Once it is accepted, end your turn; you are woken with your sub-nodes' reports, and you coordinate them as a parent does (`node_message`, `node_rerun`, `node_add`). You may also do the work yourself without a sub-plan.",
   'When your part is complete, call `node_finish` with a summary; the kernel then runs your done criteria below. Your part can finish as done only when every sub-node of yours is done or canceled.',
+  ...(s ? ['', ...settingsBlock(s.vendors, s.catalog)] : []),
 ].join('\n');
 
 /** The brief's Ownership section: what the node owns, or that it owns nothing in particular. */
@@ -101,7 +107,9 @@ function ownershipText(spec: PlanNodeSpec): string {
 }
 
 export function renderBrief(spec: PlanNodeSpec,
-  siblings: { key: string; title: string; goal: string }[], platform: NodeJS.Platform, role: Pick<Role, 'name' | 'description'>): string {
+  siblings: { key: string; title: string; goal: string }[], platform: NodeJS.Platform, role: Pick<Role, 'name' | 'description'>,
+  /** The task's vendors and the run's catalog; a delegating node's brief lists what its sub-plan may set. */
+  settings?: { vendors: readonly Vendor[]; catalog: ModelCatalog }): string {
   const checks = spec.doneCommands.length > 0
     ? spec.doneCommands.map((c) => `- \`${c}\``).join('\n')
     : 'None. This is a read-only node; finish by reporting what you found.';
@@ -115,7 +123,7 @@ export function renderBrief(spec: PlanNodeSpec,
     '## Tools and resources', spec.resources?.trim() || 'None.', '',
     '## Boundaries and non-goals', spec.boundaries?.trim() || 'None.', '',
     '## Ownership', ownershipText(spec), '',
-    ...(spec.mayDelegate === true ? ['## Delegation', DELEGATION, ''] : []),
+    ...(spec.mayDelegate === true ? ['## Delegation', delegationText(settings), ''] : []),
     '## Done criteria',
     spec.doneCommands.length > 0
       ? `The kernel will run these commands when you finish; you may also run these checks yourself if your tools allow it. ${checkShellNote(platform)}`

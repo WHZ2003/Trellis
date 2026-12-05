@@ -113,6 +113,22 @@ test('the settings bar shows after a change and sends only the changed fields; u
   await screen.findByText('ok');
 });
 
+test('a review node and a superseded version have disabled header pickers with a one-line hint', async () => {
+  const a = api();
+  const pickers = () => [S.panel.role, S.panel.model, S.panel.effort].map((l) => screen.getByLabelText(l) as HTMLSelectElement);
+  const { rerender } = render(<NodePanel api={a} snapshot={snapshot([master, node({ kind: 'review', vendor: 'claude', model: 'opus' })])} selectedId="n1" pin={noPin} />);
+  await screen.findByRole('option', { name: 'Haiku' });
+  expect(pickers().map((p) => p.disabled)).toEqual([true, true, true]);
+  expect(screen.getByText('审查节点的设置不能修改')).toBeTruthy();
+  rerender(<NodePanel api={a} snapshot={snapshot([master, node({ superseded: true, vendor: 'claude', model: 'opus' })])} selectedId="n1" pin={noPin} />);
+  expect(pickers().map((p) => p.disabled)).toEqual([true, true, true]);
+  expect(screen.getByText('这是旧版本，请在最新版本上修改')).toBeTruthy();
+  expect(screen.queryByText('审查节点的设置不能修改')).toBeNull();
+  rerender(<NodePanel api={a} snapshot={snapshot([master, node({ vendor: 'claude', model: 'opus' })])} selectedId="n1" pin={noPin} />);
+  expect(pickers().map((p) => p.disabled)).toEqual([false, false, false]);
+  expect(screen.queryByText('这是旧版本，请在最新版本上修改')).toBeNull();
+});
+
 test('when the task is not running the pickers can be seen but the settings bar buttons are disabled with the reason', async () => {
   render(<NodePanel api={api()} snapshot={snapshot([master, node({ model: 'gpt-5', status: 'done' })], {}, 'done')} selectedId="n1" pin={noPin} />);
   await screen.findByRole('option', { name: 'GPT-5' });

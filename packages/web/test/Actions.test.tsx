@@ -163,6 +163,15 @@ test('改指令重跑 also sends a role or model edited in the header draft', ()
   expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { role: 'reviewer', model: 'opus', effort: 'high' } });
 });
 
+test('改指令重跑 after a CLI switch in the header sends vendor, model and effort as the pickers show them', () => {
+  const nodeAction = vi.fn(async () => ({ ok: true, text: 'ok' }));
+  render(<Actions api={{ nodeAction } as never} node={node({ status: 'done', vendor: 'codex', model: 'gpt-6-luna', effort: 'low' })} taskRunning
+    draft={{ role: 'worker', vendor: 'claude', model: 'haiku', effort: 'low' }} />);
+  fireEvent.click(btn(S.actions.rerunInstructions)!);
+  fireEvent.click(btn(S.actions.submit)!);
+  expect(nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'claude', model: 'haiku', effort: 'low' } });
+});
+
 test('换模型重跑 is gone; 改指令重跑 still sends the header draft', () => {
   const nodeAction = vi.fn(async () => ({ ok: true, text: 'ok' }));
   const n = node({ status: 'done', vendor: 'codex', model: 'gpt-5', effort: 'low', role: 'worker' });

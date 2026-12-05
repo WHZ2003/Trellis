@@ -276,7 +276,8 @@ test('plan review: a row with no model chosen has only the default effort', asyn
   await screen.findAllByRole('option', { name: 'GPT-5' });
   const model = cell(S.plan.col.model, 2) as unknown as HTMLSelectElement;
   expect(model.value).toBe('');
-  expect(model.options[0]!.textContent).toBe(S.plan.vendorDefault); // the unset entry comes first
+  expect(model.options[0]!.textContent).toBe('按角色或任务的设置'); // the unset entry comes first
+  expect(Array.from(model.options).map((o) => o.textContent)).toContain('Codex 默认');
   const effort = cell(S.plan.col.effort, 2) as unknown as HTMLSelectElement;
   expect(effort.disabled).toBe(true);
   expect(Array.from(effort.options).map((o) => o.value)).toEqual(['']);

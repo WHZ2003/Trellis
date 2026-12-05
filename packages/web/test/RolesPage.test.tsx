@@ -31,7 +31,7 @@ function makeApi(over: Record<string, unknown> = {}) {
     getModels: vi.fn(async () => catalog),
     roles: vi.fn(async (): Promise<{ roles: RoleView[]; routes: Route[] }> => ({
       roles: [role(), role({ name: 'reviewer', title: '审查者' }), custom()],
-      routes: [{ role: 'frontend', vendor: 'codex', model: 'gpt-5', effort: null }],
+      routes: [{ role: 'frontend', vendor: 'codex', model: 'gpt-5', effort: null }, { role: 'reviewer', vendor: 'codex', model: 'gpt-5', effort: 'high' }],
     })),
     saveRole: vi.fn(async (name: string, _b: unknown) => role({ name })),
     deleteRole: vi.fn(async (_n: string) => ({ result: 'deleted' as const })),
@@ -54,6 +54,7 @@ test('the roles page lists built-in and custom roles with their routes', async (
   const fe = within(rowOf('frontend'));
   expect(fe.getByText('前端')).toBeTruthy();
   expect(fe.getByText('Codex / gpt-5')).toBeTruthy();
+  expect(within(rowOf('reviewer')).getByText('Codex / gpt-5 / high')).toBeTruthy(); // the route's effort is shown
   expect(fe.queryByText(R.builtin)).toBeNull();
   expect(within(rowOf('general-engineer')).getByText(R.builtin)).toBeTruthy();
   expect(within(rowOf('general-engineer')).getByText(R.noRoute)).toBeTruthy();

@@ -419,7 +419,7 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
       const owns = cleanOwns(spec.owns);
       const node = createNode(db, {
         taskId, parentId, role: roleName, vendor, model, effort,
-        brief: renderBrief(spec, siblings, process.platform, role), cwd: '',
+        brief: renderBrief(spec, siblings, process.platform, role, { vendors: ctx.vendors, catalog: ctx.catalog }), cwd: '',
         key: spec.key, title: spec.title, depth, readOnly: spec.readOnly ?? false, doneCommands: spec.doneCommands, owns,
         mayDelegate: spec.mayDelegate === true,
       });

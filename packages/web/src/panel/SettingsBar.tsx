@@ -26,8 +26,8 @@ export function SettingsBar(props: {
   const items: string[] = [];
   if (changes.role !== undefined) items.push(S.settings.change(S.settings.field.role, node.role, changes.role));
   if (changes.vendor !== undefined) items.push(S.settings.change(S.settings.field.vendor, node.vendor === 'fake' ? 'fake' : S.vendor[node.vendor], S.vendor[changes.vendor]));
-  if ('model' in changes) items.push(S.settings.change(S.settings.field.model, shown(node.model), shown(changes.model ?? null)));
-  if ('effort' in changes) items.push(S.settings.change(S.settings.field.effort, shown(node.effort), shown(changes.effort ?? null)));
+  if ('model' in changes && (changes.model ?? null) !== node.model) items.push(S.settings.change(S.settings.field.model, shown(node.model), shown(changes.model ?? null)));
+  if ('effort' in changes && (changes.effort ?? null) !== node.effort) items.push(S.settings.change(S.settings.field.effort, shown(node.effort), shown(changes.effort ?? null)));
 
   const canRerun = actionAvailability(node, taskRunning).rerun;
   // Why "keep results" is unavailable; the first reason wins (the task, the node's end, the CLI, the role).

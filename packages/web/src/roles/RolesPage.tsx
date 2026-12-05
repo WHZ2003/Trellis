@@ -10,7 +10,7 @@ const R = S.rolesPage;
 type PageApi = Pick<Api, 'roles' | 'saveRole' | 'deleteRole' | 'setRoute' | 'deleteRoute' | 'reviewStats'>;
 
 const routeText = (r: Route | undefined): string =>
-  r === undefined ? R.noRoute : r.model === null ? S.vendor[r.vendor] : `${S.vendor[r.vendor]} / ${r.model}`;
+  r === undefined ? R.noRoute : [S.vendor[r.vendor], r.model, r.effort].filter((x) => x !== null).join(' / ');
 const percent = (rate: number | null): string => (rate === null ? '—' : `${Math.round(rate * 100)}%`);
 
 function StatsRow(props: { p: ReviewPairStats }) {

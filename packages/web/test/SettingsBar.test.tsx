@@ -112,3 +112,21 @@ test('the reply shows under the bar; a refusal keeps the draft', async () => {
   expect((await screen.findByRole('status')).textContent).toContain('已排队');
   expect(m.onApplied).toHaveBeenCalled();
 });
+
+test('switching the CLI sends model and effort exactly as the pickers show them, even when they equal the old values', () => {
+  // codex gpt-6-luna with effort low -> Claude haiku; the effort stays low in the picker, so it is sent with the rerun
+  let m = mount(node({ vendor: 'codex', model: 'gpt-6-luna', effort: 'low' }), { vendor: 'claude', model: 'haiku' });
+  expect(screen.getByText('已修改：厂商 Codex → Claude，模型 gpt-6-luna → haiku')).toBeTruthy(); // only what differs is listed
+  fireEvent.click(btn('重新跑')!);
+  expect(m.nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'claude', model: 'haiku', effort: 'low' } });
+  cleanup();
+  // the new CLI's 默认 model sends model: null explicitly, also when the old node had none
+  m = mount(node({ vendor: 'codex', model: null, effort: 'low' }), { vendor: 'claude', model: null });
+  expect(screen.getByText('已修改：厂商 Codex → Claude')).toBeTruthy();
+  fireEvent.click(btn('重新跑')!);
+  expect(m.nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'claude', model: null, effort: 'low' } });
+  cleanup();
+  m = mount(node({ vendor: 'codex', model: 'gpt-6-luna', effort: null }), { vendor: 'claude', model: null });
+  fireEvent.click(btn('重新跑')!);
+  expect(m.nodeAction).toHaveBeenCalledWith('n1', { action: 'rerun', edits: { vendor: 'claude', model: null, effort: null } });
+});

@@ -503,7 +503,7 @@ export class StepIn {
     let reset = '';
     if (edits.effort === undefined && edits.model !== undefined && effort !== null && node.vendor !== 'fake'
       && effortProblem(run.catalog, node.vendor, model, effort) !== null) {
-      reset = ` Its effort was reset to the default because ${node.vendor} model "${model}" does not support "${effort}".`;
+      reset = ` Its effort was reset to the default because ${node.vendor} ${model === null ? 'default model' : `model "${model}"`} does not support "${effort}".`;
       effort = null;
     }
     if (model === node.model && effort === node.effort) return refuse('nothing to change');

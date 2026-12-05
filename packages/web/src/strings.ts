@@ -179,6 +179,7 @@ export const S = {
   },
   models: {
     default: '默认',
+    groupDefault: { claude: 'Claude Code 默认', codex: 'Codex 默认' },
     group: { claude: 'Claude Code', codex: 'Codex' },
     custom: (value: string): string => `${value}（自定义）`,
   },
@@ -195,6 +196,7 @@ export const S = {
   panel: {
     tabs: { group: '节点详情', conversation: '对话', changes: '改动', memory: '记忆' },
     role: '角色', model: '模型', effort: '强度', account: '账户', accountHint: '账户在下一版提供。',
+    reviewLocked: '审查节点的设置不能修改', supersededLocked: '这是旧版本，请在最新版本上修改',
     roleDeleted: (name: string): string => `${name}（已删除）`,
     master: '主控',
     owns: (paths: string[], interfaces: string[]): string =>
@@ -345,7 +347,7 @@ export const S = {
       doneCommands: '完成标准（每行一条命令）', dependsOn: '依赖', readOnly: '只读', mayDelegate: '可再拆分', model: '模型', effort: '强度', role: '角色',
       ownsPaths: '负责的路径（逗号分隔）', ownsInterfaces: '负责的接口（逗号分隔）',
     },
-    vendorDefault: '默认',
+    vendorDefault: '按角色或任务的设置',
     roleDefault: '默认（通用工程师）',
     roleUnknown: (name: string): string => `${name}（不在角色库）`,
     cell: (label: string, n: number): string => `${label}（第 ${n} 行）`,

@@ -26,9 +26,10 @@ test('ModelPicker groups models by CLI, lists only the given CLIs and shows a le
   const groups = Array.from(container.querySelectorAll('optgroup'));
   expect(groups.map((g) => g.label)).toEqual(['Claude Code', 'Codex']);
   expect(Array.from(groups[0]!.querySelectorAll('option')).map((o) => [o.value, o.textContent])).toEqual([
-    ['claude|', S.models.default], ['claude|opus', 'Opus'], ['claude|haiku', 'Haiku'], ['claude|claude-opus-4-1', 'claude-opus-4-1（自定义）'],
+    ['claude|', 'Claude Code 默认'], ['claude|opus', 'Opus'], ['claude|haiku', 'Haiku'], ['claude|claude-opus-4-1', 'claude-opus-4-1（自定义）'],
   ]);
   expect(Array.from(groups[1]!.querySelectorAll('option')).map((o) => o.value)).toEqual(['codex|', 'codex|gpt-5']);
+  expect(groups[1]!.querySelector('option')!.textContent).toBe('Codex 默认');
   expect((screen.getByLabelText('模型') as HTMLSelectElement).value).toBe('claude|claude-opus-4-1');
   rerender(<ModelPicker label="模型" catalog={catalog} vendors={['codex']} value={{ vendor: 'codex', model: null }} onChange={onChange} allowUnset unsetLabel="不设" />);
   expect(Array.from(container.querySelectorAll('optgroup')).map((g) => g.label)).toEqual(['Codex']);

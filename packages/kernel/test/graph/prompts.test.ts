@@ -221,3 +221,16 @@ test('a node that leads a sub-plan hears of its conflicts, replans and set-aside
   expect(FINISH_WITHDRAWN).toBe('You called task_finish, but the user sent the message below before you finished. Read it, act on it, and call task_finish again if it still applies.');
   expect(NODE_FINISH_WITHDRAWN).toBe('You called node_finish, but the user sent the message below before you finished. Read it, act on it, and call node_finish again if it still applies.');
 });
+
+test("a delegating node's brief lists the models and efforts it may set, like the planner prompt, and the touch text leaves them out", () => {
+  const spec = { ...base, mayDelegate: true };
+  const cat = catalogWith([codexModel('gpt-x', ['low', 'high'])]);
+  const b = renderBrief(spec, [], 'linux', R, { vendors: ['claude', 'codex'], catalog: cat });
+  const planner = renderPlannerPrompt({ taskText: 't', limits, platform: 'linux', roles: ROLES, catalog: cat });
+  const block = planner.slice(planner.indexOf('Models and efforts you may set'), planner.indexOf('\n\nRoles a node can have'));
+  const del = b.indexOf('## Delegation');
+  expect(b.slice(del, b.indexOf('## Done criteria'))).toContain(block);
+  expect(block).toContain('gpt-x');
+  expect(briefTouchText(b, spec.doneCommands)).not.toContain('gpt-x');
+  expect(renderBrief({ ...base, mayDelegate: false }, [], 'linux', R, { vendors: ['claude'], catalog: cat })).not.toContain('Models and efforts');
+});

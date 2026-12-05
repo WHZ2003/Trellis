@@ -12,8 +12,9 @@ export function draftChanges(n: NodeView, d: Draft): DraftChanges {
   const out: DraftChanges = {};
   if (d.role.trim() !== '' && d.role !== n.role) out.role = d.role.trim();
   if (d.vendor !== n.vendor && d.vendor !== 'fake') out.vendor = d.vendor;
-  if (d.model !== n.model) out.model = d.model;
-  if (d.effort !== n.effort) out.effort = d.effort;
+  // A CLI switch always sends model and effort as the pickers show them: left out, the kernel would fill in the new CLI's task defaults.
+  if (out.vendor !== undefined || d.model !== n.model) out.model = d.model;
+  if (out.vendor !== undefined || d.effort !== n.effort) out.effort = d.effort;
   return out;
 }
 

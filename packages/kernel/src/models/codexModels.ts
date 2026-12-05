@@ -1,6 +1,7 @@
 // The models `codex app-server` offers: `model/list {limit, cursor?}` returns {data: Model[], nextCursor: string | null}
 // (protocol types of codex-cli 0.172.0). Only a model's `model`, `displayName`, `hidden`, `supportedReasoningEfforts[].reasoningEffort`
 // and `defaultReasoningEffort`, and `isDefault` are read. Nothing from `initialize` is kept (it names the Codex home directory).
+import { tmpdir } from 'node:os';
 import { AppServerClient } from '../adapters/codex/appServer.js';
 import { buildCodexAppServerCommand } from '../adapters/codex/command.js';
 import { kernelVersion } from '../adapters/codex/session.js';
@@ -46,7 +47,7 @@ export async function loadCodexModels(opts: { timeoutMs?: number } = {}): Promis
   const left = (): number => Math.max(1, deadline - Date.now());
   let client: AppServerClient | undefined;
   const proc = startSessionProcess(buildCodexAppServerCommand({ autonomy: 'read' }, {}), {
-    cwd: process.cwd(),
+    cwd: tmpdir(), // never the service's directory, which may be the user's repository
     onLine: (line) => { client?.handleLine(line); },
   });
   client = new AppServerClient((line) => {

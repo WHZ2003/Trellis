@@ -251,4 +251,18 @@ describe('StepIn retune', () => {
       kind: 'notice', level: 'info', message: `The user switched to model gpt-a, keeping the work so far.${why}`,
     });
   });
+
+  it('words a retune to the default model as "the default model" when it resets the effort', async () => {
+    const f = fake(catalogWith([codexModel('gpt-b', ['low', 'high'])], ['low']));
+    const m = node(null, 'master', 0, 'running');
+    f.parents.add(m.id);
+    const n = createNode(db, { taskId, parentId: m.id, role: 'worker', vendor: 'codex', model: 'gpt-b', effort: 'high', brief: 'b', cwd: tmp, key: 'n', title: 'N', depth: 1 });
+    const steps = new StepIn(f.host);
+    const why = ' Its effort was reset to the default because codex default model does not support "high".';
+    const r = await say(steps, { kind: 'retune', nodeId: n.id, edits: { model: null } });
+    expect(r).toMatchObject({ ok: true });
+    expect(JSON.stringify(r)).not.toContain('"null"');
+    expect(steps.chatNoteFor(m.id)).toContain(why.trim());
+    expect(listEvents(db, n.id).map((e) => e.event)).toContainEqual(expect.objectContaining({ kind: 'notice', message: expect.stringContaining(why.trim()) }));
+  });
 });

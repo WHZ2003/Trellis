@@ -37,6 +37,9 @@ function NodeColumn(props: {
   const vendors = props.vendors ?? (['claude', 'codex'] as const);
   const draftVendor = draft.vendor === 'fake' ? null : draft.vendor;
   const pinned = pin.pinnedId === node.id;
+  // A review node and an old version cannot be rerun or retuned, so their pickers are only shown.
+  const lockedHint = node.kind === 'review' ? S.panel.reviewLocked : node.superseded ? S.panel.supersededLocked : null;
+  const locked = lockedHint !== null;
   const library = useRoles(api).data?.roles ?? [];
   const memory = useNodeMemory(api, node.id, props.taskId);
   const onRemember = async (text: string, seq: number): Promise<void> => {
@@ -59,18 +62,19 @@ function NodeColumn(props: {
         </div>
         <div className="node-controls">
           <label className="field"><span>{S.panel.role}</span>
-            <select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
+            <select value={draft.role} disabled={locked} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
               {!library.some((r) => r.name === node.role) && <option value={node.role}>{library.length === 0 ? node.role : S.panel.roleDeleted(node.role)}</option>}
               {library.map((r) => <option key={r.name} value={r.name}>{r.title}</option>)}
             </select></label>
-          <ModelPicker label={S.panel.model} catalog={catalog} vendors={vendors} value={{ vendor: draftVendor, model: draft.model }}
+          <ModelPicker label={S.panel.model} catalog={catalog} vendors={vendors} disabled={locked} value={{ vendor: draftVendor, model: draft.model }}
             onChange={(c) => setDraft({ ...draft, vendor: c.vendor ?? draft.vendor, model: c.model, effort: keepEffort(catalog, c.vendor, c.model, draft.effort) })} />
-          <EffortPicker label={S.panel.effort} catalog={catalog} vendor={draftVendor} model={draft.model} value={draft.effort}
+          <EffortPicker label={S.panel.effort} catalog={catalog} vendor={draftVendor} disabled={locked} model={draft.model} value={draft.effort}
             onChange={(effort) => setDraft({ ...draft, effort })} />
           <label className="field"><span>{S.panel.account}</span>
             <select disabled defaultValue=""><option value="">—</option></select></label>
         </div>
         {(node.owns.paths.length > 0 || node.owns.interfaces.length > 0) && <p className="node-owns">{S.panel.owns(node.owns.paths, node.owns.interfaces)}</p>}
+        {locked && <p className="muted node-hint">{lockedHint}</p>}
         <p className="muted node-hint">{S.panel.accountHint}</p>
       </header>
 

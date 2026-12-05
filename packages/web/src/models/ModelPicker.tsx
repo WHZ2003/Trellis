@@ -22,7 +22,7 @@ export function ModelPicker(p: {
           const custom = value.vendor === v && value.model !== null && !listed.some((m) => m.value === value.model) ? value.model : null;
           return (
             <optgroup key={v} label={S.models.group[v]}>
-              <option value={encodeChoice({ vendor: v, model: null })}>{S.models.default}</option>
+              <option value={encodeChoice({ vendor: v, model: null })}>{S.models.groupDefault[v]}</option>
               {listed.map((m) => <option key={m.value} value={encodeChoice({ vendor: v, model: m.value })}>{m.label}</option>)}
               {custom !== null && <option value={encodeChoice({ vendor: v, model: custom })}>{catalog === null ? custom : S.models.custom(custom)}</option>}
             </optgroup>
