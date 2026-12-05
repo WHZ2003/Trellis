@@ -33,7 +33,11 @@ export interface ProposalView extends MemoryProposal { entries: MemoryEntry[] }
  * catalog (`GET /api/models`); left out, the CLI's own default.
  */
 export interface NewTaskRequest {
-  title?: string; text: string; masterVendor: Vendor; vendors: Vendor[];
+  title?: string; text: string; vendors: Vendor[];
+  /** The master's vendor; left out: the 主控 card's route vendor when the task uses it, else claude. */
+  masterVendor?: Vendor;
+  /** The master's own model and effort (checked against the catalog); they set the master only, not the task's defaults. */
+  masterModel?: string; masterEffort?: string;
   models?: Partial<Record<Vendor, string>>; efforts?: Partial<Record<Vendor, string>>;
   autonomy?: 'edits' | 'full'; maxParallel?: number; gateFixMax?: number;
   review?: boolean; maxDepth?: number;

@@ -16,7 +16,9 @@ import { cleanupTempRepos, makeTempRepo } from '../helpers/gitRepo.js';
 import { memoryToolHost, scriptedExecutor, type ScriptResult } from '../helpers/graphHarness.js';
 import type { TurnInput } from '../../src/graph/nodeRunner.js';
 import type { CatalogSource } from '../../src/models/catalog.js';
-import { catalogWith, codexModel, sourceOf } from '../helpers/catalog.js';
+import { FALLBACK, catalogWith, codexModel, sourceOf } from '../helpers/catalog.js';
+import { setRoute } from '../../src/roles/store.js';
+import { ORCHESTRATOR_ROLE } from '../../src/roles/types.js';
 
 const T = 30_000;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -302,6 +304,60 @@ test("NewTaskRequest.efforts is checked (unknown vendor, vendor not in the task,
   expect(source.gets).toBeGreaterThan(gets);
   expect(listNodes(e.db, cx.json.taskId as string).find((n) => n.key === 'master')).toMatchObject({ vendor: 'codex', model: 'gpt-a', effort: 'low' });
   await until(async () => (await statusOf(e, cx.json.taskId as string)) === 'failed');
+}, T);
+
+const finishAtOnce: Script = async (i, tools) => {
+  await tools.taskFinish(i.node.id, { outcome: 'failed', summary: 'only the master was needed' });
+  return {};
+};
+const masterOf = (e: Env, taskId: string) => listNodes(e.db, taskId).find((n) => n.key === 'master');
+
+test("a new task without masterVendor takes the 主控 card's vendor", async () => {
+  const e = await setup(finishAtOnce, writeOwn);
+  setRoute(e.db, { role: ORCHESTRATOR_ROLE, vendor: 'codex', model: null, effort: null }, FALLBACK);
+  const { masterVendor: _omit, ...noMaster } = NEW;
+  const both = await call(e, 'POST', '/api/tasks', { ...noMaster, vendors: ['claude', 'codex'] });
+  expect(both.status).toBe(200);
+  expect(masterOf(e, both.json.taskId as string)).toMatchObject({ vendor: 'codex' });
+  await until(async () => (await statusOf(e, both.json.taskId as string)) === 'failed');
+  await until(() => e.runner.running().length === 0);
+  // A task that does not use the card's vendor keeps claude.
+  const one = await call(e, 'POST', '/api/tasks', { ...noMaster, vendors: ['claude'] });
+  expect(one.status).toBe(200);
+  expect(masterOf(e, one.json.taskId as string)).toMatchObject({ vendor: 'claude' });
+  await until(async () => (await statusOf(e, one.json.taskId as string)) === 'failed');
+}, T);
+
+test('masterModel and masterEffort set the master only', async () => {
+  const e = await setup(async (i, tools) => {
+    if (isPlanning(i.prompt)) await tools.planSubmit(i.node.id, { nodes: [spec('a')] });
+    else if (isWake(i.prompt)) await tools.taskFinish(i.node.id, { outcome: 'done', summary: 'ok' });
+    return {};
+  }, writeOwn);
+  const r = await call(e, 'POST', '/api/tasks', { ...NEW, vendors: ['claude'], models: { claude: 'sonnet' }, masterModel: 'opus', masterEffort: 'high' });
+  expect(r.status).toBe(200);
+  const id = r.json.taskId as string;
+  expect(masterOf(e, id)).toMatchObject({ vendor: 'claude', model: 'opus', effort: 'high' });
+  const plan = await openOf(e, id, 'plan_review');
+  await call(e, 'POST', `/api/requests/${plan.id}`, { decision: 'approve', plan: { nodes: [spec('a')] } });
+  // The task's default stays sonnet: a later node gets it, not the master's choice.
+  const child = await until(() => listNodes(e.db, id).find((n) => n.key === 'a'));
+  expect(child.model).toBe('sonnet');
+  await call(e, 'POST', `/api/tasks/${id}/cancel`);
+}, T);
+
+test('a master model the catalog does not offer is a 400 naming it; masterModel must be a non-empty text', async () => {
+  const e = await setup(finishAtOnce, writeOwn);
+  const r = await call(e, 'POST', '/api/tasks', { ...NEW, masterModel: 'gpt-z' });
+  expect(r.status).toBe(400);
+  expect(r.json.error).toMatch(/^master model: /);
+  const eff = await call(e, 'POST', '/api/tasks', { ...NEW, masterModel: 'opus', masterEffort: 'turbo' });
+  expect(eff.status).toBe(400);
+  expect(eff.json.error).toMatch(/^master effort: /);
+  for (const body of [{ ...NEW, masterModel: '' }, { ...NEW, masterEffort: '' }]) {
+    expect((await call(e, 'POST', '/api/tasks', body)).status).toBe(400);
+  }
+  expect((await call(e, 'GET', '/api/tasks')).json).toEqual([]);
 }, T);
 
 test('a new task may set maxDepth from 1 to 3; the master plans within it', async () => {

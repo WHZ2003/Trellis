@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { sourceOf } from '../helpers/catalog.js';
+import { FALLBACK, sourceOf } from '../helpers/catalog.js';
+import { setRoute } from '../../src/roles/store.js';
+import { ORCHESTRATOR_ROLE } from '../../src/roles/types.js';
 import type { GraphArgs, RunArgs, SessionsMode } from '../../src/cli/args.js';
 import { runGraph } from '../../src/cli/graphRun.js';
 import type { GraphRunInput, GraphRunResult } from '../../src/graph/orchestrator.js';
@@ -54,6 +56,21 @@ test('trellis run --mode graph: --sessions persistent builds the session executo
     expect(stub.runs.at(-1)!.review).toBe(sessions === 'persistent'); // --no-review reaches the run
   }
   expect(stub.runs).toHaveLength(2);
+});
+
+test('trellis run --mode graph: without --master the master vendor is the 主控 card\'s, else claude; --vendors codex alone is a usage error', async () => {
+  const args: RunArgs = { task: 't.md', repo: tmp, mode: 'graph', autonomy: 'edits', timeoutMin: 1, out: path.join(tmp, 'metrics.json') };
+  const graph = (vendors: GraphArgs['vendors']): GraphArgs => ({ vendors, models: {}, maxParallel: 1, gateFixMax: 0, taskTimeoutMin: 1, sessions: 'persistent', review: true });
+  const go = (vendors: GraphArgs['vendors']) => runGraph({ db, args, graph: graph(vendors), dataDir: tmp, title: 't', text: 'x', signal: new AbortController().signal });
+  await expect(go(['codex'])).rejects.toThrow('--vendors must include the master vendor (claude)');
+  expect(stub.runs).toHaveLength(0);
+  await go(['claude', 'codex']);
+  expect(stub.runs.at(-1)!.masterVendor).toBe('claude');
+  setRoute(db, { role: ORCHESTRATOR_ROLE, vendor: 'codex', model: null, effort: null }, FALLBACK);
+  await go(['codex']);
+  expect(stub.runs.at(-1)!.masterVendor).toBe('codex');
+  await go(['claude']);
+  expect(stub.runs.at(-1)!.masterVendor).toBe('claude');
 });
 
 test('the web task runner: persistent sessions by default and with persistent, the per-turn executor with per-turn', async () => {

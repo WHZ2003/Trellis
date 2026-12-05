@@ -57,7 +57,7 @@ test('single modes have no graph args', () => {
 
 test('graph mode parses its flags with defaults', () => {
   expect(parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human']).graph).toEqual(
-    { master: 'claude', vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480, sessions: 'persistent', review: true });
+    { vendors: ['claude', 'codex'], models: {}, maxParallel: 2, gateFixMax: 2, taskTimeoutMin: 480, sessions: 'persistent', review: true });
 });
 test.each([
   [['--mode', 'graph', '--no-human', '--model', 'x'], /--claude-model/],
@@ -65,6 +65,14 @@ test.each([
   [['--mode', 'graph', '--no-human', '--max-parallel', '9'], /max-parallel/],
   [['--mode', 'single-codex', '--max-parallel', '2'], /only for --mode graph/],
 ])('rejects %j', (extra, re) => { expect(() => parseRunArgs(['--task', 't', '--repo', 'r', ...extra])).toThrow(re); });
+
+test('--vendors codex without --master parses (the master vendor is settled when the task runs); an explicit --master must be in --vendors', () => {
+  const g = parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--vendors', 'codex']).graph!;
+  expect('master' in g).toBe(false);
+  expect(g.vendors).toEqual(['codex']);
+  expect(() => parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--master', 'codex', '--vendors', 'claude']))
+    .toThrow('--vendors must include the master vendor (codex)');
+});
 
 test('graph mode parses explicit values', () => {
   const g = parseRunArgs(['--task', 't', '--repo', 'r', '--mode', 'graph', '--no-human', '--master', 'codex',

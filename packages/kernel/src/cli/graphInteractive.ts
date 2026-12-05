@@ -51,7 +51,7 @@ export async function runGraphInteractive(input: InteractiveInput): Promise<numb
     print(`Trellis is running at ${link}`);
     const startedAt = Date.now();
     const { taskId } = await runner.start({
-      title: input.title, text: input.text, masterVendor: graph.master, vendors: graph.vendors, models: graph.models,
+      title: input.title, text: input.text, ...(graph.master ? { masterVendor: graph.master } : {}), vendors: graph.vendors, models: graph.models,
       ...(graph.efforts ? { efforts: graph.efforts } : {}),
       autonomy: args.autonomy, maxParallel: graph.maxParallel, gateFixMax: graph.gateFixMax, review: graph.review,
       ...(graph.maxDepth === undefined ? {} : { maxDepth: graph.maxDepth }),

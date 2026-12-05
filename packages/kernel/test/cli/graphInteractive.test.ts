@@ -131,6 +131,28 @@ test('an interactive run checks --claude-effort against the catalog: a usage err
   expect(e.lines).toEqual([]);
 }, T);
 
+test('without --master the request sent to the runner has no masterVendor; with it, it has', async () => {
+  for (const extra of [[], ['--master', 'claude']]) {
+    const seen: unknown[] = [];
+    const r = await makeTempRepo();
+    const root = path.dirname(r.dir);
+    const web = path.join(root, 'web');
+    fs.mkdirSync(web);
+    fs.writeFileSync(path.join(web, 'index.html'), 'INDEX');
+    const args = resolveRunPaths(parseRunArgs(['--task', 'task.md', '--repo', r.dir, '--mode', 'graph', '--data-dir', 'data', '--no-review', ...extra]), root);
+    await runGraphInteractive({
+      args, graph: args.graph!, dataDir: args.dataDir!, title: 't', text: 'x', signal: new AbortController().signal, webRoot: web, lingerMs: 0,
+      catalog: sourceOf(), print: () => {}, printErr: () => {},
+      createRunner: (deps) => ({
+        ...createTaskRunner(deps),
+        start: async (req) => { seen.push(req); throw new UsageError('stop here'); },
+      }),
+    }).catch(() => undefined);
+    expect(seen).toHaveLength(1);
+    expect('masterVendor' in (seen[0] as object)).toBe(extra.length > 0);
+  }
+}, T);
+
 test('without a built web app: the serve message and exit code 1', async () => {
   const e = await start({ noWeb: true });
   expect(await e.done).toBe(1);

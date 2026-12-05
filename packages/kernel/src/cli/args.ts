@@ -32,7 +32,9 @@ export function parseMemoryModelFlag(raw: string | undefined): DrafterModel | un
  * Graph-mode settings; `RunArgs.timeoutMin` is then the timeout of each single turn. `models` and `efforts` are only
  * checked for their vendor here; the catalog check comes before the task starts (`checkGraphSettings`).
  */
-export interface GraphArgs { master: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
+export interface GraphArgs {
+  /** `--master`; left out: the 主控 card's route vendor when the task uses it, else claude (settled when the task starts). */
+  master?: Vendor; vendors: Vendor[]; models: Partial<Record<Vendor, string>>;
   /** `--claude-effort` / `--codex-effort`; left out when neither is given. */
   efforts?: Partial<Record<Vendor, string>>;
   maxParallel: number; gateFixMax: number; taskTimeoutMin: number; sessions: SessionsMode;
@@ -63,6 +65,7 @@ export const USAGE = `Usage:
                   [--memory-model claude|codex|<vendor>:<model>]
                   (the web UI; starts no task by itself)
   --sessions: persistent (default) keeps one CLI session per graph node; per-turn starts a CLI process per turn
+  --master: the master's vendor (default: the orchestrator role's route vendor when the task uses it, else claude)
   --no-review: no cross-vendor review of the nodes that write code (it is on by default in graph mode)
   --max-depth: levels of nodes below the master (default 1); with 2 or 3, a node the plan marks may split its part further
   trellis doctor
@@ -150,8 +153,9 @@ function parseGraphArgs(values: Values): GraphArgs {
   if (values['config-dir'] !== undefined) {
     throw new UsageError('--config-dir is not available in graph mode; per-vendor config directories arrive with accounts support');
   }
-  const master = str(values, 'master') ?? 'claude';
-  if (!isVendor(master)) throw new UsageError(`master must be one of ${VENDORS.join(', ')}`);
+  const rawMaster = str(values, 'master');
+  if (rawMaster !== undefined && !isVendor(rawMaster)) throw new UsageError(`master must be one of ${VENDORS.join(', ')}`);
+  const master = rawMaster as Vendor | undefined;
   let vendors: Vendor[] = [...VENDORS];
   const rawVendors = str(values, 'vendors');
   if (rawVendors !== undefined) {
@@ -159,7 +163,7 @@ function parseGraphArgs(values: Values): GraphArgs {
     if (!list.every(isVendor)) throw new UsageError(`vendors must be a comma-separated list of ${VENDORS.join(', ')}`);
     vendors = [...new Set(list)];
   }
-  if (!vendors.includes(master)) throw new UsageError(`--vendors must include the master vendor (${master})`);
+  if (master !== undefined && !vendors.includes(master)) throw new UsageError(`--vendors must include the master vendor (${master})`);
   const perVendor = (what: 'model' | 'effort'): Partial<Record<Vendor, string>> => {
     const out: Partial<Record<Vendor, string>> = {};
     for (const v of VENDORS) {
@@ -184,7 +188,7 @@ function parseGraphArgs(values: Values): GraphArgs {
   }
   const memoryModel = parseMemoryModelFlag(str(values, 'memory-model'));
   const maxDepth = str(values, 'max-depth') === undefined ? undefined : intFlag(values, 'max-depth', 1, 3, 1);
-  return { master, vendors, models, ...(Object.keys(efforts).length > 0 ? { efforts } : {}), maxParallel, gateFixMax, taskTimeoutMin,
+  return { ...(master !== undefined ? { master } : {}), vendors, models, ...(Object.keys(efforts).length > 0 ? { efforts } : {}), maxParallel, gateFixMax, taskTimeoutMin,
     sessions: parseSessions(str(values, 'sessions')), review: values['no-review'] !== true, ...(memoryModel ? { memoryModel } : {}),
     ...(maxDepth === undefined ? {} : { maxDepth }) };
 }

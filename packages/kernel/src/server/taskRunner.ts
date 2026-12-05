@@ -10,6 +10,8 @@ import type { CardService } from '../memory/cards.js';
 import type { Drafter } from '../memory/types.js';
 import { startToolServer, type StartTools } from '../mcp/toolServer.js';
 import { catalogFor, defaultsProblem, type CatalogSource } from '../models/catalog.js';
+import { defaultMasterVendor, masterChoiceProblem } from '../roles/master.js';
+import { listRoutes } from '../roles/store.js';
 import type { Db } from '../store/db.js';
 import { appendEvent, getHumanRequest, RequestClosedError } from '../store/repo.js';
 import type { ModelCatalog, NewTaskRequest } from './apiTypes.js';
@@ -25,7 +27,7 @@ export class ConflictError extends Error {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const FIELDS = new Set(['title', 'text', 'masterVendor', 'vendors', 'models', 'efforts', 'autonomy', 'maxParallel', 'gateFixMax', 'review', 'maxDepth']);
+const FIELDS = new Set(['title', 'text', 'masterVendor', 'masterModel', 'masterEffort', 'vendors', 'models', 'efforts', 'autonomy', 'maxParallel', 'gateFixMax', 'review', 'maxDepth']);
 const vendorList = VENDORS.join(', ');
 
 function intField(v: unknown, name: string, min: number, max: number, dflt: number): number {
@@ -55,7 +57,17 @@ function perVendor(raw: unknown, field: 'models' | 'efforts', vendors: Vendor[])
  * A new-task body checked by the command line's graph-mode rules, with the defaults filled in. Its models and efforts
  * are checked against the catalog separately (`defaultsProblem`), by `start` before the task starts.
  */
-export function parseNewTask(body: unknown): Required<NewTaskRequest> {
+export type ParsedNewTask = Required<Omit<NewTaskRequest, 'masterModel' | 'masterEffort'>> & Pick<NewTaskRequest, 'masterModel' | 'masterEffort'>;
+
+/** A new-task body's optional non-empty text field. */
+function optText(body: Record<string, unknown>, name: string): string | undefined {
+  const v = body[name];
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string' || v.trim() === '') throw new BadRequestError(`${name} must be a non-empty text`);
+  return v;
+}
+
+export function parseNewTask(body: unknown, defaultMaster: (vendors: readonly Vendor[]) => Vendor = () => 'claude'): ParsedNewTask {
   if (!isObject(body)) throw new BadRequestError('the body must be a JSON object');
   const unknown = Object.keys(body).filter((k) => !FIELDS.has(k));
   if (unknown.length > 0) throw new BadRequestError(`unknown field(s): ${unknown.join(', ')}`);
@@ -65,8 +77,10 @@ export function parseNewTask(body: unknown): Required<NewTaskRequest> {
     throw new BadRequestError('title must be a non-empty text');
   }
   const title = typeof body.title === 'string' ? body.title.trim() : ((text.split(/\r?\n/, 1)[0] ?? '').trim().slice(0, 120) || 'Task');
-  const master = body.masterVendor ?? 'claude';
-  if (typeof master !== 'string' || !isVendor(master)) throw new BadRequestError(`master must be one of ${vendorList}`);
+  const rawMaster = body.masterVendor;
+  if (rawMaster !== undefined && (typeof rawMaster !== 'string' || !isVendor(rawMaster))) throw new BadRequestError(`master must be one of ${vendorList}`);
+  const masterModel = optText(body, 'masterModel');
+  const masterEffort = optText(body, 'masterEffort');
   let vendors: Vendor[] = [...VENDORS];
   if (body.vendors !== undefined) {
     const list = body.vendors;
@@ -75,6 +89,7 @@ export function parseNewTask(body: unknown): Required<NewTaskRequest> {
     }
     vendors = [...new Set(list as Vendor[])];
   }
+  const master: Vendor = (rawMaster as Vendor | undefined) ?? defaultMaster(vendors);
   if (!vendors.includes(master)) throw new BadRequestError(`vendors must include the master vendor (${master})`);
   const models = perVendor(body.models, 'models', vendors);
   const efforts = perVendor(body.efforts, 'efforts', vendors);
@@ -83,7 +98,8 @@ export function parseNewTask(body: unknown): Required<NewTaskRequest> {
   const review = body.review ?? true;
   if (typeof review !== 'boolean') throw new BadRequestError('review must be true or false');
   return {
-    title, text, masterVendor: master, vendors, models, efforts, autonomy,
+    title, text, masterVendor: master, ...(masterModel !== undefined ? { masterModel } : {}), ...(masterEffort !== undefined ? { masterEffort } : {}),
+    vendors, models, efforts, autonomy,
     maxParallel: intField(body.maxParallel, 'maxParallel', 1, 8, 2),
     gateFixMax: intField(body.gateFixMax, 'gateFixMax', 0, 5, 2), review,
     maxDepth: intField(body.maxDepth, 'maxDepth', 1, 3, DEFAULT_LIMITS.maxDepth),
@@ -139,16 +155,20 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
    * The task's models and efforts against the catalog (Codex's list is fetched only for a task that uses Codex, D3), then
    * the run. The state is checked again after the fetch, with nothing awaited before the run is marked active.
    */
-  async function startChecked(v: Required<NewTaskRequest>): Promise<{ taskId: string }> {
+  async function startChecked(v: ParsedNewTask): Promise<{ taskId: string }> {
     const catalog = await catalogFor(deps.catalog, v.vendors);
-    const problem = defaultsProblem(catalog, v.models, v.efforts, (vendor, what) => `${vendor} ${what}`);
+    const problem = defaultsProblem(catalog, v.models, v.efforts, (vendor, what) => `${vendor} ${what}`)
+      ?? masterChoiceProblem(catalog, listRoutes(db), {
+        masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, efforts: v.efforts,
+        ...(v.masterModel !== undefined ? { masterModel: v.masterModel } : {}), ...(v.masterEffort !== undefined ? { masterEffort: v.masterEffort } : {}),
+      });
     if (problem) throw new BadRequestError(problem);
     if (closed) throw new ConflictError('the service is shutting down');
     if (active) throw new ConflictError('a task is already running');
     return launch(v, catalog);
   }
 
-  function launch(v: Required<NewTaskRequest>, catalog: ModelCatalog): Promise<{ taskId: string }> {
+  function launch(v: ParsedNewTask, catalog: ModelCatalog): Promise<{ taskId: string }> {
     const ac = new AbortController();
     const me: Active = { ac, taskId: null, control: null, done: Promise.resolve(), result: null };
     active = me;
@@ -156,6 +176,7 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
       const run = runGraphTask({
         db, repoPath: deps.repoPath, dataDir: deps.dataDir, taskTitle: v.title, taskText: v.text,
         masterVendor: v.masterVendor, vendors: v.vendors, models: v.models, efforts: v.efforts, catalog,
+        ...(v.masterModel !== undefined ? { masterModel: v.masterModel } : {}), ...(v.masterEffort !== undefined ? { masterEffort: v.masterEffort } : {}),
         autonomy: v.autonomy, review: v.review, exec, startTools: deps.startTools ?? startToolServer, human,
         limits: { ...DEFAULT_LIMITS, ...deps.limits, maxParallel: v.maxParallel, gateFixMax: v.gateFixMax, maxDepth: v.maxDepth },
         turnTimeoutMs: deps.turnTimeoutMs ?? 120 * 60_000, taskTimeoutMs: deps.taskTimeoutMs ?? 480 * 60_000,
@@ -175,8 +196,8 @@ export function createTaskRunner(deps: TaskRunnerDeps): TaskRunnerApi & {
   return {
     start(req) {
       if (closed) return Promise.reject(new ConflictError('the service is shutting down'));
-      let v: Required<NewTaskRequest>;
-      try { v = parseNewTask(req); } catch (e) { return Promise.reject(e instanceof Error ? e : new Error(String(e))); }
+      let v: ParsedNewTask;
+      try { v = parseNewTask(req, (vs) => defaultMasterVendor(db, vs)); } catch (e) { return Promise.reject(e instanceof Error ? e : new Error(String(e))); }
       if (active) return Promise.reject(new ConflictError('a task is already running'));
       return startChecked(v);
     },
