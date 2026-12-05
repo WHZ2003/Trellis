@@ -7,7 +7,7 @@ import { makeReviewHost, pickReviewer, reviewOn, type TaskVendors } from '../../
 import { deleteRole, saveRole, setRoute } from '../../src/roles/store.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { createNode, createTask } from '../../src/store/repo.js';
-import { catalogWith, FALLBACK } from '../helpers/catalog.js';
+import { catalogWith, codexModel, FALLBACK } from '../helpers/catalog.js';
 
 let db: Db;
 let dir: string;
@@ -22,7 +22,7 @@ afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 const node = (vendor: 'claude' | 'codex' | 'fake', extra: Record<string, unknown> = {}): NodeRecord =>
   createNode(db, { taskId, parentId: null, role: 'general-engineer', vendor, model: null, brief: 'b', cwd: dir, key: 'w', ...extra } as never);
 const task = (o: Partial<TaskVendors> = {}): TaskVendors =>
-  ({ vendors: ['claude', 'codex'], masterVendor: 'claude', models: { claude: 'opus', codex: 'gpt' }, efforts: {}, ...o });
+  ({ vendors: ['claude', 'codex'], masterVendor: 'claude', models: { claude: 'opus', codex: 'gpt' }, efforts: {}, catalog: FALLBACK, ...o });
 const customRole = (o: Record<string, unknown>): void => {
   saveRole(db, { name: 'web-dev', title: 'Web', description: 'Builds the web UI.', writablePaths: ['web/**'], maxAutonomy: 'edits',
     doneCommands: [], review: { enabled: true, vendor: 'other', role: 'reviewer' }, ...o });
@@ -79,6 +79,27 @@ describe('pickReviewer', () => {
     // A route without an effort falls through to the task's default.
     setRoute(db, { role: 'reviewer', vendor: 'codex', model: null }, FALLBACK);
     expect(pickReviewer(db, node('claude', { key: 'w3' }), task({ efforts }), new Set(), () => undefined)).toMatchObject({ vendor: 'codex', effort: 'low' });
+  });
+
+  test("a review node drops an inherited effort its model does not support, with one notice per role or vendor (Ruling 6)", () => {
+    const catalog = catalogWith([codexModel('gpt-c', ['medium'])]);
+    setRoute(db, { role: 'reviewer', vendor: 'codex', model: null, effort: 'high' }, FALLBACK);
+    const told = new Set<string>();
+    const notes: string[] = [];
+    const t = task({ models: { claude: 'opus', codex: 'gpt-c' }, efforts: { codex: 'low', claude: 'max' }, catalog });
+    // The route's high with the task's codex model gpt-c: dropped, said once for the role.
+    expect(pickReviewer(db, node('claude', { key: 'a' }), t, told, (x) => notes.push(x))).toMatchObject({ vendor: 'codex', model: 'gpt-c', effort: null });
+    expect(pickReviewer(db, node('claude', { key: 'b' }), t, told, (x) => notes.push(x))).toMatchObject({ vendor: 'codex', effort: null });
+    // Without the route's effort, the task's low is not a gpt-c effort either: said once for codex.
+    setRoute(db, { role: 'reviewer', vendor: 'codex', model: null }, FALLBACK);
+    expect(pickReviewer(db, node('claude', { key: 'c' }), t, told, (x) => notes.push(x))).toMatchObject({ vendor: 'codex', effort: null });
+    expect(pickReviewer(db, node('claude', { key: 'd' }), t, told, (x) => notes.push(x))).toMatchObject({ vendor: 'codex', effort: null });
+    // Claude's max with opus is supported.
+    expect(pickReviewer(db, node('codex', { key: 'e' }), t, told, (x) => notes.push(x))).toMatchObject({ vendor: 'claude', effort: 'max' });
+    expect(notes).toEqual([
+      'the effort "high" of role "reviewer" is not supported by codex model "gpt-c"; node "a-review" runs with the default effort',
+      'the task\'s codex effort "low" is not supported by codex model "gpt-c"; node "c-review" runs with the default effort',
+    ]);
   });
 
   test('a deleted custom review role falls back to the built-in reviewer', () => {

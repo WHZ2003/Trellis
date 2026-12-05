@@ -7,7 +7,7 @@ import type { ReviewRunner } from '../review/runner.js';
 import { buildCard, getCard, lookup, putCard } from '../registry/store.js';
 import { cleanOwns } from '../registry/globs.js';
 import { effortProblem, modelProblem } from '../models/catalog.js';
-import { listRoles, listRoutes, resolveNodeSettings, roleOrDefault } from '../roles/store.js';
+import { listRoles, listRoutes, noticeDroppedEffort, resolveNodeSettings, roleOrDefault, type DroppedEffort } from '../roles/store.js';
 import type { AgentCard } from '../registry/types.js';
 import { DEFAULT_ROLE } from '../roles/types.js';
 import type { ModelCatalog } from '../server/apiTypes.js';
@@ -53,6 +53,8 @@ export interface HandlerContext {
   now?: () => number;
   /** Roles whose route was ignored and already noticed in this run. */
   toldRoutes?: Set<string>;
+  /** Dropped efforts already noticed in this run (`noticeDroppedEffort`); the run shares it with its review nodes. */
+  toldEfforts?: Set<string>;
   /** The run's shared memory; without it the memory tools say so and hooks answer nothing. */
   memory?: MemoryRun;
   /** The run's question broker (`channel_ask`) and the notes owed to nodes; without a broker the tool says so. */
@@ -195,7 +197,7 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
     existingChildCount: children.length, existingNodeCount: work.length,
     limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: ctx.vendors },
     roles: listRoles(ctx.db).map((r) => r.name),
-    catalog: ctx.catalog, vendorFor: (role) => resolveNodeSettings({ role }, routes, ctx).vendor,
+    catalog: ctx.catalog, settingsFor: (n) => resolveNodeSettings(n, routes, ctx),
   });
   if (check.ok) return { ok: true, nodes: work, children: children.length };
   const what = tool === 'plan_submit' ? 'The plan was' : 'The new nodes were';
@@ -406,11 +408,12 @@ function createQueuedChildren(ctx: HandlerContext, parentId: string, plan: PlanS
     const idByKey = new Map(currentChildren(existing, parentId).flatMap((n) => (n.key ? [[n.key, n.id] as [string, string]] : [])));
     const created = plan.nodes.map((spec) => {
       const roleName = spec.role ?? DEFAULT_ROLE;
-      const { vendor, model, effort, ignoredRoute } = resolveNodeSettings({ ...spec, role: roleName }, listRoutes(db), ctx);
+      const { vendor, model, effort, ignoredRoute, droppedEffort } = resolveNodeSettings({ ...spec, role: roleName }, listRoutes(db), ctx);
       if (ignoredRoute && !(ctx.toldRoutes ??= new Set()).has(roleName)) {
         ctx.toldRoutes.add(roleName);
         ctx.notice(`the route of role "${roleName}" points to ${ignoredRoute.vendor}, which this task does not use; it is ignored and the node runs on ${vendor}`);
       }
+      if (droppedEffort) noticeDroppedEffort(ctx.toldEfforts ??= new Set(), ctx.notice, { ...droppedEffort, role: roleName, vendor, model, node: spec.key });
       const siblings = plan.nodes.filter((o) => o !== spec).map((o) => ({ key: o.key, title: o.title, goal: o.goal }));
       const { role } = roleOrDefault(db, roleName);
       const owns = cleanOwns(spec.owns);
@@ -503,7 +506,7 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
   if (!state) return noChild(a.key);
   const vendor = a.vendor ?? old.vendor;
   const model = a.model ?? (a.vendor !== undefined && a.vendor !== old.vendor ? ctx.models[a.vendor] ?? null : old.model);
-  const effort = nextEffort(ctx, old, vendor, a.effort);
+  const { effort } = rerunEffort(ctx, old, vendor, model, a.effort); // for the approval's detail; the rerun itself notices a drop
   const label = `Node "${a.key}"`;
   // New values are checked against the catalog (D7); the effort against the model the new version runs with.
   const modelErr = a.model === undefined || vendor === 'fake' ? null : modelProblem(ctx.catalog, vendor, a.model);
@@ -525,7 +528,7 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
     const again = rerunTarget(ctx, nodeId, a.key);
     if (isReply(again)) return again;
     if (again.id !== old.id) return { ok: false, text: `node ${a.key} changed while the rerun was waiting for approval; check it again` };
-    const next = rerunChild(ctx, old, { vendor, model, effort, note: a.note, doneCommands: a.doneCommands, from: 'parent' }, fresh);
+    const next = rerunChild(ctx, old, { vendor, model, effort: a.effort, note: a.note, doneCommands: a.doneCommands, from: 'parent' }, fresh);
     return { ok: true, text: `Node ${a.key} runs again as version ${next.version} ${fresh ? 'after your turn ends' : 'now'}; you will be woken with its report.` };
   };
   if (ctx.flow) {
@@ -546,19 +549,25 @@ async function nodeRerun(ctx: HandlerContext, nodeId: string,
 }
 
 /**
- * The effort of a node's new version on `vendor`: `effort` when given; else, on another vendor than the old version's,
- * that vendor's task default (the old vendor's effort may mean nothing there); else the old version's.
+ * The effort of a node's new version on `vendor` with `model`: `effort` when given (checked by the caller); else, on
+ * another vendor than the old version's, that vendor's task default (the old vendor's effort may mean nothing there);
+ * else the old version's. An inherited effort that `model` does not support is dropped to null (Ruling 6): a task
+ * default always, a kept one when the model changes (an unchanged model keeps its effort, even a hand-typed one).
  */
-function nextEffort(ctx: HandlerContext, old: NodeRecord, vendor: Vendor | 'fake', effort: string | null | undefined): string | null {
-  if (effort !== undefined) return effort;
-  if (vendor === old.vendor) return old.effort;
-  return vendor === 'fake' ? null : ctx.efforts[vendor] ?? null;
+function rerunEffort(ctx: HandlerContext, old: NodeRecord, vendor: Vendor | 'fake', model: string | null,
+  effort: string | null | undefined): { effort: string | null; dropped?: DroppedEffort } {
+  if (effort !== undefined) return { effort };
+  const kept = vendor === old.vendor;
+  const inherited = kept ? old.effort : vendor === 'fake' ? null : ctx.efforts[vendor] ?? null;
+  if (inherited === null || vendor === 'fake' || (kept && model === old.model)) return { effort: inherited };
+  if (effortProblem(ctx.catalog, vendor, model, inherited) === null) return { effort: inherited };
+  return { effort: null, dropped: { effort: inherited, from: kept ? 'kept' : 'task' } };
 }
 
 /** A new version of a node: what changes from the old one. */
 export interface RerunChanges {
   vendor: Vendor | 'fake'; model: string | null; note: string | undefined;
-  /** The new version's effort; undefined: the task default on another vendor, else the old version's (`nextEffort`). */
+  /** The new version's effort; undefined: the task default on another vendor, else the old version's (`rerunEffort`). */
   effort?: string | null | undefined;
   /** Replace the old version's check commands; undefined keeps them. */
   doneCommands: string[] | undefined;
@@ -591,7 +600,11 @@ export function rerunChild(ctx: HandlerContext, old: NodeRecord, changes: RerunC
 function createRerun(ctx: HandlerContext, old: NodeRecord, changes: RerunChanges, fresh: boolean): NodeRecord {
   const { db, taskId } = ctx;
   const { vendor, model } = changes;
-  const effort = nextEffort(ctx, old, vendor, changes.effort);
+  const { effort, dropped } = rerunEffort(ctx, old, vendor, model, changes.effort);
+  if (dropped && vendor !== 'fake') {
+    noticeDroppedEffort(ctx.toldEfforts ??= new Set(), ctx.notice,
+      { ...dropped, role: changes.role ?? old.role, vendor, model, node: old.key ?? old.id.slice(0, 8) });
+  }
   return inTransaction(db, (): NodeRecord => {
     const nodes = listNodes(db, taskId);
     const superseded = supersededIds(nodes);

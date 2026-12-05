@@ -25,8 +25,11 @@ export interface PlanContext {
   roles: string[];
   /** The models and efforts a node's `model` and `effort` must be among. */
   catalog: ModelCatalog;
-  /** The vendor a node with this role and no vendor of its own runs on (D8): its route's when the task uses it, else the master's. */
-  vendorFor(role: string): Vendor;
+  /**
+   * The vendor and model a node will run with. Vendor (D8): its own, else its role's route's when the task uses it, else
+   * the master's. Model: its own, else the route's (same vendor), else the task's default for the vendor, else null.
+   */
+  settingsFor(node: { role: string; vendor?: Vendor; model?: string }): { vendor: Vendor; model: string | null };
 }
 
 const KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -147,15 +150,15 @@ function validateShaped(plan: PlanSpec, ctx: PlanContext): { ok: true } | { ok: 
 }
 
 /**
- * A node's model and effort against the catalog, on the vendor it will run on: its own, else its role's (D8). Without a
- * model of its own (or with one that is not offered), its effort is checked against the vendor's default model.
+ * A node's own model and effort against the catalog, on the vendor it will run on (D8). Its effort is checked against
+ * the model it will run with (Ruling 7): its own, else its route's or the task's default; with none (or with a model of
+ * its own that is not offered), against the vendor's default-model efforts.
  */
 function settingsErrors(label: string, n: PlanNodeSpec, ctx: PlanContext): string[] {
   if (n.model === undefined && n.effort === undefined) return [];
-  const vendor = n.vendor ?? ctx.vendorFor(n.role ?? DEFAULT_ROLE);
+  const { vendor, model } = ctx.settingsFor({ ...n, role: n.role ?? DEFAULT_ROLE });
   const modelErr = n.model === undefined ? null : modelProblem(ctx.catalog, vendor, n.model);
-  const effortErr = n.effort === undefined ? null
-    : effortProblem(ctx.catalog, vendor, n.model !== undefined && modelErr === null ? n.model : null, n.effort);
+  const effortErr = n.effort === undefined ? null : effortProblem(ctx.catalog, vendor, modelErr === null ? model : null, n.effort);
   return [modelErr, effortErr].flatMap((p) => (p === null ? [] : [`${label}: ${p}`]));
 }
 

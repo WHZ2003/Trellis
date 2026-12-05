@@ -150,14 +150,23 @@ export function deleteRoute(db: Db, role: string): boolean {
 }
 
 /**
+ * An effort a node did not ask for (its role's route's, the task's default for its vendor, or its previous version's)
+ * that its vendor and model do not support: the node runs with the CLI's default effort instead (Ruling 6).
+ */
+export interface DroppedEffort { effort: string; from: 'route' | 'task' | 'kept' }
+
+/**
  * Vendor, model and effort for a node (§5.3). The vendor: the plan's, then the role's route (when the task uses its
  * vendor), then the master's. The model and the effort each: the plan's, then the route's (when the node runs on the
- * route's vendor), then the task's default for the node's vendor, else null (the CLI decides).
+ * route's vendor), then the task's default for the node's vendor, else null (the CLI decides). With `ctx.catalog`, an
+ * inherited effort the resolved model does not support becomes null and is returned as `droppedEffort`; the node's own
+ * effort is never dropped (the plan check refuses it).
  */
 export function resolveNodeSettings(
   node: { vendor?: Vendor; model?: string; effort?: string; role: string }, routes: Route[],
-  ctx: { vendors: readonly Vendor[]; masterVendor: Vendor; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>> },
-): { vendor: Vendor; model: string | null; effort: string | null; ignoredRoute?: Route } {
+  ctx: { vendors: readonly Vendor[]; masterVendor: Vendor; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>;
+    catalog?: ModelCatalog },
+): { vendor: Vendor; model: string | null; effort: string | null; ignoredRoute?: Route; droppedEffort?: DroppedEffort } {
   const route = routes.find((r) => r.role === node.role);
   let vendor: Vendor = ctx.masterVendor;
   let ignoredRoute: Route | undefined;
@@ -167,8 +176,31 @@ export function resolveNodeSettings(
   }
   const own = route && route.vendor === vendor ? route : undefined;
   const model = node.model ?? own?.model ?? ctx.models[vendor] ?? null;
-  const effort = node.effort ?? own?.effort ?? ctx.efforts[vendor] ?? null;
-  return ignoredRoute ? { vendor, model, effort, ignoredRoute } : { vendor, model, effort };
+  let effort = node.effort ?? own?.effort ?? ctx.efforts[vendor] ?? null;
+  let droppedEffort: DroppedEffort | undefined;
+  if (node.effort === undefined && effort !== null && ctx.catalog && effortProblem(ctx.catalog, vendor, model, effort) !== null) {
+    droppedEffort = { effort, from: own?.effort != null ? 'route' : 'task' };
+    effort = null;
+  }
+  return { vendor, model, effort, ...(ignoredRoute ? { ignoredRoute } : {}), ...(droppedEffort ? { droppedEffort } : {}) };
+}
+
+/**
+ * Tells the user that node `node` runs with the default effort because `d.effort` is not supported on `vendor`/`model`:
+ * once per role for a route's effort, once per vendor for a task default (`told` keeps what was said), every time for
+ * a previous version's effort.
+ */
+export function noticeDroppedEffort(told: Set<string>, notice: (t: string) => void,
+  d: DroppedEffort & { role: string; vendor: Vendor; model: string | null; node: string }): void {
+  const key = d.from === 'route' ? `effort:role:${d.role}` : d.from === 'task' ? `effort:task:${d.vendor}` : null;
+  if (key !== null) {
+    if (told.has(key)) return;
+    told.add(key);
+  }
+  const on = d.model !== null ? `${d.vendor} model "${d.model}"` : `${d.vendor}'s default model`;
+  notice(d.from === 'route' ? `the effort "${d.effort}" of role "${d.role}" is not supported by ${on}; node "${d.node}" runs with the default effort`
+    : d.from === 'task' ? `the task's ${d.vendor} effort "${d.effort}" is not supported by ${on}; node "${d.node}" runs with the default effort`
+      : `the effort "${d.effort}" of node "${d.node}" is not supported by ${on}; its new version runs with the default effort`);
 }
 
 export function capAutonomy(task: 'edits' | 'full', role: Role): 'edits' | 'full' {

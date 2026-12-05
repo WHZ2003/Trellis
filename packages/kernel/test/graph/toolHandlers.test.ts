@@ -52,11 +52,14 @@ function failedChild(key: string, vendor: Vendor, effort: string | null, model: 
   return transitionNode(db, n.id, 'failed');
 }
 
-function context(o: { efforts?: Partial<Record<Vendor, string>>; models?: Partial<Record<Vendor, string>>; catalog?: ModelCatalog } = {}): HandlerContext {
+function context(o: {
+  efforts?: Partial<Record<Vendor, string>>; models?: Partial<Record<Vendor, string>>; catalog?: ModelCatalog; notices?: string[];
+} = {}): HandlerContext {
   return {
     db, taskId, masterId: master.id, human: headlessHuman(), limits: DEFAULT_LIMITS,
     masterVendor: 'claude', vendors: ['claude', 'codex'], models: o.models ?? {}, efforts: o.efforts ?? {}, catalog: o.catalog ?? CAT, parents,
-    isDelegating: () => false, signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null, notice: () => {},
+    isDelegating: () => false, signal: new AbortController().signal, turnSignal: () => new AbortController().signal, flow: null,
+    notice: (t) => { o.notices?.push(t); },
   };
 }
 
@@ -146,4 +149,78 @@ test("a rerun on another vendor without an effort takes the new vendor's task de
   ctx.efforts = {};
   expect((await h.nodeRerun(master.id, { key: 'w', vendor: 'codex' })).ok).toBe(true);
   expect(byKey('w')).toMatchObject({ version: 5, vendor: 'codex', effort: null });
+});
+
+/** gpt-a supports low and high, gpt-c only medium; codex's default model low, medium and high. */
+const CAT2 = catalogWith([codexModel('gpt-a', ['low', 'high']), codexModel('gpt-c', ['medium'])]);
+
+test('an inherited effort the node\'s model does not support is dropped with one notice per role or vendor, and the plan is accepted (Ruling 6)', async () => {
+  setRoute(db, { role: 'reviewer', vendor: 'codex', model: null, effort: 'high' }, CAT2);
+  const notices: string[] = [];
+  const h = createToolHandlers(context({ models: { codex: 'gpt-c' }, efforts: { claude: 'max', codex: 'low' }, catalog: CAT2, notices }));
+  const r = await h.planSubmit(master.id, { nodes: [
+    spec('a', { role: 'reviewer' }), spec('b', { role: 'reviewer' }),
+    spec('c', { vendor: 'codex' }), spec('d', { vendor: 'codex', model: 'gpt-a' }), spec('e', { vendor: 'codex' }),
+    spec('f'),
+  ] });
+  expect(r.ok).toBe(true);
+  // The route's high and the task's low are not gpt-c efforts: dropped to null (the CLI's default), never sent.
+  expect(settings(byKey('a'))).toEqual({ vendor: 'codex', model: 'gpt-c', effort: null });
+  expect(settings(byKey('b'))).toEqual({ vendor: 'codex', model: 'gpt-c', effort: null });
+  expect(settings(byKey('c'))).toEqual({ vendor: 'codex', model: 'gpt-c', effort: null });
+  expect(settings(byKey('e'))).toEqual({ vendor: 'codex', model: 'gpt-c', effort: null });
+  // Where the model supports them they stay.
+  expect(settings(byKey('d'))).toEqual({ vendor: 'codex', model: 'gpt-a', effort: 'low' });
+  expect(settings(byKey('f'))).toEqual({ vendor: 'claude', model: null, effort: 'max' });
+  expect(notices).toEqual([
+    'the effort "high" of role "reviewer" is not supported by codex model "gpt-c"; node "a" runs with the default effort',
+    'the task\'s codex effort "low" is not supported by codex model "gpt-c"; node "c" runs with the default effort',
+  ]);
+});
+
+test('an explicit effort with no plan model is checked against the route\'s or the task default\'s model (Ruling 7)', async () => {
+  setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-a' }, CAT2);
+  const h = createToolHandlers(context({ models: { codex: 'gpt-c' }, catalog: CAT2 }));
+  expect(await h.planSubmit(master.id, { nodes: [
+    spec('x', { role: 'reviewer', effort: 'medium' }),
+    spec('y', { vendor: 'codex', effort: 'high' }),
+  ] })).toEqual({ ok: false, text: [
+    'The plan was rejected. Fix these problems and call plan_submit again:',
+    '- Node "x": effort "medium" is not supported by codex model "gpt-a"; use one of: low, high, or leave it out.',
+    '- Node "y": effort "high" is not supported by codex model "gpt-c"; use one of: medium, or leave it out.',
+  ].join('\n') });
+  expect((await h.planSubmit(master.id, { nodes: [spec('x', { role: 'reviewer', effort: 'high' }), spec('y', { vendor: 'codex', effort: 'medium' })] })).ok).toBe(true);
+  expect(settings(byKey('x'))).toEqual({ vendor: 'codex', model: 'gpt-a', effort: 'high' });
+  expect(settings(byKey('y'))).toEqual({ vendor: 'codex', model: 'gpt-c', effort: 'medium' });
+});
+
+test('a rerun drops a kept or default effort its new model does not support, with a notice (Ruling 6)', async () => {
+  parents.root().planAccepted = true;
+  const notices: string[] = [];
+  const ctx = context({ efforts: { codex: 'low' }, catalog: CAT2, notices });
+  const h = createToolHandlers(ctx);
+  // The same vendor with another model: the kept effort is not a gpt-c effort.
+  failedChild('w', 'codex', 'high', 'gpt-a');
+  expect((await h.nodeRerun(master.id, { key: 'w', model: 'gpt-c' })).ok).toBe(true);
+  const w2 = byKey('w');
+  expect(w2).toMatchObject({ version: 2, vendor: 'codex', model: 'gpt-c', effort: null });
+  // Another vendor: its task default is not a gpt-c effort either.
+  failedChild('z', 'claude', 'max');
+  expect((await h.nodeRerun(master.id, { key: 'z', vendor: 'codex', model: 'gpt-c' })).ok).toBe(true);
+  expect(byKey('z')).toMatchObject({ version: 2, vendor: 'codex', model: 'gpt-c', effort: null });
+  expect(notices).toEqual([
+    'the effort "high" of node "w" is not supported by codex model "gpt-c"; its new version runs with the default effort',
+    'the task\'s codex effort "low" is not supported by codex model "gpt-c"; node "z" runs with the default effort',
+  ]);
+  // An effort the parent writes is still refused, not dropped.
+  fail(w2);
+  expect((await h.nodeRerun(master.id, { key: 'w', effort: 'high' })).ok).toBe(false);
+  // The user's rerun follows the same rule.
+  const w3 = rerunChild(ctx, getNode(db, w2.id)!, { vendor: 'codex', model: 'gpt-a', note: undefined, doneCommands: undefined, from: 'user' }, false);
+  expect(w3).toMatchObject({ version: 3, model: 'gpt-a', effort: null }); // gpt-c's null is kept: nothing to judge
+  // Without a model change the kept effort is not judged (a hand-typed model keeps its effort).
+  failedChild('k', 'codex', 'xhigh', 'gpt-legacy');
+  expect((await h.nodeRerun(master.id, { key: 'k' })).ok).toBe(true);
+  expect(byKey('k')).toMatchObject({ version: 2, model: 'gpt-legacy', effort: 'xhigh' });
+  expect(notices).toHaveLength(2);
 });

@@ -115,6 +115,24 @@ test('resolveNodeSettings: plan, then route (same vendor), then the task default
   expect(resolveNodeSettings({ role: 'r' }, [r], { ...full, vendors: ['claude'] })).toEqual({ vendor: 'claude', model: 'sonnet', effort: 'max', ignoredRoute: r });
 });
 
+test('resolveNodeSettings drops an inherited effort the resolved model does not support, never the node\'s own (Ruling 6)', () => {
+  const catalog = catalogWith([codexModel('gpt-a', ['low', 'high']), codexModel('gpt-c', ['medium'])]);
+  const r = { role: 'r', vendor: 'codex' as const, model: null, effort: 'high' };
+  const c = { ...ctx, models: { codex: 'gpt-c' }, efforts: { codex: 'low' }, catalog };
+  // The route's effort with the task's codex model, gpt-c: not supported, dropped to null.
+  expect(resolveNodeSettings({ role: 'r' }, [r], c)).toEqual({ vendor: 'codex', model: 'gpt-c', effort: null, droppedEffort: { effort: 'high', from: 'route' } });
+  // The task's default effort with the plan's model: not supported either.
+  expect(resolveNodeSettings({ role: 'x', vendor: 'codex' }, [], c))
+    .toEqual({ vendor: 'codex', model: 'gpt-c', effort: null, droppedEffort: { effort: 'low', from: 'task' } });
+  // Supported inherited efforts stay.
+  expect(resolveNodeSettings({ role: 'r', model: 'gpt-a' }, [r], c)).toEqual({ vendor: 'codex', model: 'gpt-a', effort: 'high' });
+  // The node's own effort is never dropped here: the plan check refuses it instead.
+  expect(resolveNodeSettings({ role: 'r', effort: 'xhigh' }, [r], c)).toEqual({ vendor: 'codex', model: 'gpt-c', effort: 'xhigh' });
+  // Without a catalog nothing is judged.
+  const { catalog: _judge, ...unjudged } = c;
+  expect(resolveNodeSettings({ role: 'r' }, [r], unjudged)).toEqual({ vendor: 'codex', model: 'gpt-c', effort: 'high' });
+});
+
 test('setRoute stores the effort and refuses one the catalog does not allow', () => {
   const cat = catalogWith([codexModel('gpt-a', ['low', 'high']), 'gpt-b']);
   expect(setRoute(db, { role: 'reviewer', vendor: 'claude', model: 'opus', effort: 'xhigh' }, cat))

@@ -170,8 +170,11 @@ class GraphRun implements StepInHost {
   private registry: RunRegistry | null = null;
   /** Reviews the writing nodes' work as part of their done gate (§10); null when the run does not review. */
   private reviewer: ReviewRunner | null = null;
-  /** Roles whose review vendor is not in this task, already noticed. */
-  private readonly toldReviewVendor = new Set<string>();
+  /**
+   * What was already noticed once in this run: roles whose review vendor is not in this task (by role name) and dropped
+   * efforts (`effort:` keys, shared by the tool handlers and the review picks so each is said once).
+   */
+  private readonly told = new Set<string>();
 
   constructor(private readonly input: GraphRunInput, private readonly repo: { branch: string; head: string }) {
     this.turns = new TurnScopes(input.db, input.exec, { keep: (r) => this.flow?.keeps(r) ?? false });
@@ -324,7 +327,7 @@ class GraphRun implements StepInHost {
       parents: this.parents,
       isDelegating: (nodeId) => this.parents.get(nodeId)?.root === false,
       signal: this.ac.signal, turnSignal: (nodeId) => this.turns.signal(nodeId), flow: this.flow, notice: (t) => this.notice(t),
-      toldRoutes: new Set(), memory: this.memory, now: () => this.now(), channels, notes,
+      toldRoutes: new Set(), toldEfforts: this.told, memory: this.memory, now: () => this.now(), channels, notes,
       ...(this.reviewer ? { review: this.reviewer } : {}),
     };
     this.host = await input.startTools(createToolHandlers(this.handlers));
@@ -677,7 +680,8 @@ class GraphRun implements StepInHost {
   /** The review runner's view of this run: its turns run through the run's scopes, with the memory core block and approvals. */
   private reviewHost(): ReviewHost {
     const memory = this.memory!;
-    const task = { vendors: this.input.vendors, masterVendor: this.input.masterVendor, models: this.input.models, efforts: this.input.efforts };
+    const task = { vendors: this.input.vendors, masterVendor: this.input.masterVendor, models: this.input.models, efforts: this.input.efforts,
+      catalog: this.input.catalog };
     return makeReviewHost({
       db: this.db, taskId: this.taskId, exec: this.turns.executor, waits: this.waits!,
       limits: { checkTimeoutMs: this.limits.checkTimeoutMs, turnTimeoutMs: this.input.turnTimeoutMs },
@@ -688,7 +692,7 @@ class GraphRun implements StepInHost {
         return { onEvent: (e) => memory.observe(r.id, e), ...(memory.coreFile ? { systemPromptFile: memory.coreFile } : {}),
           ...(approve ? { approve } : {}), ...(r.vendor === 'codex' ? { promptPrefix: tag('kernel', memory.coreText) } : {}) };
       },
-      pick: (w) => pickReviewer(this.db, w, task, this.toldReviewVendor, (t) => this.notice(t)), notice: (t) => this.notice(t),
+      pick: (w) => pickReviewer(this.db, w, task, this.told, (t) => this.notice(t)), notice: (t) => this.notice(t),
     });
   }
 

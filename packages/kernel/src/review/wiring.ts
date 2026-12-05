@@ -1,14 +1,18 @@
 import type { McpEndpoint, NodeRecord, Vendor } from '../core/types.js';
 import type { TurnExecutor } from '../graph/nodeRunner.js';
 import type { WaitGraph } from '../graph/waits.js';
-import { getRole, listRoutes, roleOrDefault } from '../roles/store.js';
+import { effortProblem } from '../models/catalog.js';
+import { getRole, listRoutes, noticeDroppedEffort, roleOrDefault } from '../roles/store.js';
 import { REVIEWER_ROLE, type Role } from '../roles/types.js';
+import type { ModelCatalog } from '../server/apiTypes.js';
 import type { Db } from '../store/db.js';
 import type { ReviewHost } from './runner.js';
 
 /** What the task's vendors, models and efforts decide for who reviews. */
 export interface TaskVendors {
   vendors: readonly Vendor[]; masterVendor: Vendor; models: Partial<Record<Vendor, string>>; efforts: Partial<Record<Vendor, string>>;
+  /** What an inherited effort is judged by: one the reviewer's model does not support is dropped (Ruling 6). */
+  catalog: ModelCatalog;
 }
 
 /**
@@ -23,7 +27,8 @@ export function reviewOn(db: Db, runReviews: boolean, node: NodeRecord): boolean
  * Who reviews `w` (§10, D11). The vendor: for `other`, the first of the task's vendors that is not w's, else w's own (a
  * second session); a named vendor the task does not use falls back the same way, noticed once per role. The model and
  * the effort each: the review role's route when it points to that vendor, else the task's default for the vendor, else
- * null. `writablePaths` are w's role's, for the reviewer's prompt.
+ * null; an effort the model does not support is dropped to null, noticed once per role or vendor (`told` keeps what
+ * was said, shared with the run's tool handlers). `writablePaths` are w's role's, for the reviewer's prompt.
  */
 export function pickReviewer(db: Db, w: NodeRecord, task: TaskVendors, told: Set<string>, notice: (t: string) => void):
   { vendor: Vendor; model: string | null; effort: string | null; role: Role; writablePaths: string[] } {
@@ -45,7 +50,12 @@ export function pickReviewer(db: Db, w: NodeRecord, task: TaskVendors, told: Set
   const found = listRoutes(db).find((r) => r.role === role.name);
   const route = found?.vendor === vendor ? found : undefined;
   const model = route?.model ?? task.models[vendor] ?? null;
-  const effort = route?.effort ?? task.efforts[vendor] ?? null;
+  let effort = route?.effort ?? task.efforts[vendor] ?? null;
+  if (effort !== null && effortProblem(task.catalog, vendor, model, effort) !== null) {
+    noticeDroppedEffort(told, notice, { effort, from: route?.effort != null ? 'route' : 'task', role: role.name, vendor, model,
+      node: `${w.key ?? w.id.slice(0, 8)}-review` });
+    effort = null;
+  }
   return { vendor, model, effort, role, writablePaths: own.writablePaths };
 }
 

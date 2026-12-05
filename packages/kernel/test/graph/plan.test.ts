@@ -5,7 +5,8 @@ import { catalogWith, codexModel, FALLBACK } from '../helpers/catalog.js';
 
 const base = { key: 'api', title: 'API', goal: 'g', deliverables: 'd', doneCommands: ['npm test'] };
 const ctx: PlanContext = { parentDepth: 0, existingKeys: [] as string[], dependableKeys: [] as string[], existingChildCount: 0, existingNodeCount: 1, roles: ['general-engineer', 'reviewer'],
-  limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const }, catalog: FALLBACK, vendorFor: () => 'claude' };
+  limits: { maxDepth: 1, maxFanout: 8, maxTotalNodes: 16, vendors: ['claude', 'codex'] as const }, catalog: FALLBACK,
+  settingsFor: (n) => ({ vendor: n.vendor ?? 'claude', model: n.model ?? null }) };
 
 test('accepts a minimal valid plan', () => {
   expect(validatePlan({ nodes: [base] }, ctx)).toEqual({ ok: true });
@@ -156,8 +157,11 @@ test('a plan with an unknown model or an effort the vendor (or the codex model) 
 
 test('a plan node with an effort but no vendor is checked against the vendor it will run on', () => {
   const asked: string[] = [];
-  const vendorFor = (role: string): Vendor => { asked.push(role); return role === 'reviewer' ? 'codex' : 'claude'; };
-  const c = { ...ctx, vendorFor };
+  const settingsFor: PlanContext['settingsFor'] = (n) => {
+    asked.push(n.role);
+    return { vendor: n.vendor ?? (n.role === 'reviewer' ? 'codex' : 'claude'), model: n.model ?? null };
+  };
+  const c = { ...ctx, settingsFor };
   // The reviewer role runs on codex (its route, D8): xhigh is not a codex effort there.
   expect(errorsOf({ nodes: [{ ...base, role: 'reviewer', effort: 'xhigh' }] }, c))
     .toEqual(['Node "api": effort "xhigh" is not supported by codex; use one of: low, medium, high, or leave it out.']);
@@ -166,4 +170,33 @@ test('a plan node with an effort but no vendor is checked against the vendor it 
   expect(asked).toEqual(['reviewer', 'general-engineer']);
   // A node that names its vendor is checked against it, whatever its role's vendor.
   expect(validatePlan({ nodes: [{ ...base, role: 'reviewer', vendor: 'claude', effort: 'xhigh' }] }, c)).toEqual({ ok: true });
+  // A node with neither a model nor an effort needs no resolving.
+  asked.length = 0;
+  expect(validatePlan({ nodes: [{ ...base, role: 'reviewer' }] }, c)).toEqual({ ok: true });
+  expect(asked).toEqual([]);
+});
+
+test('an explicit effort without a model of its own is checked against the model the node will run with (Ruling 7)', () => {
+  const cat = catalogWith([codexModel('gpt-a', ['low', 'high']), codexModel('gpt-c', ['medium'])], ['low', 'medium', 'high']);
+  // The resolver stands in for the route (reviewer: codex gpt-a) and the task default (codex: gpt-c).
+  const settingsFor: PlanContext['settingsFor'] = (n) => {
+    const vendor: Vendor = n.vendor ?? (n.role === 'reviewer' ? 'codex' : 'claude');
+    const fallback = n.role === 'reviewer' ? 'gpt-a' : vendor === 'codex' ? 'gpt-c' : null;
+    return { vendor, model: n.model ?? fallback };
+  };
+  const c = { ...ctx, catalog: cat, settingsFor };
+  // The route's model: gpt-a has no medium.
+  expect(errorsOf({ nodes: [{ ...base, role: 'reviewer', effort: 'medium' }] }, c))
+    .toEqual(['Node "api": effort "medium" is not supported by codex model "gpt-a"; use one of: low, high, or leave it out.']);
+  expect(validatePlan({ nodes: [{ ...base, role: 'reviewer', effort: 'high' }] }, c)).toEqual({ ok: true });
+  // The task's default model for codex: gpt-c has only medium.
+  expect(errorsOf({ nodes: [{ ...base, vendor: 'codex', effort: 'high' }] }, c))
+    .toEqual(['Node "api": effort "high" is not supported by codex model "gpt-c"; use one of: medium, or leave it out.']);
+  // The plan's own model comes first.
+  expect(validatePlan({ nodes: [{ ...base, role: 'reviewer', model: 'gpt-c', effort: 'medium' }] }, c)).toEqual({ ok: true });
+  // No model anywhere: the vendor's default efforts.
+  expect(validatePlan({ nodes: [{ ...base, vendor: 'claude', effort: 'max' }] }, c)).toEqual({ ok: true });
+  const none = { ...c, settingsFor: (n: { vendor?: Vendor; model?: string; role: string }) => ({ vendor: n.vendor ?? 'codex' as Vendor, model: n.model ?? null }) };
+  expect(errorsOf({ nodes: [{ ...base, effort: 'xhigh' }] }, none))
+    .toEqual(['Node "api": effort "xhigh" is not supported by codex; use one of: low, medium, high, or leave it out.']);
 });
