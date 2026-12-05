@@ -9,7 +9,7 @@ import { DEFAULT_LIMITS } from '../graph/scheduler.js';
 import { createSessionExecutor } from '../graph/sessionExecutor.js';
 import { taskWorktreeRoot } from '../graph/workspace.js';
 import { startToolServer } from '../mcp/toolServer.js';
-import { defaultMasterVendor } from '../roles/master.js';
+import { resolveMasterVendor } from '../roles/master.js';
 import { catalogFor, createModelCatalog, defaultsProblem, type CatalogSource } from '../models/catalog.js';
 import type { ModelCatalog } from '../server/apiTypes.js';
 import type { Db } from '../store/db.js';
@@ -39,8 +39,7 @@ export async function runGraph(input: {
   catalog?: CatalogSource;
 }): Promise<number> {
   const { db, args, graph, dataDir } = input;
-  const masterVendor = graph.master ?? defaultMasterVendor(db, graph.vendors);
-  if (!graph.vendors.includes(masterVendor)) throw new UsageError(`--vendors must include the master vendor (${masterVendor})`);
+  const masterVendor = resolveMasterVendor(db, graph);
   const catalog = await checkGraphSettings(graph, input.catalog ?? createModelCatalog());
   const say = (line: string): void => { process.stderr.write(`${line}\n`); };
   const keys = new Map<string, string>();

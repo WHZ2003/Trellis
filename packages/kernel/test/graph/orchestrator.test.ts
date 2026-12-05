@@ -588,3 +588,23 @@ test("a card effort the master's model does not support becomes the default, wit
   expect(n).toBeDefined();
   expect(n!.masterNodeId).toBe(r.masterNodeId);
 }, T);
+
+test("a 主控 card route on another vendor than the master's is ignored with a notice on the master", async () => {
+  setRoute(db, { role: 'orchestrator', vendor: 'codex', model: null, effort: null }, FALLBACK);
+  const notices: { text: string; masterNodeId: string }[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile,
+    { onNotice: (text, at) => notices.push({ text, masterNodeId: at.masterNodeId }) });
+  const r = await runGraphTask(h.input);
+  expect(getNode(db, r.masterNodeId)).toMatchObject({ vendor: 'claude' });
+  const n = notices.filter((x) => x.text.includes('orchestrator') && x.text.includes('codex'));
+  expect(n).toHaveLength(1);
+  expect(n[0]!.masterNodeId).toBe(r.masterNodeId);
+}, T);
+
+test("a 主控 card route on the master's vendor gives no ignored-route notice", async () => {
+  setRoute(db, { role: 'orchestrator', vendor: 'claude', model: null, effort: null }, FALLBACK);
+  const notices: string[] = [];
+  const h = harness(planThenFinish({ nodes: [spec('alpha')] }), writeOwnFile, { onNotice: (text) => notices.push(text) });
+  await runGraphTask(h.input);
+  expect(notices.filter((t) => t.includes('orchestrator'))).toEqual([]);
+}, T);

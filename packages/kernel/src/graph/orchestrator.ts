@@ -88,7 +88,6 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 const label = (n: NodeRecord): string => n.key ?? n.id.slice(0, 8);
 /** setTimeout fires at once for delays above 2^31-1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
-/** The master is not in the role library; its card names this role. */
 
 class EventQueue {
   private readonly items: LoopEvent[] = [];
@@ -307,6 +306,10 @@ class GraphRun implements StepInHost {
     this.masterId = master.id;
     if (settings.droppedEffort) {
       noticeDroppedEffort(this.told, (t) => this.notice(t), { ...settings.droppedEffort, role: ORCHESTRATOR_ROLE, vendor: settings.vendor, model: settings.model, node: 'master' });
+    }
+    const cardRoute = listRoutes(db).find((r) => r.role === ORCHESTRATOR_ROLE);
+    if (cardRoute && cardRoute.vendor !== settings.vendor) {
+      this.notice(`the route of the orchestrator role points to ${cardRoute.vendor}; the master runs on ${settings.vendor}, so the route's model and effort are not used`);
     }
     const rootState = this.parents.add(master.id, true);
     this.masterBranch = branchName(task.id, 'master', 1);

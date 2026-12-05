@@ -3,6 +3,7 @@ import { taskWorktreeRoot } from '../graph/workspace.js';
 import type { GraphArgs, RunArgs } from './args.js';
 import { checkGraphSettings } from './graphRun.js';
 import { graphExitCode, writeMetrics } from './output.js';
+import { resolveMasterVendor } from '../roles/master.js';
 import { checkWebRoot, webRootFor, withService, type ServeInput, type ServiceOptions } from './serve.js';
 
 /** How long the service stays up after the task ends, so the page can show the result. */
@@ -47,6 +48,7 @@ export async function runGraphInteractive(input: InteractiveInput): Promise<numb
     ...(input.catalog ? { catalog: input.catalog } : {}),
   }, async ({ runner, db, dataDir, link, catalog }) => {
     // The flags are checked as a usage error before anything is shown; the runner checks the request again (400).
+    resolveMasterVendor(db, graph);
     await checkGraphSettings(graph, catalog);
     print(`Trellis is running at ${link}`);
     const startedAt = Date.now();

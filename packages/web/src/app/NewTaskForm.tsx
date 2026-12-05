@@ -120,13 +120,14 @@ export function NewTaskForm(props: { api: Pick<Api, 'createTask'> & Partial<Pick
           value={{ vendor: masterModel === '' ? null : master, model: masterModel === '' ? null : masterModel }}
           onChange={(c) => {
             const m = c.vendor === null ? '' : (c.model ?? '');
+            setMasterPick(master); // a picked model pins the vendor, so roles loading late cannot change it
             setMasterModel(m);
             setMasterEffort((cur) => keepEffort(catalog, master, m === '' ? (cardModel ?? models[master] ?? null) : m, cur || null) ?? '');
           }} />
         <EffortPicker label={S.newTask.masterEffort} catalog={catalog} vendor={master}
           model={masterModel || cardModel || models[master] || null}
           unsetLabel={cardEffort ? S.newTask.byCard(cardEffort) : S.newTask.byTask}
-          value={masterEffort || null} onChange={(e) => setMasterEffort(e ?? '')} />
+          value={masterEffort || null} onChange={(e) => { setMasterPick(master); setMasterEffort(e ?? ''); }} />
       </div>
       <fieldset className="field">
         <legend>{S.newTask.vendors}</legend>

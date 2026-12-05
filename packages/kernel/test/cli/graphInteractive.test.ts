@@ -131,6 +131,13 @@ test('an interactive run checks --claude-effort against the catalog: a usage err
   expect(e.lines).toEqual([]);
 }, T);
 
+test('an interactive run whose --vendors lacks the default master vendor is a usage error before the link is printed', async () => {
+  const e = await start({ extra: ['--vendors', 'codex'] });
+  await expect(e.done).rejects.toThrow(UsageError);
+  await expect(e.done).rejects.toThrow('--vendors must include the master vendor (claude)');
+  expect(e.lines).toEqual([]);
+}, T);
+
 test('without --master the request sent to the runner has no masterVendor; with it, it has', async () => {
   for (const extra of [[], ['--master', 'claude']]) {
     const seen: unknown[] = [];

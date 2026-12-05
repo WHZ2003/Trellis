@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ModelCatalog, NewTaskRequest, RoleView } from '@trellis/api';
 import { ApiError } from '../src/api/client';
@@ -192,6 +192,20 @@ test('a 主控厂商 the user chose is not overwritten when roles load late', as
   release();
   await waitFor(() => expect(first(S.newTask.masterModel)).toBe(S.newTask.byTask));
   expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('claude');
+});
+
+test('picking a 主控模型 before roles load pins the vendor, so a codex card route cannot flip it', async () => {
+  let release!: () => void;
+  const { createTask } = setupRoles(() => new Promise((res) => { release = () => res({ roles: [MASTER], routes: [...CARD_ROUTES] }); }));
+  await screen.findAllByRole('option', { name: 'Opus' });
+  type(S.newTask.masterModel, 'claude|opus');
+  release();
+  await act(async () => { await new Promise((r) => setTimeout(r, 30)); }); // let the roles land
+  expect((screen.getByLabelText(S.newTask.master) as HTMLSelectElement).value).toBe('claude');
+  type(S.newTask.text, 'x');
+  submit();
+  await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+  expect(createTask.mock.calls[0]![0]).toMatchObject({ masterVendor: 'claude', masterModel: 'opus' });
 });
 
 test('without roles in the api the form starts at Claude', () => {

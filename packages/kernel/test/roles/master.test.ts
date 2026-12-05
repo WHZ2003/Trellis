@@ -27,6 +27,15 @@ test('the default master vendor is the card route vendor only when the task uses
   expect(defaultMasterVendor(db, ['claude'])).toBe('claude');
 });
 
+test("a master effort is judged against the card route's model when no master model is chosen", () => {
+  const catalog = structuredClone(CATALOG);
+  catalog.claude.models.find((m) => m.value === 'haiku')!.efforts = ['low', 'medium', 'high'];
+  const routes = [{ role: 'orchestrator', vendor: 'claude', model: 'haiku', effort: null }] as Route[];
+  const base = { masterVendor: 'claude' as const, vendors: ['claude'] as const, models: {}, efforts: {} };
+  expect(masterChoiceProblem(catalog, routes, { ...base, masterEffort: 'max' })).toMatch(/^master effort: /);
+  expect(masterChoiceProblem(catalog, routes, { ...base, masterEffort: 'high' })).toBeNull();
+});
+
 test('a master choice the catalog does not offer is named', () => {
   expect(masterChoiceProblem(CATALOG, [], { masterVendor: 'claude', masterModel: 'gpt-x', vendors: ['claude'], models: {}, efforts: {} })).toMatch(/^master model: /);
   expect(masterChoiceProblem(CATALOG, [], { masterVendor: 'claude', masterModel: 'haiku', masterEffort: 'nope', vendors: ['claude'], models: {}, efforts: {} })).toMatch(/^master effort: /);

@@ -2,6 +2,7 @@ import type { Vendor } from '../core/types.js';
 import { effortProblem, modelProblem } from '../models/catalog.js';
 import type { ModelCatalog } from '../server/apiTypes.js';
 import type { Db } from '../store/db.js';
+import { UsageError } from '../cli/args.js';
 import { listRoutes, resolveNodeSettings } from './store.js';
 import { ORCHESTRATOR_ROLE, type Route } from './types.js';
 
@@ -25,6 +26,13 @@ export function masterSettings(routes: Route[], input: MasterInput): ReturnType<
 export function defaultMasterVendor(db: Db, vendors: readonly Vendor[]): Vendor {
   const route = listRoutes(db).find((r) => r.role === ORCHESTRATOR_ROLE);
   return route && vendors.includes(route.vendor) ? route.vendor : 'claude';
+}
+
+/** The master's vendor for a graph run (`--master`, else the default); a usage error when `--vendors` lacks it. */
+export function resolveMasterVendor(db: Db, graph: { master?: Vendor; vendors: readonly Vendor[] }): Vendor {
+  const master = graph.master ?? defaultMasterVendor(db, graph.vendors);
+  if (!graph.vendors.includes(master)) throw new UsageError(`--vendors must include the master vendor (${master})`);
+  return master;
 }
 
 /** The first problem with the master's own model or effort choice (prefixed `master model: ` / `master effort: `); null when none. */
