@@ -12,12 +12,14 @@ import { LIVE_TIMEOUT_MS, removeDir, scratchDir } from './sharedCases.js';
 function appServerPids(): string[] {
   try {
     if (process.platform === 'win32') {
+      // The words are split in the script text and this process is excluded, so the lister's own command line never matches.
       const out = execFileSync('powershell', ['-NoProfile', '-Command',
-        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'codex' -and $_.CommandLine -match 'app-server' } | ForEach-Object { $_.ProcessId }"],
+        "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match ('cod'+'ex') -and $_.CommandLine -match ('app'+'-server') } | ForEach-Object { $_.ProcessId }"],
       { encoding: 'utf8' });
       return out.split(/\s+/).filter((s) => s !== '');
     }
-    return execFileSync('pgrep', ['-f', 'codex.*app-server'], { encoding: 'utf8' }).split(/\s+/).filter((s) => s !== '');
+    // `[c]odex` matches "codex" but not its own text, so pgrep's arguments never match (pgrep also skips itself).
+    return execFileSync('pgrep', ['-f', '[c]odex.*app-server'], { encoding: 'utf8' }).split(/\s+/).filter((s) => s !== '');
   } catch { return []; }
 }
 
