@@ -278,7 +278,8 @@ class GraphRun implements StepInHost {
   /** Task, master node on its own branch and worktree, planner tools; the master ends up `running`. */
   private async setup(): Promise<void> {
     const { db, input, repo } = this;
-    const task = createTask(db, { title: input.taskTitle, description: input.taskText, repoPath: input.repoPath, mode: 'graph' });
+    const task = createTask(db, { title: input.taskTitle, description: input.taskText, repoPath: input.repoPath, mode: 'graph',
+      vendors: input.vendors });
     this.taskId = task.id;
     this.registry = new RunRegistry({ db, taskId: task.id, now: () => this.now(), notice: (t) => this.notice(t),
       caseInsensitive: process.platform === 'win32' });

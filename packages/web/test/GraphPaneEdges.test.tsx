@@ -14,7 +14,7 @@ afterEach(cleanup);
 
 const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   id, key: id, title: id, parentId: null, depth: 0, role: 'worker', kind: 'work', vendor: 'claude', model: null, status: 'queued', version: 1,
-  superseded: false, stale: false, readOnly: false, mayDelegate: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false,
+  superseded: false, stale: false, readOnly: false, mayDelegate: false, effort: null, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false,
   costUsd: null, durationMs: null, hasOpenRequest: false, ...over,
 });
 

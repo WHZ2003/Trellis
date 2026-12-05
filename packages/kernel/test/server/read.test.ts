@@ -175,3 +175,15 @@ test('metrics endpoint reports a task from the database', async () => {
   expect(r.json).toMatchObject({ taskId, mode: 'graph', status: 'running', totals: { inputTokens: 10, costUsd: 1 } });
   expect((await api(h, '/api/tasks/nope/metrics')).status).toBe(404);
 });
+
+test("the snapshot carries NodeView.effort and the task's vendors", async () => {
+  const taskId = createTask(h.db, { title: 'T', description: 'd', repoPath: h.tmp, mode: 'graph', vendors: ['claude', 'codex'] }).id;
+  const master = createNode(h.db, { taskId, parentId: null, role: 'orchestrator', vendor: 'claude', model: 'opus', effort: 'high', brief: 'b', cwd: h.tmp, key: 'master', title: 'M' }).id;
+  const w = createNode(h.db, { taskId, parentId: master, role: 'worker', vendor: 'codex', model: null, brief: 'b', cwd: h.tmp, key: 'w', title: 'W', depth: 1 }).id;
+  const snap = (await api(h, `/api/tasks/${taskId}`)).json as TaskSnapshot;
+  expect(snap.task.vendors).toEqual(['claude', 'codex']);
+  expect(snap.nodes.find((n) => n.id === master)!.effort).toBe('high');
+  expect(snap.nodes.find((n) => n.id === w)!.effort).toBeNull();
+  const old = mkTask();
+  expect(((await api(h, `/api/tasks/${old.taskId}`)).json as TaskSnapshot).task.vendors).toBeNull();
+});

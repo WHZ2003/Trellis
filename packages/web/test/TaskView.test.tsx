@@ -6,7 +6,7 @@ import { S } from '../src/strings';
 
 const snapshot = {
   task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 1.5, doneNodes: 1, totalNodes: 3,
-    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, archivedAt: null },
+    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, vendors: null, archivedAt: null },
   nodes: [], edges: [], requests: [], estimateUsd: null, live: true,
 } satisfies TaskSnapshot;
 

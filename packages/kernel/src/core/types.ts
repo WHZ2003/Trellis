@@ -44,7 +44,7 @@ export interface ReviewFinding { title: string; detail: string; severity: 'red' 
   file?: string; line?: number; confirmed?: boolean; output?: string; downgraded?: string; userVerdict?: 'true' | 'false' | null }
 
 export interface TurnRequest {
-  prompt: string; resumeSessionId?: string; model?: string; autonomy: Autonomy;
+  prompt: string; resumeSessionId?: string; model?: string; effort?: string; autonomy: Autonomy;
   /** Claude only: with `resumeSessionId`, run on a copy of that session (`--fork-session`); the original is left unchanged. */
   forkSession?: boolean;
   /** Kernel-internal: the node's MCP tool endpoint, extra allow-listed shell commands, and no CLI-native sub-agents. */
@@ -83,13 +83,15 @@ export interface TaskRecord { id: string; title: string; description: string; re
   /** Whether the run reviewed its writing nodes' work (§10); null for tasks recorded before this was kept. */
   reviewEnabled: boolean | null;
   /** When the user archived the task (hidden from the task list by default); null when it is not archived. */
-  archivedAt: string | null }
+  archivedAt: string | null;
+  /** The CLIs the task was started with; null for tasks recorded before this was kept. */
+  vendors: Vendor[] | null }
 /** What a node claims to own: repo-relative globs and interface tags (§9.1). */
 export interface Owns { paths: string[]; interfaces: string[] }
 /** `work`: a node that does part of the task; `review`: a node that reviews another node's work (§10). */
 export type NodeKind = 'work' | 'review';
 export interface NodeRecord { id: string; taskId: string; parentId: string | null; version: number; role: string; kind: NodeKind;
-  vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; brief: string; cwd: string;
+  vendor: Vendor | 'fake'; model: string | null; effort: string | null; status: NodeStatus; brief: string; cwd: string;
   sessionId: string | null; error: string | null; createdAt: string; finishedAt: string | null;
   key: string | null; title: string; depth: number; readOnly: boolean; doneCommands: string[]; branch: string | null;
   baseCommit: string | null; gateAttempts: number; summary: string | null; supersedes: string | null; owns: Owns;

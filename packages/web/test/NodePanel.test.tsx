@@ -17,13 +17,13 @@ afterEach(cleanup);
 
 const node = (over: Partial<NodeView> = {}): NodeView => ({
   id: 'n1', key: 'k1', title: '写测试', parentId: 'm', depth: 1, role: 'worker', vendor: 'codex', model: 'gpt-5', status: 'running',
-  version: 1, kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
+  version: 1, kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, effort: null, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
   durationMs: null, hasOpenRequest: false, ...over,
 });
 const master = node({ id: 'm', key: 'm', title: '主控', parentId: null, depth: 0, vendor: 'claude', model: null });
 const snapshot = (nodes: NodeView[], over: Partial<TaskSnapshot> = {}, status: 'running' | 'done' = 'running'): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status, createdAt: '', finishedAt: null, costUsd: null, doneNodes: 0, totalNodes: nodes.length,
-    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, archivedAt: null },
+    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, vendors: null, archivedAt: null },
   nodes, edges: nodes.filter((n) => n.parentId).map((n) => ({ from: n.parentId!, to: n.id, kind: 'dispatch' as const })),
   requests: [], estimateUsd: null, live: status === 'running', ...over,
 });

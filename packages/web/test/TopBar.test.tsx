@@ -9,13 +9,13 @@ afterEach(cleanup);
 
 const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   id, key: id, title: id, parentId: 'm', depth: 1, role: 'worker', vendor: 'claude', model: null, status: 'running', version: 1,
-  kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
+  kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, effort: null, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
   hasOpenRequest: false, ...over,
 });
 const snapshot = (over: { status?: TaskSnapshot['task']['status']; nodes?: NodeView[]; costUsd?: number | null; estimateUsd?: number | null;
   error?: string | null; mergedToTarget?: boolean | null; live?: boolean; memoryCount?: number } = {}): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status: over.status ?? 'running', createdAt: '', finishedAt: null, costUsd: over.costUsd === undefined ? 1.5 : over.costUsd,
-    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: 'main', error: over.error ?? null, mergedToTarget: over.mergedToTarget ?? null, memoryCount: over.memoryCount ?? 0, archivedAt: null },
+    doneNodes: 99, totalNodes: 99, repoPath: '/r', targetBranch: 'main', error: over.error ?? null, mergedToTarget: over.mergedToTarget ?? null, memoryCount: over.memoryCount ?? 0, vendors: null, archivedAt: null },
   nodes: over.nodes ?? [], edges: [], requests: [], estimateUsd: over.estimateUsd === undefined ? 4 : over.estimateUsd,
   live: over.live ?? (over.status ?? 'running') === 'running',
 });

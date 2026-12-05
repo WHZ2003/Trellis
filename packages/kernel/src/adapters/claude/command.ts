@@ -43,6 +43,7 @@ function claudeArgs(req: Omit<TurnRequest, 'prompt'>, ctx: AdapterContext): { ar
     if (req.forkSession) args.push('--fork-session');
   }
   if (req.model) args.push('--model', req.model);
+  if (req.effort) args.push('--effort', req.effort);
   if (req.mcp) {
     args.push('--mcp-config', JSON.stringify({ mcpServers: { [req.mcp.name]: { type: 'http', url: req.mcp.url } } }));
   }

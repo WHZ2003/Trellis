@@ -64,7 +64,7 @@ export interface TaskListEntry extends TaskSummary {
 /** `kind`: `review` for a node that reviews the work of its parent (§10), drawn with a `review` edge from that parent. */
 export interface NodeView {
   id: string; key: string | null; title: string; parentId: string | null; depth: number; role: string; kind: NodeKind;
-  vendor: Vendor | 'fake'; model: string | null; status: NodeStatus; version: number;
+  vendor: Vendor | 'fake'; model: string | null; effort: string | null; status: NodeStatus; version: number;
   /** A newer version of this node exists. */
   superseded: boolean;
   /** A node it depends on got a new version after this node finished. */
@@ -89,7 +89,9 @@ export interface HumanRequestView {
 export interface TaskSnapshot {
   task: TaskSummary & { repoPath: string; targetBranch: string | null; error: string | null; mergedToTarget: boolean | null;
     /** Active memory entries visible to this task (project entries and its own graph entries). */
-    memoryCount: number };
+    memoryCount: number;
+    /** The CLIs the task was started with; null for tasks recorded before this was kept. */
+    vendors: Vendor[] | null };
   nodes: NodeView[];
   edges: { from: string; to: string; kind: 'dispatch' | 'depends_on' | 'review' }[];
   /** The open requests only. */

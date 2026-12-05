@@ -50,3 +50,9 @@ test('toolTimeoutMs becomes tool_timeout_sec (rounded up to whole seconds) for t
   expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', toolTimeoutMs: 5000 }, {}).args.join(' ')).not.toContain('tool_timeout_sec');
   expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', mcp, permissionTool: 'mcp__trellis__permission' }, {}).args.join(' ')).not.toContain('permission');
 });
+
+test('codex exec gets -c model_reasoning_effort only when the node has one', () => {
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', model: 'm1' }, {}).args.join(' ')).not.toContain('model_reasoning_effort');
+  expect(buildCodexCommand({ prompt: 'p', autonomy: 'edits', model: 'm1', effort: 'high' }, {}).args)
+    .toEqual(['exec','--json','--sandbox','workspace-write','-m','m1','-c','model_reasoning_effort="high"','-']);
+});

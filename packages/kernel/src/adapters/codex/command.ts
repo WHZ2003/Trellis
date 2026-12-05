@@ -49,6 +49,7 @@ export function buildCodexCommand(req: TurnRequest, ctx: AdapterContext): Comman
   }
   args.push(...codexConfigArgs(req));
   if (req.model) args.push('-m', req.model);
+  if (req.effort) args.push('-c', `model_reasoning_effort="${req.effort}"`);
   args.push('-');
   return { file: 'codex', args, env: codexEnv(ctx), stdin: req.prompt };
 }

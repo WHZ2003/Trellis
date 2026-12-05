@@ -181,7 +181,7 @@ function createCodexSession(o: SessionOpen) {
     t.turnId = undefined;
     t.early = undefined;
     t.lastCompleted = undefined;
-    client.request<unknown>('turn/start', { threadId, input: textInput(text) }, RPC_TIMEOUT_MS).then(
+    client.request<unknown>('turn/start', { threadId, input: textInput(text), ...(o.req.effort ? { effort: o.req.effort } : {}) }, RPC_TIMEOUT_MS).then(
       (res) => {
         if (life.current !== t || t.turnId !== undefined) return; // done, or the id came with turn/started
         const id = isObj(res) && isObj(res.turn) ? str(res.turn.id) : undefined;

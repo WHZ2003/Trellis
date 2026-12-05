@@ -63,6 +63,7 @@ export function turnRequestFor(input: TurnInput): Omit<TurnRequest, 'prompt'> {
     autonomy: input.autonomy, allowCommands: input.allowCommands, noSubagents: input.noSubagents,
   };
   if (node.model) req.model = node.model;
+  if (node.effort) req.effort = node.effort;
   if (input.mcp) {
     req.mcp = input.mcp;
     // R9: a tool call may wait for a person for as long as the turn may last; never cut it off earlier.

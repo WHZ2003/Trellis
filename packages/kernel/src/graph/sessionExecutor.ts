@@ -36,7 +36,7 @@ function defaultOpen(vendor: Vendor, o: SessionOpen): Promise<AgentSession> {
  * Codex thread's approval policy). A run whose fingerprint differs gets a new session, resumed from the node's.
  */
 function spawnKey(req: Omit<TurnRequest, 'prompt'>, interactive: boolean): string {
-  return JSON.stringify([req.mcp?.name ?? null, req.mcp?.url ?? null, req.autonomy, req.model ?? null, req.allowCommands ?? [],
+  return JSON.stringify([req.mcp?.name ?? null, req.mcp?.url ?? null, req.autonomy, req.model ?? null, req.effort ?? null, req.allowCommands ?? [],
     req.noSubagents ?? false, req.permissionTool ?? null, req.toolTimeoutMs ?? null, interactive,
     req.hookUrl ?? null, req.systemPromptFile ?? null]);
 }

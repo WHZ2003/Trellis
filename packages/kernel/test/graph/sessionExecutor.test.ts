@@ -464,6 +464,23 @@ test('F1: any other spawn-relevant change of the request reopens the session too
   await exec.release(node.id);
 });
 
+test("a changed effort starts a new session process that resumes the node's session", async () => {
+  const p = pool((o) => new FakeSession(o, 'sess-a'));
+  const exec = createSessionExecutor({ db, openSession: p.openSession });
+  await exec.run(input({}));
+  setNodeSession(db, node.id, 'sess-a');
+  await exec.run(input({ resume: true }));
+  expect(p.opened).toHaveLength(1);
+  updateNode(db, node.id, { effort: 'high' });
+  await exec.run(input({ resume: true }));
+  expect(p.opened).toHaveLength(2);
+  expect(p.opened[0]!.closes).toBe(1);
+  expect(p.opened[1]!.o.req).toMatchObject({ effort: 'high', resumeSessionId: 'sess-a' });
+  await exec.run(input({ resume: true }));
+  expect(p.opened).toHaveLength(2); // unchanged: reused
+  await exec.release(node.id);
+});
+
 test('a changed hookUrl or systemPromptFile reopens the session with resume', async () => {
   const p = pool((o) => new FakeSession(o, 'sess-a'));
   const exec = createSessionExecutor({ db, openSession: p.openSession });

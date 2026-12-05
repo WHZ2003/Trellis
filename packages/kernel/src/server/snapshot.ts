@@ -110,7 +110,7 @@ export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapsho
     const s = stats.get(n.id);
     const end = s ? Date.parse(n.finishedAt ?? s.lastAt!) : 0;
     return { id: n.id, key: n.key, title: n.title, parentId: n.parentId, depth: n.depth, role: n.role, kind: n.kind, vendor: n.vendor,
-      model: n.model, status: n.status, version: n.version, superseded: superseded.has(n.id), stale: stale.has(n.id),
+      model: n.model, effort: n.effort, status: n.status, version: n.version, superseded: superseded.has(n.id), stale: stale.has(n.id),
       readOnly: n.readOnly, mayDelegate: n.mayDelegate, dependsOn: dependsOn.get(n.id) ?? [], gateAttempts: n.gateAttempts,
       costUsd: s?.costUsd ?? null, durationMs: s ? end - Date.parse(s.firstAt!) : null, hasOpenRequest: withRequest.has(n.id),
       owns: n.owns, overlaps: [...(overlaps.get(n.id) ?? [])], lost: statusRecord(db, n, nowMs).lost };
@@ -118,7 +118,8 @@ export function taskSnapshot(db: Db, taskId: string, live: boolean): TaskSnapsho
   const cost = sum(views.map((v) => v.costUsd));
   return {
     task: { ...summarize(task, nodes, superseded, cost), repoPath: task.repoPath, targetBranch: task.targetBranch,
-      error: task.error, mergedToTarget: task.mergedToTarget, memoryCount: countEntries(db, { visibleTo: taskId, statuses: ['active'] }) },
+      error: task.error, mergedToTarget: task.mergedToTarget, memoryCount: countEntries(db, { visibleTo: taskId, statuses: ['active'] }),
+      vendors: task.vendors },
     nodes: views,
     edges: edges.map((e) => ({ from: e.from, to: e.to, kind: e.kind })),
     requests: open.map(toRequestView),

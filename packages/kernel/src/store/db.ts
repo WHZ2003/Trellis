@@ -212,6 +212,11 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE tasks ADD COLUMN archived_at TEXT;
   `,
+  `
+  ALTER TABLE nodes ADD COLUMN effort TEXT;
+  ALTER TABLE routes ADD COLUMN effort TEXT;
+  ALTER TABLE tasks ADD COLUMN vendors_json TEXT;
+  `,
 ];
 
 export function openDb(file: string): Db {

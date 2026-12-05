@@ -32,7 +32,7 @@ export function pendingGraph(plan: PlanSpec, nodes: NodeView[], parentId: string
   const specs = plan.nodes.filter((s, i) => plan.nodes.findIndex((o) => o.key === s.key) === i);
   const pending: NodeView[] = specs.map((spec) => ({
     id: PENDING_PREFIX + spec.key, key: spec.key, title: spec.title, parentId: owner.id, depth: owner.depth + 1,
-    role: spec.role ?? 'worker', vendor: spec.vendor ?? owner.vendor, model: spec.model ?? null, status: 'pending', version: 1,
+    role: spec.role ?? 'worker', vendor: spec.vendor ?? owner.vendor, model: spec.model ?? null, effort: null, status: 'pending', version: 1,
     kind: 'work', superseded: false, stale: false, readOnly: spec.readOnly === true, mayDelegate: spec.mayDelegate === true, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null,
     durationMs: null, hasOpenRequest: false,
   }));

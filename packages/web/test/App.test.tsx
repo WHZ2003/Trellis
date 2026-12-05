@@ -38,11 +38,11 @@ test('a node request is answered through a request card in the node panel (R2 sl
   vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor(_t?: string) {} });
   const node = (id: string, parentId: string | null) => ({
     id, key: id, title: `节点${id}`, parentId, depth: parentId ? 1 : 0, role: 'worker', vendor: 'claude', model: null, status: 'waiting_input',
-    version: 1, kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null, hasOpenRequest: id === 'a',
+    version: 1, kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, effort: null, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null, hasOpenRequest: id === 'a',
   });
   const snapshot = {
     task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 2,
-      repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, archivedAt: null },
+      repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, vendors: null, archivedAt: null },
     nodes: [node('m', null), node('a', 'm')], edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], estimateUsd: null, live: true,
     requests: [{ id: 'q1', nodeId: 'a', kind: 'question', approvalKind: null, detail: { question: '用哪个库？' }, status: 'open', createdAt: '' }],
   };

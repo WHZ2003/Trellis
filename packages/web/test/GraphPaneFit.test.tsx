@@ -20,7 +20,7 @@ afterEach(cleanup);
 
 const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   id, key: id, title: `节点${id}`, parentId: null, depth: 0, role: 'worker', vendor: 'claude', model: null, status: 'running', version: 1,
-  kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
+  kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, effort: null, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
   hasOpenRequest: false, ...over,
 });
 const edges = [{ from: 'm', to: 'a', kind: 'dispatch' as const }];

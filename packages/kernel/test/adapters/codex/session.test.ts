@@ -60,6 +60,22 @@ const completed = (events: AgentEvent[]) =>
   events.filter((e): e is Extract<AgentEvent, { kind: 'turn_completed' }> => e.kind === 'turn_completed');
 const text = (t: string) => [{ type: 'text', text: t, text_elements: [] }];
 
+describe('effort', () => {
+  test('a codex session sends effort with every turn/start, and no effort field when there is none', async () => {
+    const withEffort = await open({}, { req: { ...edits, effort: 'high' } });
+    await withEffort.session.turn('one', opts());
+    await withEffort.session.turn('two', opts());
+    expect(withEffort.requests('turn/start').map((m) => m.params)).toEqual([
+      { threadId: 'thr-1', input: text('one'), effort: 'high' }, { threadId: 'thr-1', input: text('two'), effort: 'high' },
+    ]);
+    const without = await open();
+    await without.session.turn('one', opts());
+    const params = without.requests('turn/start').map((m) => m.params);
+    expect(params).toEqual([{ threadId: 'thr-1', input: text('one') }]);
+    expect(params[0]).not.toHaveProperty('effort');
+  });
+});
+
 describe('buildCodexAppServerCommand', () => {
   test('buildCodexAppServerCommand starts app-server with the MCP and sub-agent -c flags and no sandbox flag', () => {
     const mcp = { name: 'trellis', url: 'http://127.0.0.1:5/mcp/t' };

@@ -96,3 +96,12 @@ test('the session command carries the same flags; codex commands never do', asyn
   const c = buildCodexCommand({ prompt: 'p', ...req }, {});
   expect(c.args.join(' ')).not.toMatch(/settings|append-system|hook/);
 });
+
+test('claude gets --effort only when the node has one', () => {
+  const none = buildClaudeCommand({ prompt: 'p', autonomy: 'edits', model: 'opus' }, {});
+  expect(none.args).not.toContain('--effort');
+  const withEffort = buildClaudeCommand({ prompt: 'p', autonomy: 'edits', model: 'opus', effort: 'high' }, {});
+  const i = withEffort.args.indexOf('--effort');
+  expect(withEffort.args.slice(i, i + 2)).toEqual(['--effort', 'high']);
+  expect(i).toBe(withEffort.args.indexOf('--model') + 2);
+});

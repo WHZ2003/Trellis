@@ -23,7 +23,7 @@ afterEach(() => { cleanup(); paneBox.mockRestore(); });
 
 const node = (id: string, over: Partial<NodeView> = {}): NodeView => ({
   id, key: id, title: `节点${id}`, parentId: null, depth: 0, role: 'worker', vendor: 'claude', model: null, status: 'running', version: 1,
-  kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
+  kind: 'work', superseded: false, stale: false, readOnly: false, mayDelegate: false, effort: null, dependsOn: [], gateAttempts: 0, owns: { paths: [], interfaces: [] }, overlaps: [], lost: false, costUsd: null, durationMs: null,
   hasOpenRequest: false, ...over,
 });
 const nodes = (): NodeView[] => [node('m'), node('a', { parentId: 'm', depth: 1 }), node('b', { parentId: 'm', depth: 1 })];
@@ -113,7 +113,7 @@ test('a click on a card without moving still selects it and moves nothing', () =
 
 const snapshot = {
   task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 3,
-    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, archivedAt: null },
+    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, vendors: null, archivedAt: null },
   nodes: nodes(), edges, requests: [], estimateUsd: null, live: true,
 } satisfies TaskSnapshot;
 
