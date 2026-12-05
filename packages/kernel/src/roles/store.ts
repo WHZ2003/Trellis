@@ -122,7 +122,11 @@ export function listRoutes(db: Db): Route[] {
   return rows.map((r) => ({ role: r.role, vendor: r.vendor, model: r.model, effort: r.effort }));
 }
 
-/** Stores a role's route; a model or effort it sets must be one `catalog` offers for the vendor (and model). */
+/**
+ * Stores a role's route, replacing the whole route. A model or effort it sets must be one `catalog` offers for the vendor
+ * (and model); the model the route already stores for the same vendor is not checked again, so a hand-typed legacy model
+ * can be sent back unchanged with a new effort (D7).
+ */
 export function setRoute(db: Db, input: unknown, catalog: ModelCatalog): Route {
   if (!isObject(input)) return bad('the route must be a JSON object');
   const role = input.role;
@@ -133,7 +137,9 @@ export function setRoute(db: Db, input: unknown, catalog: ModelCatalog): Route {
   if (m !== null && (typeof m !== 'string' || !/^\S{1,100}$/.test(m))) return bad('model must be null or 1-100 characters without spaces');
   const e = input.effort ?? null;
   if (e !== null && (typeof e !== 'string' || e === '')) return bad('effort must be null or a non-empty text');
-  const problem = (m === null ? null : modelProblem(catalog, vendor, m)) ?? (e === null ? null : effortProblem(catalog, vendor, m, e));
+  const stored = listRoutes(db).find((r) => r.role === role);
+  const unchanged = m !== null && stored?.vendor === vendor && stored.model === m;
+  const problem = (m === null || unchanged ? null : modelProblem(catalog, vendor, m)) ?? (e === null ? null : effortProblem(catalog, vendor, m, e));
   if (problem) return bad(problem);
   const route: Route = { role, vendor, model: m, effort: e };
   db.prepare(

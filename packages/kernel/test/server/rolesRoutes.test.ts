@@ -76,6 +76,16 @@ test('setRoute stores the effort and refuses one the catalog does not allow (400
   expect(source.gets).toBe(gets);
 });
 
+test('PUT /api/routes keeps a stored hand-typed model sent back with a new effort (200) and refuses a new unknown model (400)', async () => {
+  db.prepare('INSERT INTO routes (role, vendor, model, updated_at) VALUES (?, ?, ?, ?)').run('reviewer', 'codex', 'gpt-legacy', new Date().toISOString());
+  expect(await call('PUT', '/api/routes/reviewer', { vendor: 'codex', model: 'gpt-legacy', effort: 'low' }))
+    .toEqual({ status: 200, body: { role: 'reviewer', vendor: 'codex', model: 'gpt-legacy', effort: 'low' } });
+  const other = (await call('PUT', '/api/routes/reviewer', { vendor: 'codex', model: 'gpt-legacy-2', effort: 'low' }))!;
+  expect(other).toEqual({ status: 400, body: { error: 'model "gpt-legacy-2" is not available on codex; use one of: m1, gpt-a, or leave it out.' } });
+  expect(((await call('GET', '/api/roles'))!.body as { routes: unknown[] }).routes)
+    .toEqual([{ role: 'reviewer', vendor: 'codex', model: 'gpt-legacy', effort: 'low' }]);
+});
+
 test('changes are announced as kind roles', async () => {
   const seen: StoreChange[] = [];
   const off = onStoreChange((c) => seen.push(c));

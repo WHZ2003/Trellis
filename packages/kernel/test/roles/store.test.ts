@@ -133,6 +133,29 @@ test('resolveNodeSettings drops an inherited effort the resolved model does not 
   expect(resolveNodeSettings({ role: 'r' }, [r], unjudged)).toEqual({ vendor: 'codex', model: 'gpt-c', effort: 'high' });
 });
 
+test('a stored hand-typed route model can be sent back unchanged with a new effort; any other model is still checked (D7)', () => {
+  // A route written before the catalog existed, with a model no list offers.
+  db.prepare('INSERT INTO routes (role, vendor, model, updated_at) VALUES (?, ?, ?, ?)').run('reviewer', 'codex', 'gpt-legacy', new Date().toISOString());
+  expect(setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-legacy', effort: 'high' }, FALLBACK))
+    .toEqual({ role: 'reviewer', vendor: 'codex', model: 'gpt-legacy', effort: 'high' });
+  expect(listRoutes(db)).toEqual([{ role: 'reviewer', vendor: 'codex', model: 'gpt-legacy', effort: 'high' }]);
+  // The effort is still checked (against the vendor's efforts, as for any model the list does not know).
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-legacy', effort: 'xhigh' }, FALLBACK)))
+    .toBe('effort "xhigh" is not supported by codex model "gpt-legacy"; use one of: low, medium, high, or leave it out.');
+  // Another model, or the same text on another vendor, is new: checked strictly.
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-legacy-2' }, FALLBACK)))
+    .toBe('model "gpt-legacy-2" is not available on codex; use one of: none (only the default), or leave it out.');
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'claude', model: 'gpt-legacy' }, FALLBACK)))
+    .toBe('model "gpt-legacy" is not available on claude; use one of: fable, opus, sonnet, haiku, or leave it out.');
+  // Nothing refused was stored; once the route moves away from the legacy model, it cannot come back.
+  expect(listRoutes(db)).toEqual([{ role: 'reviewer', vendor: 'codex', model: 'gpt-legacy', effort: 'high' }]);
+  setRoute(db, { role: 'reviewer', vendor: 'codex', model: null, effort: 'low' }, FALLBACK);
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-legacy' }, FALLBACK))).toContain('model "gpt-legacy" is not available on codex');
+  // Another role's legacy model is not this role's.
+  db.prepare('INSERT INTO routes (role, vendor, model, updated_at) VALUES (?, ?, ?, ?)').run('general-engineer', 'codex', 'gpt-old', new Date().toISOString());
+  expect(msg(() => setRoute(db, { role: 'reviewer', vendor: 'codex', model: 'gpt-old' }, FALLBACK))).toContain('model "gpt-old" is not available on codex');
+});
+
 test('setRoute stores the effort and refuses one the catalog does not allow', () => {
   const cat = catalogWith([codexModel('gpt-a', ['low', 'high']), 'gpt-b']);
   expect(setRoute(db, { role: 'reviewer', vendor: 'claude', model: 'opus', effort: 'xhigh' }, cat))
