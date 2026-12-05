@@ -496,27 +496,29 @@ export class StepIn {
     if (node.kind === 'review') return refuse(REVIEW_NODE_MESSAGE_ONLY);
     if (isTerminal(node.status)) return refuse(`node ${key} has ended; use rerun`);
     const model = edits.model !== undefined ? edits.model : node.model;
-    const effort = edits.effort !== undefined ? edits.effort : node.effort;
+    let effort = edits.effort !== undefined ? edits.effort : node.effort;
     const problems = this.settingsProblems(node.vendor, edits.model, edits.effort, model);
     if (problems.length > 0) return refuse(problems.join('\n'));
-    if (model === node.model && effort === node.effort) return refuse('nothing to change');
-    // A new model keeps the node's effort only if it can run it.
-    if (edits.effort === undefined && edits.model !== undefined && effort !== null && node.vendor !== 'fake') {
-      const p = effortProblem(run.catalog, node.vendor, model, effort);
-      if (p) return refuse(`${p} Give an effort the new model supports as well.`);
+    // A new model that cannot run the node's kept effort resets it to the default (as a rerun does).
+    let reset = '';
+    if (edits.effort === undefined && edits.model !== undefined && effort !== null && node.vendor !== 'fake'
+      && effortProblem(run.catalog, node.vendor, model, effort) !== null) {
+      reset = ` Its effort was reset to the default because ${node.vendor} model "${model}" does not support "${effort}".`;
+      effort = null;
     }
+    if (model === node.model && effort === node.effort) return refuse('nothing to change');
     const patch: { model?: string | null; effort?: string | null } = {};
     if (edits.model !== undefined) patch.model = edits.model;
-    if (edits.effort !== undefined) patch.effort = edits.effort;
+    if (edits.effort !== undefined || reset !== '') patch.effort = effort;
     updateNode(run.db, node.id, patch);
     const what = [
       ...(edits.model !== undefined ? [edits.model === null ? 'the default model' : `model ${edits.model}`] : []),
       ...(edits.effort !== undefined ? [edits.effort === null ? 'the default effort' : `effort ${edits.effort}`] : []),
     ].join(', ');
-    appendEvent(run.db, node.id, { kind: 'notice', level: 'info', message: `The user switched to ${what}, keeping the work so far.` });
-    this.noteFor(node, `The user switched ${key} to ${what}, keeping its work.`);
-    return ok(node.parentId === null ? `The master uses ${what} from its next turn.`
-      : `Node ${key} uses ${what} from its next turn; its work and conversation are kept.`);
+    appendEvent(run.db, node.id, { kind: 'notice', level: 'info', message: `The user switched to ${what}, keeping the work so far.${reset}` });
+    this.noteFor(node, `The user switched ${key} to ${what}, keeping its work.${reset}`);
+    return ok((node.parentId === null ? `The master uses ${what} from its next turn.`
+      : `Node ${key} uses ${what} from its next turn; its work and conversation are kept.`) + reset);
   }
 
   /**

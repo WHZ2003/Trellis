@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FALLBACK } from '../helpers/catalog.js';
+import { catalogWith, codexModel, FALLBACK } from '../helpers/catalog.js';
+import type { ModelCatalog } from '../../src/server/apiTypes.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { NodeRecord, NodeStatus } from '../../src/core/types.js';
 import type { ControlAction, ControlReply } from '../../src/graph/control.js';
@@ -9,7 +10,7 @@ import { chatAnswer, chatMessage, FINISH_WITHDRAWN, NODE_FINISH_WITHDRAWN, rende
 import { REVIEW_NODE_MESSAGE_ONLY, StepIn, type StepInHost } from '../../src/graph/stepIn.js';
 import type { ChildReport } from '../../src/graph/summary.js';
 import { openDb, type Db } from '../../src/store/db.js';
-import { countMetrics, createNode, createTask, getNode, transitionNode } from '../../src/store/repo.js';
+import { countMetrics, createNode, createTask, getNode, listEvents, transitionNode } from '../../src/store/repo.js';
 
 let tmp: string;
 let db: Db;
@@ -45,10 +46,10 @@ interface Fake {
   notices: string[];
 }
 
-function fake(): Fake {
+function fake(catalog: ModelCatalog = FALLBACK): Fake {
   const f: Omit<Fake, 'host'> = { parents: new Set(), busy: new Set(), reports: new Map(), launched: [], notices: [] };
   const host: StepInHost = {
-    db, taskId, flow: null, handlers: null, ws: null, models: {}, catalog: FALLBACK,
+    db, taskId, flow: null, handlers: null, ws: null, models: {}, catalog,
     isParent: (id) => f.parents.has(id),
     parentBusy: (id) => f.busy.has(id),
     inGate: () => false,
@@ -231,5 +232,23 @@ describe('StepIn retune', () => {
       ok: true, text: 'Node n uses effort high from its next turn; its work and conversation are kept.',
     });
     expect(getNode(db, n.id)).toMatchObject({ model: 'sonnet', effort: 'high', version: 1 });
+  });
+
+  it('resets a kept effort the new model does not support, and says so; an explicit effort is checked strictly', async () => {
+    const f = fake(catalogWith([codexModel('gpt-a', ['low']), codexModel('gpt-b', ['low', 'high'])]));
+    const m = node(null, 'master', 0, 'running');
+    f.parents.add(m.id);
+    const n = createNode(db, { taskId, parentId: m.id, role: 'worker', vendor: 'codex', model: 'gpt-b', effort: 'high', brief: 'b', cwd: tmp, key: 'n', title: 'N', depth: 1 });
+    const steps = new StepIn(f.host);
+    const why = ' Its effort was reset to the default because codex model "gpt-a" does not support "high".';
+    expect(await say(steps, { kind: 'retune', nodeId: n.id, edits: { effort: 'medium' } })).toMatchObject({ ok: false });
+    expect(await say(steps, { kind: 'retune', nodeId: n.id, edits: { model: 'gpt-a' } })).toEqual({
+      ok: true, text: `Node n uses model gpt-a from its next turn; its work and conversation are kept.${why}`,
+    });
+    expect(getNode(db, n.id)).toMatchObject({ model: 'gpt-a', effort: null });
+    expect(steps.chatNoteFor(m.id)).toContain(`The user switched n to model gpt-a, keeping its work.${why}`);
+    expect(listEvents(db, n.id).map((e) => e.event)).toContainEqual({
+      kind: 'notice', level: 'info', message: `The user switched to model gpt-a, keeping the work so far.${why}`,
+    });
   });
 });
