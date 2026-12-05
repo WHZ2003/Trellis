@@ -3,7 +3,7 @@ import type { TurnExecutor } from '../graph/nodeRunner.js';
 import type { WaitGraph } from '../graph/waits.js';
 import { effortProblem } from '../models/catalog.js';
 import { getRole, listRoutes, noticeDroppedEffort, roleOrDefault } from '../roles/store.js';
-import { REVIEWER_ROLE, type Role } from '../roles/types.js';
+import { ORCHESTRATOR_ROLE, REVIEWER_ROLE, type Role } from '../roles/types.js';
 import type { ModelCatalog } from '../server/apiTypes.js';
 import type { Db } from '../store/db.js';
 import type { ReviewHost } from './runner.js';
@@ -46,7 +46,7 @@ export function pickReviewer(db: Db, w: NodeRecord, task: TaskVendors, told: Set
     }
   }
   // The review role always exists unless a custom one was deleted meanwhile: then the built-in reviewer reviews.
-  const role = getRole(db, own.review.role) ?? getRole(db, REVIEWER_ROLE)!;
+  const role = (own.review.role === ORCHESTRATOR_ROLE ? undefined : getRole(db, own.review.role)) ?? getRole(db, REVIEWER_ROLE)!;
   const found = listRoutes(db).find((r) => r.role === role.name);
   const route = found?.vendor === vendor ? found : undefined;
   const model = route?.model ?? task.models[vendor] ?? null;

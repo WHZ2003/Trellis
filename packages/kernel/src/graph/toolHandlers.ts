@@ -7,7 +7,7 @@ import type { ReviewRunner } from '../review/runner.js';
 import { buildCard, getCard, lookup, putCard } from '../registry/store.js';
 import { cleanOwns } from '../registry/globs.js';
 import { effortProblem, modelProblem } from '../models/catalog.js';
-import { listRoles, listRoutes, noticeDroppedEffort, resolveNodeSettings, roleOrDefault, type DroppedEffort } from '../roles/store.js';
+import { listRoutes, noticeDroppedEffort, resolveNodeSettings, roleOrDefault, workerRoles, type DroppedEffort } from '../roles/store.js';
 import type { AgentCard } from '../registry/types.js';
 import { DEFAULT_ROLE } from '../roles/types.js';
 import type { ModelCatalog } from '../server/apiTypes.js';
@@ -178,7 +178,7 @@ type PlanCheck = { ok: true; nodes: NodeRecord[]; children: number } | { ok: fal
 
 /** The plan with its nodes' role defaults applied: what is checked, shown to the user and created. */
 const withRoleDefaults = (ctx: HandlerContext, plan: PlanSpec): PlanSpec =>
-  applyRoleDefaults(plan, new Map(listRoles(ctx.db).map((r) => [r.name, r])));
+  applyRoleDefaults(plan, new Map(workerRoles(ctx.db).map((r) => [r.name, r])));
 
 /**
  * Validates `plan` as new children of `parentId` against the database as it is now. New keys must be unused in
@@ -196,7 +196,7 @@ function checkPlan(ctx: HandlerContext, parentId: string, plan: PlanSpec, tool: 
     existingKeys: keysOf(nodes), dependableKeys: keysOf(children),
     existingChildCount: children.length, existingNodeCount: work.length,
     limits: { maxDepth: limits.maxDepth, maxFanout: limits.maxFanout, maxTotalNodes: limits.maxTotalNodes, vendors: ctx.vendors },
-    roles: listRoles(ctx.db).map((r) => r.name),
+    roles: workerRoles(ctx.db).map((r) => r.name),
     catalog: ctx.catalog, settingsFor: (n) => resolveNodeSettings(n, routes, ctx),
   });
   if (check.ok) return { ok: true, nodes: work, children: children.length };

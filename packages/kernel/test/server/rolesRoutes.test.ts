@@ -26,8 +26,9 @@ const role = { title: '网页', description: 'Web work.', writablePaths: [], max
 test('GET /api/roles lists roles and routes', async () => {
   const r = (await call('GET', '/api/roles'))!;
   expect(r.status).toBe(200);
-  const b = r.body as { roles: { name: string }[]; routes: unknown[] };
-  expect(b.roles.map((x) => x.name)).toEqual(['general-engineer', 'reviewer']);
+  const b = r.body as { roles: { name: string; master: boolean }[]; routes: unknown[] };
+  expect(b.roles.map((x) => x.name)).toEqual(['orchestrator', 'general-engineer', 'reviewer']);
+  expect(b.roles.map((x) => x.master)).toEqual([true, false, false]);
   expect(b.routes).toEqual([]);
   expect(await call('GET', '/api/tasks')).toBeNull();
 });

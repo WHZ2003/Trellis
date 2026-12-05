@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { normalizeGlob } from '../../src/memory/match.js';
 import { BUILTIN_ROLES, DEFAULT_ROLE } from '../../src/roles/types.js';
 import {
-  RoleValidationError, capAutonomy, deleteRole, getRole, listRoles, listRoutes, resolveNodeSettings, roleOrDefault, saveRole, setRoute,
+  RoleValidationError, capAutonomy, deleteRole, getRole, listRoles, listRoutes, resolveNodeSettings, roleOrDefault, saveRole, setRoute, workerRoles,
 } from '../../src/roles/store.js';
 import { openDb, type Db } from '../../src/store/db.js';
 import { catalogWith, codexModel, FALLBACK } from '../helpers/catalog.js';
@@ -27,9 +27,9 @@ const msg = (fn: () => unknown): string => {
 test('built-in roles exist without any row and come first', () => {
   saveRole(db, custom({ name: 'aaa' }));
   const roles = listRoles(db);
-  expect(roles.map((r) => r.name)).toEqual(['general-engineer', 'reviewer', 'aaa']);
-  expect(roles[0]).toMatchObject({ builtin: true, customized: false });
-  expect(roles[2]).toMatchObject({ builtin: false });
+  expect(roles.map((r) => r.name)).toEqual(['orchestrator', 'general-engineer', 'reviewer', 'aaa']);
+  expect(roles[1]).toMatchObject({ builtin: true, customized: false });
+  expect(roles[3]).toMatchObject({ builtin: false });
   expect(getRole(db, 'reviewer')?.maxAutonomy).toBe('edits');
   expect(db.prepare('SELECT COUNT(*) AS n FROM roles').get()).toEqual({ n: 1 });
 });
@@ -48,15 +48,15 @@ test('saving a custom role validates every field', () => {
   expect(msg(() => saveRole(db, custom({ review: { enabled: true, vendor: 'gpt', role: 'reviewer' } })))).toContain('review.vendor');
   expect(msg(() => saveRole(db, custom({ review: { enabled: true, vendor: 'other', role: 'nobody' } })))).toContain('review.role');
   expect(msg(() => saveRole(db, 'nope'))).toContain('object');
-  expect(listRoles(db)).toHaveLength(2);
+  expect(listRoles(db)).toHaveLength(3);
 });
 
 test('editing a built-in keeps it and deleting it resets it', () => {
   const edited = saveRole(db, { ...BUILTIN_ROLES[0]!, title: '工程师' });
   expect(edited).toMatchObject({ title: '工程师', builtin: true, customized: true });
-  expect(listRoles(db)[0]!.title).toBe('工程师');
+  expect(listRoles(db)[1]!.title).toBe('工程师');
   expect(deleteRole(db, DEFAULT_ROLE)).toBe('reset');
-  expect(listRoles(db)[0]).toMatchObject({ title: '通用工程师', customized: false });
+  expect(listRoles(db)[1]).toMatchObject({ title: '通用工程师', customized: false });
   expect(deleteRole(db, 'nobody')).toBe('none');
   saveRole(db, custom());
   setRoute(db, { role: 'web-dev', vendor: 'codex', model: null }, FALLBACK);
@@ -194,4 +194,40 @@ test('normalizeGlob turns .\\src\\*.ts into src/*.ts and rejects /abs, C:\\x and
   expect(normalizeGlob('C:\\x')).toBeNull();
   expect(normalizeGlob('a/../b')).toBeNull();
   expect(normalizeGlob('')).toBeNull();
+});
+
+test('the master role is a built-in listed first and left out of workerRoles', () => {
+  expect(listRoles(db).map((r) => r.name)).toEqual(['orchestrator', 'general-engineer', 'reviewer']);
+  expect(listRoles(db)[0]).toMatchObject({ title: '主控', builtin: true, customized: false, master: true });
+  expect(listRoles(db).filter((r) => r.master).map((r) => r.name)).toEqual(['orchestrator']);
+  expect(workerRoles(db).map((r) => r.name)).toEqual(['general-engineer', 'reviewer']);
+});
+
+test('saving the master role keeps only its title and description', () => {
+  const v = saveRole(db, { name: 'orchestrator', title: '总控', description: 'Plan in two levels.',
+    writablePaths: ['src/**'], maxAutonomy: 'edits', doneCommands: ['npm test'], review: { enabled: true, vendor: 'claude', role: 'reviewer' } });
+  expect(v).toMatchObject({ title: '总控', description: 'Plan in two levels.', writablePaths: [], maxAutonomy: 'full', doneCommands: [],
+    review: { enabled: false, vendor: 'other', role: 'reviewer' }, customized: true, master: true });
+  expect(saveRole(db, { name: 'orchestrator', title: '主控', description: 'x' }).doneCommands).toEqual([]);
+});
+
+test('no role may name the master role as its reviewer', () => {
+  expect(() => saveRole(db, { ...BUILTIN_ROLES[0]!, name: 'dev', title: 'Dev', review: { enabled: true, vendor: 'other', role: 'orchestrator' } }))
+    .toThrow(/master/);
+});
+
+test('a custom role saved as "orchestrator" before this change loads as the edited master card', () => {
+  db.prepare('INSERT INTO roles (name, json, updated_at) VALUES (?, ?, ?)').run('orchestrator',
+    JSON.stringify({ ...BUILTIN_ROLES[0]!, name: 'orchestrator', title: 'Mine', description: 'My way.', doneCommands: ['make'] }), 'now');
+  expect(listRoles(db)[0]).toMatchObject({ name: 'orchestrator', title: 'Mine', description: 'My way.', customized: true, master: true });
+  expect(getRole(db, 'orchestrator')).toMatchObject({ doneCommands: [], writablePaths: [], maxAutonomy: 'full', review: { enabled: false } });
+  expect(roleOrDefault(db, 'orchestrator').role).toMatchObject({ title: 'Mine', doneCommands: [] });
+});
+
+test('resetting the master card removes its edits and its route', () => {
+  saveRole(db, { name: 'orchestrator', title: 'X', description: 'Y' });
+  setRoute(db, { role: 'orchestrator', vendor: 'claude', model: null, effort: null }, FALLBACK);
+  expect(deleteRole(db, 'orchestrator')).toBe('reset');
+  expect(getRole(db, 'orchestrator')).toMatchObject({ title: '主控' });
+  expect(listRoutes(db).find((r) => r.role === 'orchestrator')).toBeUndefined();
 });
