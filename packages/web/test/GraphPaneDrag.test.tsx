@@ -113,7 +113,7 @@ test('a click on a card without moving still selects it and moves nothing', () =
 
 const snapshot = {
   task: { id: 't1', title: '任务一', status: 'running', createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 3,
-    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0 },
+    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, archivedAt: null },
   nodes: nodes(), edges, requests: [], estimateUsd: null, live: true,
 } satisfies TaskSnapshot;
 

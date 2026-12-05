@@ -25,7 +25,7 @@ const nodeAsk: HumanRequestView = { id: 'q', nodeId: 'a', kind: 'question', appr
   status: 'open', createdAt: '' };
 const snap = (requests: HumanRequestView[], status: TaskSnapshot['task']['status'] = 'running', live = status === 'running'): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status, createdAt: '', finishedAt: null, costUsd: 0, doneNodes: 0, totalNodes: 2,
-    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0 },
+    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, archivedAt: null },
   nodes: [node('m'), node('a', { parentId: 'm', depth: 1 })],
   edges: [{ from: 'm', to: 'a', kind: 'dispatch' }], requests, estimateUsd: 3, live,
 });

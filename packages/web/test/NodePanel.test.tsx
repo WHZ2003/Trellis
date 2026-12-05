@@ -23,7 +23,7 @@ const node = (over: Partial<NodeView> = {}): NodeView => ({
 const master = node({ id: 'm', key: 'm', title: '主控', parentId: null, depth: 0, vendor: 'claude', model: null });
 const snapshot = (nodes: NodeView[], over: Partial<TaskSnapshot> = {}, status: 'running' | 'done' = 'running'): TaskSnapshot => ({
   task: { id: 't1', title: '任务一', status, createdAt: '', finishedAt: null, costUsd: null, doneNodes: 0, totalNodes: nodes.length,
-    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0 },
+    repoPath: '/r', targetBranch: null, error: null, mergedToTarget: null, memoryCount: 0, archivedAt: null },
   nodes, edges: nodes.filter((n) => n.parentId).map((n) => ({ from: n.parentId!, to: n.id, kind: 'dispatch' as const })),
   requests: [], estimateUsd: null, live: status === 'running', ...over,
 });

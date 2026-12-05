@@ -6,7 +6,7 @@ import { listOverlaps, statusRecord } from '../registry/store.js';
 import { countEntries } from '../memory/store.js';
 import type { Db } from '../store/db.js';
 import { getTask, listEdges, listHumanRequests, listNodes, listTasks, type HumanRequestRecord } from '../store/repo.js';
-import type { HumanRequestView, NodeView, TaskSnapshot, TaskSummary } from './apiTypes.js';
+import type { HumanRequestView, NodeView, TaskListEntry, TaskSnapshot, TaskSummary } from './apiTypes.js';
 
 interface NodeStats { costUsd: number | null; firstAt: string | null; lastAt: string | null }
 
@@ -31,21 +31,21 @@ function summarize(task: TaskRecord, nodes: NodeRecord[], supersededIds: Set<str
   // Progress counts the workers' current versions: neither the master, superseded versions nor review nodes.
   const current = nodes.filter((n) => n.parentId !== null && n.kind !== 'review' && !supersededIds.has(n.id));
   return { id: task.id, title: task.title, status: task.status, createdAt: task.createdAt, finishedAt: task.finishedAt,
-    costUsd, doneNodes: current.filter((n) => n.status === 'done').length, totalNodes: current.length };
+    costUsd, doneNodes: current.filter((n) => n.status === 'done').length, totalNodes: current.length, archivedAt: task.archivedAt };
 }
 
 const supersededOf = (nodes: NodeRecord[]): Set<string> =>
   new Set(nodes.flatMap((n) => (n.supersedes === null ? [] : [n.supersedes])));
 
-/** Every task, newest first, with progress and cost. */
-export function listTaskSummaries(db: Db): TaskSummary[] {
+/** Every task, newest first, with progress and cost; `running`: the tasks this service runs. */
+export function listTaskSummaries(db: Db, running: readonly string[] = []): TaskListEntry[] {
   const costRows = db.prepare(`SELECT n.task_id AS id, SUM(json_extract(e.payload_json, '$.costUsd')) AS cost
     FROM events e JOIN nodes n ON n.id = e.node_id WHERE e.kind = 'usage' GROUP BY n.task_id`)
     .all() as { id: string; cost: number | null }[];
   const costs = new Map(costRows.map((r) => [r.id, r.cost]));
   return listTasks(db).map((t) => {
     const nodes = listNodes(db, t.id);
-    return summarize(t, nodes, supersededOf(nodes), costs.get(t.id) ?? null);
+    return { ...summarize(t, nodes, supersededOf(nodes), costs.get(t.id) ?? null), live: running.includes(t.id) };
   });
 }
 

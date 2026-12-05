@@ -23,6 +23,6 @@ test('migrates a version-1 database without losing rows', () => {
   const db = openDb(file);
   expect(db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.length);
   expect(MIGRATIONS.length).toBeGreaterThanOrEqual(2);
-  expect(getTask(db, id)).toMatchObject({ title: 't', targetBranch: null, baseCommit: null, planJson: null });
+  expect(getTask(db, id)).toMatchObject({ title: 't', targetBranch: null, baseCommit: null, planJson: null, archivedAt: null });
   db.close();
 });

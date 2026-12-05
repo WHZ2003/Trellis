@@ -1,7 +1,7 @@
 import type { ControlReply, GraphControl, RerunEdits } from '../graph/control.js';
 import { computeGraphMetricsForTask } from '../graph/metrics.js';
 import type { Db } from '../store/db.js';
-import { getNode, getTask, listEventsBefore, listEventsPage, RequestClosedError } from '../store/repo.js';
+import { getNode, getTask, listEventsBefore, listEventsPage, RequestClosedError, setTaskArchived } from '../store/repo.js';
 import type { HumanResponse } from '../human/uiChannel.js';
 import type { EventsPage, NewTaskRequest, SessionInfo } from './apiTypes.js';
 import type { CardService } from '../memory/cards.js';
@@ -123,12 +123,24 @@ export function createApiRoutes(deps: RouteDeps): (req: RouteRequest) => Promise
         return ok(started);
       }
       if (!readOnlyRoute()) return fail(405, 'method not allowed');
-      return ok(listTaskSummaries(db));
+      return ok(listTaskSummaries(db, deps.runner.running()));
     }
     if (a === 'tasks' && id !== undefined && b === 'cancel' && seg.length === 4) {
       if (method !== 'POST') return fail(405, 'method not allowed');
       if (!getTask(db, id)) return fail(404, 'task not found');
       return deps.runner.cancel(id) ? ok({ ok: true }) : fail(409, 'the task is not running');
+    }
+    if (a === 'tasks' && id !== undefined && b === 'archive' && seg.length === 4) {
+      if (method !== 'POST') return fail(405, 'method not allowed');
+      const archived = jsonBody(req.body).archived;
+      if (typeof archived !== 'boolean') return fail(400, 'archived must be true or false');
+      const task = getTask(db, id);
+      if (!task) return fail(404, 'task not found');
+      // A task this service runs stays in the list: hiding it would hide the run (and its open requests) from the person.
+      // One still marked running that no service runs here (interrupted) can be archived like an ended one.
+      if (archived && deps.runner.running().includes(id)) return fail(409, 'a running task cannot be archived');
+      setTaskArchived(db, id, archived);
+      return ok({ ok: true });
     }
     if (a === 'requests' && id !== undefined && seg.length === 3) {
       if (method !== 'POST') return fail(405, 'method not allowed');

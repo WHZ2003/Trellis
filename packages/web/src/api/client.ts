@@ -1,6 +1,6 @@
 import type {
   CardDraft, ControlReply, DiffView, EntryAction, EventsPage, GraphMetricsJson, HumanResponse, MemoryCard, MemoryEntry,
-  MemoryProposal, MemoryRead, NewTaskRequest, ReviewRecord, Role, RoleView, Route, ReviewPairStats, Vendor, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskSnapshot, TaskSummary,
+  MemoryProposal, MemoryRead, NewTaskRequest, ReviewRecord, Role, RoleView, Route, ReviewPairStats, Vendor, NodeMemoryView, ProposalAction, ProposalView, RerunEdits, TaskListEntry, TaskSnapshot,
 } from '@trellis/api';
 
 /** A non-2xx reply; `message` is the service's `error` text when it sent one. */
@@ -67,7 +67,7 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
   }
   const seg = encodeURIComponent;
   return {
-    listTasks: () => call<TaskSummary[]>('/api/tasks'),
+    listTasks: () => call<TaskListEntry[]>('/api/tasks'),
     getTask: (taskId: string) => call<TaskSnapshot>(`/api/tasks/${seg(taskId)}`),
     /** `after` pages forward; `before` (or neither) pages backward from the tail. They cannot be combined. */
     getEvents: (nodeId: string, after?: number, limit?: number, before?: number) => {
@@ -82,6 +82,8 @@ export function createApi(fetchImpl: typeof fetch = (input, init) => fetch(input
     getMetrics: (taskId: string) => call<GraphMetricsJson>(`/api/tasks/${seg(taskId)}/metrics`),
     createTask: (req: NewTaskRequest) => call<{ taskId: string }>('/api/tasks', 'POST', req),
     cancelTask: (taskId: string) => call<{ ok: boolean }>(`/api/tasks/${seg(taskId)}/cancel`, 'POST'),
+    /** Archives an ended task (the list hides it by default) or restores it. */
+    archiveTask: (taskId: string, archived: boolean) => call<{ ok: boolean }>(`/api/tasks/${seg(taskId)}/archive`, 'POST', { archived }),
     respond: (requestId: string, response: HumanResponse) =>
       call<{ ok: boolean; queued?: boolean; text?: string }>(`/api/requests/${seg(requestId)}`, 'POST', response),
     nodeAction: (nodeId: string, body: NodeActionBody) =>

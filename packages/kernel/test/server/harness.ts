@@ -22,7 +22,8 @@ export const fakeRunner = (running: string[] = []): TaskRunnerApi => ({
   running: () => running,
 });
 
-export async function startHarness(opts: { webRoot?: boolean } = {}): Promise<Harness> {
+/** `running`: the ids the fake runner reports as running; the test may push to it later. */
+export async function startHarness(opts: { webRoot?: boolean; running?: string[] } = {}): Promise<Harness> {
   const tmp = path.join(os.tmpdir(), `srv 服务 ${crypto.randomUUID()}`);
   fs.mkdirSync(tmp, { recursive: true });
   const db = openDb(path.join(tmp, 'trellis.db'));
@@ -34,7 +35,7 @@ export async function startHarness(opts: { webRoot?: boolean } = {}): Promise<Ha
     fs.writeFileSync(path.join(webRoot, 'assets', 'app.js'), 'console.log(1)');
     fs.writeFileSync(path.join(tmp, 'secret.txt'), 'SECRET');
   }
-  const srv = await startHttpServer({ db, repoPath: tmp, webRoot, runner: fakeRunner() });
+  const srv = await startHttpServer({ db, repoPath: tmp, webRoot, runner: fakeRunner(opts.running) });
   const port = Number(new URL(srv.url).port);
   return {
     tmp, db, url: srv.url, token: srv.token, port, webRoot,

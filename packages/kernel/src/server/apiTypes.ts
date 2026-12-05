@@ -41,6 +41,14 @@ export type TaskStatusName = 'running' | 'done' | 'failed' | 'canceled';
 export interface TaskSummary {
   id: string; title: string; status: TaskStatusName; createdAt: string; finishedAt: string | null;
   costUsd: number | null; doneNodes: number; totalNodes: number;
+  /** When the user archived it (the task list hides it by default); null when it is not archived. */
+  archivedAt: string | null;
+}
+
+/** A row of the task list. */
+export interface TaskListEntry extends TaskSummary {
+  /** This service is running the task. A task still marked running that no service runs here is interrupted. */
+  live: boolean;
 }
 
 /** `kind`: `review` for a node that reviews the work of its parent (§10), drawn with a `review` edge from that parent. */

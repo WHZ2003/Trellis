@@ -35,6 +35,16 @@ test('client calls each route with the cookie only (no token header) and throws 
   expect(JSON.parse(String(post?.body))).toEqual({ text: 'x', masterVendor: 'claude', vendors: ['claude'] });
 });
 
+test('archiveTask posts the archived flag to the task', async () => {
+  const f = vi.fn<typeof fetch>(async () => reply(200, { ok: true }));
+  await createApi(f).archiveTask('t 1', true);
+  await createApi(f).archiveTask('t1', false);
+  expect(f.mock.calls.map((c) => [String(c[0]), c[1]?.method, c[1]?.body])).toEqual([
+    ['/api/tasks/t%201/archive', 'POST', JSON.stringify({ archived: true })],
+    ['/api/tasks/t1/archive', 'POST', JSON.stringify({ archived: false })],
+  ]);
+});
+
 test('client keeps a queued 202 reply and falls back to the status text for a non-JSON error', async () => {
   const f = vi.fn<typeof fetch>();
   const api = createApi(f);

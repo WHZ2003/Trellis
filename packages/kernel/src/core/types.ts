@@ -81,7 +81,9 @@ export interface TaskRecord { id: string; title: string; description: string; re
   /** How the run ended: merged into the target or not; null while it runs and for tasks recorded before this was kept. */
   mergedToTarget: boolean | null;
   /** Whether the run reviewed its writing nodes' work (§10); null for tasks recorded before this was kept. */
-  reviewEnabled: boolean | null }
+  reviewEnabled: boolean | null;
+  /** When the user archived the task (hidden from the task list by default); null when it is not archived. */
+  archivedAt: string | null }
 /** What a node claims to own: repo-relative globs and interface tags (§9.1). */
 export interface Owns { paths: string[]; interfaces: string[] }
 /** `work`: a node that does part of the task; `review`: a node that reviews another node's work (§10). */
